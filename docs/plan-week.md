@@ -1,0 +1,1102 @@
+# Week plan: limitations, gyms, machines, grips and the planner
+
+The coach learns to plan a week, to work around a sore joint, and to know the gym and its machines.
+The rules in [CLAUDE.md](../CLAUDE.md) apply to every phase: no personal data anywhere, user data
+stays compatible, only raw facts are stored, and all text is in English, German and Russian. Every
+number in this file is an invented example or a starting value that suits any user.
+
+## Goal
+
+Today the coach repeats the user's own rotation and nudges it with Focus. This adds a second way:
+the user says what they want and how often they're willing to go, and the coach builds the week.
+
+| Mode | `settings.planMode` | What the coach does |
+|---|---|---|
+| History | `'history'` | Repeats the user's types and variants, progression as now (src/lib/coach/next.ts) |
+| Plan | `'plan'` | Builds the week from region goals, days and minutes (phase 5) |
+
+The default comes from the user's goals: with at least one Focus goal in `settings.regionGoals` the
+app starts in Plan mode, with none in History mode. There's no card asking and no notice; the Week
+screen's mode chip shows it. The plan's own settings
+live in `settings.plan` and stay when the user switches modes, so they're set once (phase 4).
+
+Both modes share progression (rep ranges as today), limitations, gyms and machines, and the
+avoided and Sometimes rules. In History mode Focus is frozen: no new exercises, at most a set
+more on small muscles and a hint on the Week screen; Maintain and Ignore work as now. In Plan mode
+Focus's goals feed the planner instead of `applyFocus()`.
+
+A week is the calendar week, Monday to Sunday, everywhere: the Week screen, the planner, and Focus's
+and the rotation's budgets, which today count back 7 days (phase 4, "One week for the whole app").
+
+## Schema versions
+
+`SCHEMA_VERSION` is 2 (src/lib/db/schema.ts). Each phase that stores something new adds one
+`this.version()` block, a step in `normalizeTables()` (src/lib/db/safety.ts), its tables in
+`USER_TABLES` (src/lib/db/schema.ts), the merge in `importHistory()` (src/lib/db/backup.ts) and
+cases in src/lib/db/migration.test.ts. Old schema snapshots there (`V1`, `V2`) are never edited.
+
+| Phase | Version | Stores |
+|---|---|---|
+| 1 Limitations | 3 | `limitations: 'id, joint'` |
+| 2 Gyms, machines, cap | 4 | `gyms: 'id, since'`, `machines: 'id, exerciseId, gymId'`; optional `sets.machineId`, `workouts.gymId`, `exerciseSettings.workSets` |
+| 3 Weights, joints, grips, sets, pairing | — | Static tables and calculations only |
+| 4 Week screen, mode | — | Settings fields only, through `normalizeSettings()` |
+| 5 Planner | 5 | `planWeeks: 'week'`; optional `workouts.slot` |
+
+Backup files carry their schema version as now (`BackupFile.version`), so a v2 backup restores
+into v5 through the same `normalizeTables()`: a table it doesn't have comes back empty.
+
+---
+
+## Phase 1. Limitations
+
+### What the user gets
+
+- An Ограничение screen (Limitation): pick a joint, a level and a start date, optionally an end
+  date and a note. The screen lists the exercises it affects, grouped "Paused", "Careful" and
+  "Allowed", each with its reason ("high stress on the shoulder"). The user can move any single
+  exercise between the groups. The app never says what's safe: it shows what follows from the
+  user's choice.
+- Paused exercises leave the plan; a stand-in takes their place. Careful ones stay, never get a
+  heavier weight, and carry a joint mark in the plan and the logger.
+- A rotation type that's mostly paused (a chest and shoulders day with a shoulder pause) pauses
+  too: it isn't suggested and isn't overdue.
+- Region goals for regions with nothing left to train them pause; the body map shows those regions
+  grey, "on pause", never "short".
+- When the limitation ends, the usual break ramp brings the weights back.
+- After `pain` on exercises that stress the same joint on 2 days within 28, Today offers to add a
+  limitation for that joint.
+
+### Data model (version 3)
+
+```ts
+type Joint = 'shoulder' | 'elbow' | 'wrist' | 'knee' | 'lowerBack' | 'hip' | 'neck';
+type LimitLevel = 'pause' | 'careful';
+type LimitChoice = 'pause' | 'careful' | 'allowed';
+
+interface Limitation {
+  id: string;
+  joint: Joint;
+  level: LimitLevel;
+  /** Local date, inclusive. */
+  from: string;
+  /** Local date, inclusive; none = open-ended. */
+  until?: string;
+  note?: string;
+  /** The user's own choice for single exercises; wins over the rule. */
+  exercises?: Record<string, LimitChoice>;
+}
+```
+
+- `this.version(3).stores({ limitations: 'id, joint' })`, no upgrade step: the table starts empty.
+- `USER_TABLES` gains `'limitations'`.
+- `normalizeTables()`: rows need `id`, a known `joint`, a known `level` and `isDay(from)`; anything
+  else drops the row. `until` goes when it isn't a day or is before `from`; `note` goes when it
+  isn't text; `exercises` keeps only text keys with a known choice. A file with no `limitations`
+  gives `[]`.
+- `importHistory()`: adds `limitations` rows whose id isn't stored (`newRows()`), so importing the
+  same backup twice adds nothing.
+- Active on day `d`: `from <= d && (until === undefined || d <= until)`. Ending one sets `until`
+  to yesterday; deleting one asks first (src/lib/ui/dialogs.svelte.ts).
+
+### Static table: src/lib/catalog/joints.ts
+
+Like regions.ts: lives apart from the catalogue and from stored data, so it changes freely.
+
+```ts
+type Stress = 'high' | 'medium' | 'low';
+const EXERCISES: [Partial<Record<Joint, Stress>>, string[]][] = [
+  [{ shoulder: 'high', elbow: 'medium' }, ['dips', 'overhead-press', ...]],
+  [{ shoulder: 'medium', elbow: 'low' }, ['machine-chest-press', ...]],
+  ...
+];
+export function jointStress(exercise: Exercise): Partial<Record<Joint, Stress>>;
+```
+
+A joint not listed is `low`. A user's own exercise goes by a `BY_MUSCLE` fallback, as `regionsOf()`
+does (compound chest or shoulders work: shoulder medium; legs compound: knee medium; and so on).
+src/lib/catalog/joints.test.ts: every catalogue id appears at most once and exists; every listed
+compound has at least one entry. Phase 3 refines the grips in it.
+
+### Rules (src/lib/coach/limits.ts, new)
+
+```ts
+type LimitEffect = { state: 'pause' | 'careful'; joint: Joint; why: 'rule' | 'user' } | null;
+export function limitEffect(exercise: Exercise, active: Limitation[]): LimitEffect;
+```
+
+| Limitation level | Stress high | Stress medium | Stress low |
+|---|---|---|---|
+| `pause` | pause | careful | — |
+| `careful` | careful | careful | — |
+
+A user choice in `exercises` wins (`'allowed'` gives null). With several active limitations the
+strongest effect wins, pause over careful; the reason names its joint.
+
+- **Pause → avoid.** `loadNextWorkout()` (src/lib/coach/data.ts:574) passes
+  `avoidedIds ∪ pausedIds` as `avoid`. Everything that reads `avoid` already handles it:
+  `replaceAvoided()`/`findStandIn()` (src/lib/coach/standIn.ts) pick a stand-in or drop the
+  exercise; `similarExercises()`, `replacementOptions()` and Focus leave it out. History, the
+  rotation's reading and Progress keep reading it, as with `avoid`.
+- **Stand-ins** take one more tie-break after shared regions: lower stress on the paused joint
+  first. `StandIn` gains `joint?: Joint`, so the card says "instead of dips: shoulder paused".
+- **Careful → hold.** `SuggestOptions` gains `careful?: Joint`. In `suggestSets()` it works like
+  `latest.pain`: a reason that asks for more (`asksForMore()`) becomes the new `ReasonCode`
+  `'careful'`, which keeps last time's weight and lets reps rise to the top of the range, never
+  past it. `'careful'` joins `HOLDS_BACK` (src/lib/coach/data.ts:551), so Focus adds no set there.
+- **Paused types.** A type is paused when, in its latest workout, at least half of the work sets
+  were on exercises that are paused and got no stand-in. `planNextType()` takes `paused: Set<string>`
+  of type keys: `nextKey()`, `keyChoices()` and `overdueKey()` skip them, and `otherTypes` leaves
+  them out. The card says "Push paused: shoulder". When no type is left, the card says so and
+  offers an empty workout.
+- **Paused regions.** A region is paused when no exercise that has it as a main region (catalogue
+  and own exercises) is allowed or careful. `regionStatus()` (src/lib/coach/balance.ts:168) gets the
+  new status `'paused'`, which wins over `'less'`; Focus's `heldEnough()`/`trainsShortFocus()` read
+  a paused region's goal as `'ignore'`, so nothing is added for it and nothing is held back for it.
+  The stored goal is untouched.
+- **After it ends.** Nothing special: a paused exercise simply wasn't done, so `BREAKS` in
+  src/lib/coach/suggest.ts reads the gap as a break, and `keptTrainingUntil()` halves the cut when
+  stand-ins kept the region trained. Careful exercises were done all along and carry on.
+- **Shoulder: pressing before delt work.** After a shoulder limitation ends, chest presses come back
+  first. Overhead presses and front-delt isolation aren't suggested again until a chest press has
+  been done `SHOULDER_RETURN_SESSIONS = 2` times since `until` with no `pain` tag on it. This is a
+  starting value. Chest pressing already works the front delts as a helper (phase 3 weights), so
+  this costs them little. The user can still add the exercises by hand, or mark them "Allowed" on the
+  limitation. The card gives the reason ("Shoulder press waits: chest pressing comes back first").
+- **Pain hint.** `painHint(notes, sets, exercises, active, today)`: a joint where `pain` was tagged
+  on 2 distinct days within 28 on exercises with high or medium stress on it, and with no active
+  limitation on it. Tags carry no joint, so the joint is read from the exercise; when an exercise
+  stresses two joints, both count. Dismissing it saves `{ joint: date }` under the localStorage key
+  `limits.painHint`, read in try/catch; it comes back after another 28 days.
+
+### Screens and text
+
+- Ограничение (Limitation): from Settings → Limitations, the Week screen and the pain hint.
+- Exercise page: a line "Shoulder: paused / careful" with the reason and a link to the limitation;
+  the user's choice for this exercise can be changed there too.
+- Logger and next-workout card: the joint mark on careful exercises; stand-in reasons.
+- i18n area: new src/lib/i18n/messages/limits.ts (joint names, levels, reasons, hint). Suggestion
+  reason `'careful'` and stand-in text go in coach.ts; `'paused'` status in progress.ts.
+
+### Tests
+
+- migration.test.ts, with `V3 = { ...V2, limitations: 'id, joint' }`:
+  - opens v2 data with an empty `limitations` table and everything else as stored;
+  - restores a v2 backup with no `limitations` key as `[]`;
+  - keeps a v3 limitation through backup and restore unchanged;
+  - drops a row with an unknown joint or level, or no `from`; drops a bad `until` or choice, keeps
+    the row;
+  - importing the same backup twice adds the limitation once;
+  - a v2 tab overtaken by v3 data stops (existing pattern).
+- limits.test.ts: the table above; user choice wins; strongest of several; inclusive dates.
+- standIn, suggest, next, balance, focus tests: pause acts as avoid; lower-stress stand-in first;
+  careful never raises the weight; a half-paused type is skipped and never overdue; a paused region
+  reads `'paused'` and Focus adds nothing for it; after `until`, the break ramp applies; after a
+  shoulder limitation, overhead presses and front raises wait for `SHOULDER_RETURN_SESSIONS` chest
+  presses without `pain`, and an "Allowed" choice skips the wait.
+
+---
+
+## Phase 2. Gyms, equipment, machines and the weight cap
+
+### What the user gets
+
+- Зал и оборудование (Gym and equipment): name the gym, the date it started, and a short checklist
+  by equipment type with drawings: Yes / No / Don't know. "Don't know" is fine.
+- Switching gyms from Today. Exercises the gym doesn't have get stand-ins; ones it may have are
+  offered marked "if available".
+- In Replace: "This gym doesn't have it" marks the exercise unavailable here and swaps it.
+- In the logger (Тренировка: хват и тренажёр): a machine chip on each exercise. Several machines of
+  the same exercise can live in one gym ("Machine 2", or the user's own name), each with its own
+  setting, records, comparisons and suggestions.
+- Потолок тренажёра (Machine max): when the suggestion asks for more than last time, the card
+  offers "No more weight on this machine". At the cap the status says "At the machine's max", not
+  "Plateau", and offers other ways to progress.
+
+### Data model (version 4)
+
+```ts
+type GearAnswer = 'yes' | 'no';           // missing = don't know
+
+interface Gym {
+  id: string;
+  name: string;
+  /** Local date the user started training there. */
+  since: string;
+  gear?: Partial<Record<GearId, GearAnswer>>;
+  /** Heaviest dumbbells, when the user said. */
+  dumbbellMaxKg?: number;
+  /** Exercises marked "This gym doesn't have it". */
+  missing?: string[];
+}
+
+interface Machine {
+  id: string;
+  gymId: string;
+  exerciseId: string;
+  /** The user's words; none = "Machine N" from the message files. */
+  name?: string;
+  /** Sets with no machineId at this gym belong to this one. At most one per gym and exercise. */
+  primary?: true;
+  maxKg?: number;
+  setting?: string;
+  createdAt: number;
+}
+```
+
+- New optional fields: `WorkoutSet.machineId?: string`, `Workout.gymId?: string`,
+  `ExerciseSettings.workSets?: number` (the "one more set" choice below), `Settings.gymId: string`
+  (default `''`: the latest gym by `since`, or none). None is indexed.
+- `this.version(4).stores({ gyms: 'id, since', machines: 'id, exerciseId, gymId' })`, no upgrade
+  step: old sets have no `machineId` and read as the primary machine, old workouts have no `gymId`
+  and read by date. A device with no gyms has one implicit gym covering all history; the first
+  edit on Зал и оборудование creates its row with `since` = the first workout's date.
+- Gym of a workout: `gymId` when set, else the gym with the latest `since` on or before its date,
+  else the implicit gym. A new workout stores `gymId` only when gyms exist.
+- `exerciseSettings.machineSetting` stays where it is and keeps its meaning: it's the setting of the
+  primary machine while that machine has no row or its row has no `setting`. Saving a setting on a
+  primary machine writes `machineSetting`, so older backups and the field never part. Other
+  machines keep theirs in `machines.setting`.
+- A machine of a free-weight exercise (barbell, dumbbell, bodyweight, other) isn't tied to the gym:
+  sets with no `machineId` share one history across gyms. Machine, cable and Smith exercises split
+  by gym.
+- `normalizeTables()`: gyms need `id` and `isDay(since)`; `name` defaults to `''`; `gear` keeps known
+  ids with known answers; `dumbbellMaxKg` positive or dropped; `missing` filtered to text. Machines
+  need `id`, `gymId`, `exerciseId`; `name`, `setting` text or dropped; `primary` `isTrue`; `maxKg`
+  positive or dropped. Sets: `machineId` text or dropped. Workouts: `gymId` text or dropped.
+  Exercise settings: `workSets` a whole count from 1 to 10 or dropped. A `machineId` or `gymId`
+  that points at no row stays and reads as primary / by date.
+- `importHistory()`: adds `gyms` and `machines` rows by id with `newRows()`. History files keep
+  turning `gymChanges` into baselines as now (src/lib/db/historyFile.ts:378).
+- `StallAction` (src/lib/types.ts:190) gains `'moreSets' | 'fewerSets' | 'oneSide' | 'otherMachine'`.
+  `'moreSets'` and `'fewerSets'` are also the plateau options of phase 3 ("Sets per exercise"). Code
+  reading records ignores an action it doesn't know. `normalizeTables()` keeps any text `action`
+  (src/lib/db/safety.ts:285), so an older build restores these records without losing them.
+  `StallRecord.before` gains an optional `workSets`, so undoing a set choice puts the old value back.
+  When `before` has no `workSets`, undo clears the field.
+
+### Static table: src/lib/catalog/gear.ts
+
+`GearId` = cable station, adjustable bench, flat bench, squat rack, Smith machine, leg press, hack
+squat, leg extension, leg curl, pec deck, lat pulldown, seated row, chest press machine, shoulder
+press machine, dip bars, pull-up bar, dumbbells, barbell, kettlebells, calf machine, and so on. Each
+catalogue exercise lists the gear it needs (all of it); bodyweight floor work needs none. Drawings
+are simple line art made for the app in scripts/icons.mjs style, never manufacturer images (rule in
+CLAUDE.md). gear.test.ts: every catalogue exercise is listed or needs nothing; every GearId has a
+drawing and names in three languages.
+
+### Availability (src/lib/coach/gym.ts, new)
+
+`available(exercise, gym, history): 'yes' | 'maybe' | 'no'`, first match wins:
+
+1. Done at this gym since its `since` date → `'yes'` (history is inventory).
+2. In `gym.missing` → `'no'`.
+3. Its gear: any `'no'` → `'no'`; all `'yes'` → `'yes'`; else `'maybe'`. Dumbbell exercises past
+   `dumbbellMaxKg` are fine: the cap below handles weight.
+
+- History mode: `'no'` exercises join `avoid` for today, so stand-ins work as for avoided ones.
+  `'maybe'` ones stay; a stand-in or a new pick prefers `'yes'` over `'maybe'`, and the card marks
+  `'maybe'` "if available".
+- Replace (`replacementOptions()`): `'no'` left out, `'maybe'` marked. "This gym doesn't have it"
+  adds the id to `gym.missing` (creating the implicit gym's row if needed) and runs
+  `replaceExercise()` (src/lib/db/repo.ts:306).
+
+### Machines in comparisons
+
+`machineOf(set, workout)` = `set.machineId` ?? the primary machine of (gym of workout, exercise),
+which is a fixed key even before any machine row exists. `buildView()` and everything it feeds
+(status, suggestion, records, chart, logger marks, summary's `compareExercise()` and `newBests()`)
+read only the sessions of today's machine. Muscles, the rotation, Focus, the body map and region
+goals keep reading by exercise. Baselines keep restarting comparisons inside a machine's history.
+The "possibly a different machine" question (`maybeMachineChange`) gains an answer "Yes, another
+machine", which creates a machine and moves the sets after the fall to it, after asking.
+
+### Weight cap
+
+- Offer: when the suggestion's top weight is above the heaviest weight done on this machine, the
+  logger card and the exercise page show "No more weight on this machine". Its sheet (Потолок
+  тренажёра) sets `maxKg` to that heaviest weight, or a number the user types, and
+  creates a row for the primary machine if it has none. Removing the cap is on the exercise page.
+- `suggestSets()`: never plans a weight over `maxKg`. When it would, the reason is the new
+  `'atMax'`, which plans more reps at `maxKg` up to the top of the range.
+- `exerciseStatus()` (src/lib/coach/status.ts): when the latest lead set is at `maxKg`, the state
+  is the new `'atMax'`. Progress there is compared by reps at `maxKg` (more reps at the cap is a
+  gain). `needsOptions()` (src/lib/coach/plateau.ts) is false for it; `statusLists()` puts it under
+  "steady".
+- Cap options, `capOptions(view)`, chosen by the user and recorded in `stallRecords` like plateau
+  options, outcome checked the same way. Their order is fixed for everyone: higher rep range (only
+  up to `MAX_CAP_REPS`), then one leg or arm, then another machine, then one more set. The first
+  that applies is shown as the suggestion with its reason; the others stay one tap away. There's no
+  global training goal: a user who wants heavier work sets a lower `repLow`/`repHigh` on that
+  exercise, and default rep ranges stay as today (`repRange()`, src/lib/coach/strength.ts:329).
+  - **Higher rep range** (`'repRange'`): `{ low: high, high: min(high + 8, MAX_CAP_REPS) }`, e.g.
+    8–12 → 12–20, saved in `repLow`/`repHigh`. `MAX_CAP_REPS = 20` is a starting value: past about
+    20 reps a set gets long and tiring for little extra, so the option isn't offered once the range
+    already reaches it, and nothing plans reps past it at the cap. This is not `alternateRange()`,
+    which stays for plateaus.
+  - **One leg or arm** (`'oneSide'`): replace with a single-limb exercise of its family (phase 3);
+    shown only when one exists.
+  - **Another machine** (`'otherMachine'`): a machine of the same exercise without a cap or with a
+    higher one, or a family sibling that only changes the numbers (phase 3), plate-loaded first.
+  - **One more set** (`'moreSets'`): `exerciseSettings.workSets = usual + 1`; the suggestion plans
+    that many work sets. It isn't offered when the exercise's main region is already high in its
+    weekly range (`HIGH_IN_RANGE`, phase 3), or when the exercise is at `MAX_WORK_SETS`.
+- Goal `'progress'` in Plan mode: the planner prefers a machine with headroom (phase 5).
+
+### Screens and text
+
+- Зал и оборудование: from Settings and from the gym chip on Today. Checklist one card per gear
+  type, three-way answer, dumbbell weight. List of exercises marked missing, each removable.
+- Тренировка: хват и тренажёр: machine chip and sheet (pick, add, rename, setting). Grip chips join
+  in phase 3.
+- Потолок тренажёра: the sheet above, then the cap options.
+- i18n area: new src/lib/i18n/messages/gym.ts (gyms, gear names, machines, "Machine {n}", cap). New
+  reasons `'atMax'` and status `'atMax'` in coach.ts.
+
+### Tests
+
+- migration.test.ts, with `V4 = { ...V3, gyms: 'id, since', machines: 'id, exerciseId, gymId' }`:
+  - opens v3 data: no gyms, sets without `machineId`, workouts without `gymId`, all as stored;
+  - a v1 `machineSetting` still reads as the primary machine's setting after the upgrade;
+  - restores a v3 backup with no `gyms`/`machines` as `[]`;
+  - keeps a v4 gym, machine, `machineId`, `gymId` and `workSets` through backup and restore;
+  - keeps a `'fewerSets'` stall record through backup and restore; a record with an action the
+    build doesn't know is kept and ignored;
+  - drops bad `maxKg`, `machineId`, `workSets`; keeps a `machineId` pointing at no machine;
+  - importing twice adds each gym and machine once.
+- gym.test.ts: the availability order; free weights share history across gyms; machine exercises
+  don't; `gymOf()` by date and by `gymId`.
+- suggest/status tests: never above `maxKg`; `'atMax'` instead of `'stalled'`; reps at the cap count
+  as progress; each cap option saves what it says; the fixed order; no higher range past
+  `MAX_CAP_REPS`.
+
+---
+
+## Phase 3. Region weights, joint stress, grip families, set counts and pairing (nothing stored)
+
+Nothing new is stored, so there's no version. Everything here is calculated, so changing it later
+needs no migration. The two places a user's choice is saved use fields that phase 2 already added:
+`exerciseSettings.workSets` and `stallRecords`.
+
+### Region weights
+
+- `RegionWork` (src/lib/catalog/regions.ts) gains `weights: Partial<Record<BodyRegion, 1 | 0.5 | 0.25>>`.
+  `main` stays as the regions at 1 and `helpers` as the rest, derived from `weights`, so callers
+  that read `main` (stand-ins, Focus, titles) don't change.
+- Counting sets per region reads the weight: `bodyLoad()` and `keptTrainingUntil()` in
+  src/lib/coach/balance.ts, `priorWork` and fatigue in src/lib/coach/fatigue.ts (`HELPER_WEIGHT`,
+  line 16, goes), `weekSets()` in src/lib/coach/focus.ts, and the planner.
+- Example: a pulldown is lats 1, biceps 0.5, upper back 0.5; a barbell row is lats 1, upper back
+  1, biceps 0.5, rear delts 0.5, lower back 0.25. A barbell or front squat gains lower back 0.25.
+  Today `HIP_SQUAT` and `SQUAT` (src/lib/catalog/regions.ts:43–45) list no lower back, so the lower-back
+  rule under "Which muscles share a day" could not see squats without this.
+- regions.test.ts: every weight is 1, 0.5 or 0.25; every exercise but cardio has a region at 1;
+  `main`/`helpers` derived as before for exercises whose weights didn't change.
+
+### Joint stress for grips
+
+joints.ts (from phase 1) gets an entry per grip: neutral and close grips usually lower shoulder
+stress than wide; underhand raises elbow and wrist stress. Values are starting values.
+
+### Families and grips: src/lib/catalog/families.ts
+
+Grips stay separate exercise ids. A family links them:
+
+```ts
+type Grip = 'wide' | 'close' | 'neutral' | 'underhand' | 'overhand' | 'rope' | 'single' | ...;
+interface Family { id: string; members: { exerciseId: string; grip: Grip }[] }
+// e.g. pulldown: lat-pulldown (wide), close-grip-pulldown (close),
+//      neutral-grip-pulldown (neutral), underhand-pulldown (underhand)
+export function familyOf(id: string): Family | undefined;
+export function siblings(id: string): string[];
+```
+
+- The rule: what changes the muscles is a family member (its own exercise id); what only changes
+  the numbers is a machine (phase 2). Catalogue ids that only differ in the numbers (a selectorized
+  and a plate-loaded chest press) stay separate ids, since ids never change; they join one family
+  with grip `'machine'`, which "Another machine" and headroom search read.
+- Progression, records and suggestions stay per exercise id, so per grip.
+- `rankStandIns()` (src/lib/coach/standIn.ts): a sibling comes before anything else at the same
+  likeness. `replacementOptions()` lists siblings first. `planType()`'s pool swap
+  (src/lib/coach/next.ts) prefers a sibling over another exercise of the same muscle.
+- Exercise page: grip chips for the family, each opens its sibling. Logger: grip chips on an
+  exercise with nothing done swap through `replaceExercise()`; with sets done they add the sibling
+  next.
+- Single-limb exercises: the catalogue has few (`single-leg-press`, `single-leg-calf-raise`,
+  `concentration-curl`, `dumbbell-row`). New ones (one-arm cable row, single-leg extension, single-leg
+  curl, one-arm pulldown...) are new ids, each with regions, difficulty, joints, gear and, where a
+  free picture exists, a photo, as CLAUDE.md requires.
+- families.test.ts: every member exists, belongs to one family, shares `muscle` and its first main
+  region with the others; grips within a family are unique.
+- i18n: grip names in exercises.ts.
+
+### Sets per exercise (src/lib/coach/volume.ts, new)
+
+The app works out set counts by itself, and there's no setting for them. They're worked out from the
+top down. The weekly range sets the per-workout share, and the per-workout share sets the per-exercise
+count. Personal signals from the stored sets then adjust the count. Nothing new is stored.
+
+**Top-down targets.** These are all hard sets counted by region weight, so a row's biceps sets count
+at 0.5.
+
+| Level | Range | From |
+|---|---|---|
+| A week, per region | `regionRange(region, goal)` | `RANGES` (src/lib/coach/balance.ts:29), about 8–20 for big regions; above `high` more adds little, so nothing is added past it |
+| A workout, per region | `SESSION_REGION_SETS = { low: 6, high: 8 }` | about where one session stops adding much; `high` is phase 5's per-slot cap |
+| An exercise | `MIN_EXERCISE_SETS = 2` to `MAX_EXERCISE_SETS = 4`, at most `MAX_WORK_SETS = 5` | derived, not a rule of its own |
+
+`derivedSets(region, weekNeed, sessions, exercisesForRegion)` =
+`clamp(round(min(weekNeed / sessions, SESSION_REGION_SETS.high) / exercisesForRegion), MIN_EXERCISE_SETS,
+MAX_EXERCISE_SETS)`. Work that other exercises in the session do for the region, through the region
+weights above, comes off first, so a back day's rows leave less to do for biceps curls. For example
+(invented), lats normal `8` a week over 2 sessions with 2 lat exercises gives 2 sets each. The same
+over 1 session gives 4 sets each.
+
+**Which count is used.** The first one that applies:
+
+1. `exerciseSettings.workSets` (phase 2): the user's own count. It's never required, and the exercise
+   page has "Automatic" to clear it.
+2. `usualWorkSets()` (src/lib/coach/suggest.ts:181): the median of the last `USUAL_SETS_SESSIONS`
+   (6) sessions, with Focus's `extra` sets left out. The user's habit is a personal fact, so it beats
+   the general rule.
+3. `derivedSets()`: for an exercise the user hasn't done yet, in place of `DEFAULT_WORK_SETS = 3`
+   (suggest.ts:144). Both modes use it: History mode when Focus or a stand-in brings in something
+   new, and the planner (phase 5) for every new exercise.
+
+**Personal signals** come from stored sets only: weight, reps, `failure` and done. They're read over
+the last `SIGNAL_SESSIONS = 3` comparable sessions of the exercise, and a signal counts only when it
+holds in at least `SIGNAL_MIN = 2` of them, including the latest. One session never decides. Only
+done work sets count, with Focus's `extra` sets included, because they're work. Sessions with an
+off-day tag or `pain` are left out. "Comparable" means the same machine (`machineOf()`, phase 2),
+after the latest baseline (a gym change), not inside a break or the climb back after one (`BREAKS`,
+`CLIMB_SESSIONS` in suggest.ts), and at one `level`. A machine change, a gym change or a break starts
+the count again.
+
+| Signal | Read from | Hint | Never |
+|---|---|---|---|
+| `'lastSetDrop'` | 3 or more work sets at one weight, last set's reps under `DROP_SHARE = 0.6` of the first (12 → 9 → 6) | "The last set adds little: one fewer set, or a longer rest before it" | below `MIN_EXERCISE_SETS` |
+| `'easySets'` | all work sets at one weight with equal reps, none marked `failure`, from a user who has marked failure on some set in the last `FAILURE_USER_SESSIONS = 20` sessions | "Sets look easy: more weight or reps, not more sets" | more sets |
+| stall, region short | `needsOptions()` (src/lib/coach/plateau.ts:97) and the main region under `low` for the week (`regionStatus()`) | plateau option `'moreSets'` first | past `MAX_WORK_SETS` |
+| stall, region high | `needsOptions()` and the main region at or above `HIGH_IN_RANGE = 0.75` of the way from `low` to `high` | plateau option `'fewerSets'` first: more sets may be adding fatigue | below `MIN_EXERCISE_SETS` |
+
+These are all starting values. `'easySets'` needs the failure mark to be in use: someone who never
+taps it says nothing about effort, so no hint is shown. A later set with fewer reps on its own isn't a
+signal, because "a later set's low reps are just what failure looks like" (suggest.ts:295). Only a
+drop below `DROP_SHARE` counts. Increases still go by the lead set as now, and no signal changes a
+weight.
+
+**How this fits with what's there.**
+
+- **Plateau options.** `plateauOptions()` (plateau.ts:62) gains `'moreSets'` and `'fewerSets'`.
+  Only the one the region's place in its range calls for is offered, and it goes first. In the middle
+  of the range neither is offered. The user's own record still re-sorts the options as now. Choosing
+  one writes `workSets = usual ± 1` and a `stallRecord`, so the outcome is checked like any other
+  (`stallOutcome()`, `OUTCOME_SESSIONS`). Undo puts `workSets` back through `before`, which gains
+  `'workSets'`.
+- **Focus's extra sets** stay on top of the count, stored as `extra: true`, and `usualWorkSets()`
+  still leaves them out. While `'lastSetDrop'` holds on an exercise, Focus adds no set more there:
+  the check beside `HOLDS_BACK` (src/lib/coach/data.ts:550) also skips those exercises. `HOLDS_BACK`
+  is a list of suggestion `ReasonCode`s, and the signal isn't one of them. A region high in its
+  range already gets nothing more from Focus. The count from this section is what Focus adds to, never
+  a replacement for it.
+- **Cap option "One more set"** (phase 2) follows the same `HIGH_IN_RANGE` rule.
+
+**Surfaces.** The logger gets a dismissible hint on the exercise card that says its reason and has
+two buttons. "One fewer set" or "One more set" writes `workSets`, and "Not now" dismisses it.
+Dismissing saves `{ exerciseId: { code, date } }` under the localStorage key `volume.hint`, which is
+read in try/catch and validated. The same hint comes back after `HINT_QUIET_DAYS = 28` if it still
+holds. The exercise page shows the count and where it came from ("3 sets: your usual",
+"2 sets: worked out from the week"). The planner uses the same numbers. Hints describe what the sets
+show and never promise a result. i18n: hint and source text in src/lib/i18n/messages/coach.ts.
+
+**Tests (volume.test.ts, plateau and suggest tests).** `derivedSets()` stays within its bounds and
+subtracts helper work by weight. The count order is `workSets`, then usual, then derived. A signal in
+one session alone gives no hint. 12 → 9 → 6 gives `'lastSetDrop'` and 12 → 11 → 10 doesn't. Equal
+sets with no failure from a user who never marks failure give nothing. A stall with the region short
+gives `'moreSets'`, high gives `'fewerSets'`, and the middle gives neither. Counting starts again after a
+machine change, a gym baseline and a break. Focus adds no set while `'lastSetDrop'` holds. A dismissed
+hint stays away for 28 days. A broken `volume.hint` value reads as none.
+
+### Which muscles share a day (src/lib/catalog/groups.ts, src/lib/coach/pairing.ts new)
+
+Muscles that work together are trained on the same day or at least `PAIR_REST_DAYS = 2` days apart.
+That's 48 hours counted by local date, as `lastMainWork()` and `REST_DAYS` do (src/lib/coach/focus.ts:70,
+118). Workouts store a date, not a time. Muscles that don't overlap can share any day. The rule only
+limits overlap, and every reason it gives can be read on the card.
+
+**Static table in groups.ts**, beside `ROTATION_GROUPS` (line 29). It's made of regions, because
+`Muscle` puts all three delts under `'shoulders'`:
+
+```ts
+/** Regions that work together in pressing or pulling: trained the same day or PAIR_REST_DAYS apart. */
+export const CHAINS: Record<'push' | 'pull' | 'spine', readonly BodyRegion[]> = {
+  push: ['chest', 'frontDelts', 'triceps'],
+  pull: ['lats', 'upperBack', 'biceps', 'rearDelts'],
+  spine: ['lowerBack'],
+};
+/** Regions that can join any day: little overlap with the big lifts, and quick to recover. */
+export const ANY_DAY_REGIONS: readonly BodyRegion[] = ['sideDelts', 'rearDelts', 'calves', 'abs', 'forearms'];
+```
+
+Rear delts are in both lists. They sit best with back, but they can round off any day.
+
+**Rules (pairing.ts),** all calculated from `RotationWorkout[]` with phase 3 weights:
+
+1. **No helper the day before the target.** `chainLoad(workouts, exercises, today)` gives, for each
+   region, the weighted hard sets of the last `PAIR_REST_DAYS` days, main and helper alike. The
+   cross-day reading is new. `priorWork()` (src/lib/coach/fatigue.ts:39) only reads earlier cards in
+   one workout, so it isn't reused here. A region counts as worked once it has at least
+   `HEAVY_HELPER_SETS = 3` weighted sets, for example 6 sets of rows at 0.5 for biceps. Today's
+   exercises mainly for that region then get the reason `'recovering' { region, days }`. This catches
+   back and then biceps the next day, and chest and then shoulders. Work done the same day doesn't
+   count against itself, so a back and biceps day stays one day.
+2. **Lower back.** At most `MAX_SPINE_LIFTS = 1` exercise a day with `lowerBack: 'high'` stress
+   (joints.ts, phase 1). Deadlift, bent rows and back squats aren't stacked. The day before a day
+   that leads on legs gets no such exercise, because the spine chain has the same `PAIR_REST_DAYS`.
+3. **Small muscles join any day.** `ANY_DAY_REGIONS` can join any slot or day. Front delts aren't in
+   that list. Separate front-delt work is left out while chest pressing covers their range, because a
+   chest press already gives them 0.5 a set and `RANGES.frontDelts.low` is 2. It's added only for a
+   real shortfall, and only on a day where the push chain is allowed.
+4. **Order within a day.** The day's main group goes first, then bigger before smaller. Isolation
+   for a region comes after every compound that day that has the region as a helper, so triceps come
+   after the bench press and biceps after rows. Heavy legs first leaves less in the tank, so a hard
+   standing overhead press (`overhead-press`) never comes directly after a hard squat or deadlift.
+   Another exercise goes between them, or a seated or machine sibling (families above) is used when
+   the user has done one.
+5. **No overlap, no limit.** Legs and shoulders is a good, common pairing. The shoulders come in
+   fresh, because leg work doesn't use them. A shoulder press on legs day is fine as long as it's
+   `PAIR_REST_DAYS` from the chest-pressing day. The only cost is the energy the legs use, and
+   rule 4 handles that.
+
+**Where it applies.**
+
+- **Plan mode (phase 5):** split templates, fill and workout time all use it, as described there.
+  This is the only place it reorders or moves anything.
+- **History mode:** the rotation's next workout keeps its type, its exercises and the user's order.
+  Rules 1, 2 and 4 show only as a line on the next-workout card with their reason ("Biceps worked
+  hard as a helper yesterday", "Triceps before the bench press: the press may come out weaker"),
+  and the card can be dismissed for that workout. What Focus adds already waits on `REST_DAYS` (focus.ts:70).
+  That check now also reads `chainLoad()`, so Focus doesn't bring biceps in the day after a heavy back
+  day. This changes what gets added, not the order. `partnerMuscles()` (src/lib/coach/next.ts:365)
+  stays habit-based ("shoulders with legs"), and pairing never makes or removes a partner.
+- i18n: reasons and hint lines in src/lib/i18n/messages/coach.ts.
+
+**Tests (pairing.test.ts):** 6 sets of rows yesterday gives biceps `'recovering'` today, and the same
+day doesn't. Bench yesterday gives a shoulder press `'recovering'`. Squat with deadlift on one plan
+day is refused when a split allows otherwise. A heavy-lower-back day before legs is avoided. Front-delt
+isolation is left out while chest pressing meets its range. Order puts triceps after the bench and
+never an overhead press straight after a hard squat. Legs and shoulders share a day freely when chest
+pressing was 2 or more days earlier. History mode keeps the rotation's order and only adds the hint.
+groups.test.ts checks that every region in `CHAINS` and `ANY_DAY_REGIONS` exists.
+
+---
+
+## Phase 4. Week screen, the two modes and the calendar week
+
+### Settings (no schema version)
+
+Two new fields. The plan's settings sit in one object of their own, so switching to History and
+back never loses them, and nothing in History mode reads or clears them.
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `planMode` | `'history' \| 'plan'` | from `regionGoals`, see below | Which coach builds the next workout |
+| `plan` | `PlanSettings` | `DEFAULT_PLAN` | The plan's settings, kept across mode switches |
+
+```ts
+type PlanSplit = 'auto' | 'fullBody' | 'pushPullLegs';
+
+interface PlanSettings {
+  /** Days a week the user is willing to go; 0 = from history. Never above 6. */
+  days: { min: number; max: number; more: boolean };
+  /** A fixed number of workouts a week; none = the range above, which stays stored. */
+  pinned?: number;
+  /** The longest a workout may be, in minutes: 30–150 in steps of 15. */
+  maxMinutes: number;
+  /** Only read for 3 slots. */
+  split: PlanSplit;
+  /** Items the user locked: they stay in their slot every week until unlocked. */
+  locks: { slot: string; exerciseId: string }[];
+}
+
+const DEFAULT_PLAN: PlanSettings = {
+  days: { min: 0, max: 0, more: false },
+  maxMinutes: 60,
+  split: 'auto',
+  locks: [],
+};
+```
+
+`normalizeSettings()` (src/lib/settings.svelte.ts:44) gets `normalizePlan()`, because its merge is
+shallow (`{ ...defaultSettings, ...saved }`, line 45): a stored `plan` would replace the default
+object whole, so a plan saved by an older build without, say, `split` would come back
+without it. `normalizePlan()` merges the saved object over `DEFAULT_PLAN` field by field:
+
+- `days.min`/`days.max` whole, 0–6, `max >= min`, else the default range; `more` `isTrue`.
+- `pinned` whole 1–6, else dropped (back to the range).
+- `maxMinutes` a number from 30 to 150, rounded to the nearest 15; anything else 60.
+- `split` a known value, else the default.
+- `locks` keep items with a slot letter and a text id.
+- Unknown fields inside `plan` stay, as they do on the row.
+
+`saveSettings()` writes only the fields that changed (line 79), and `plan` counts as one field, so
+a change writes the whole normalized object: no half-written plan. Two tabs editing the plan at once
+keep the later one, as with `regionGoals` today.
+
+With `days` at 0, `min = max = weeklyFrequency()` (src/lib/coach/frequency.ts), at most 6. In Plan
+mode `perWeek` for pace and breaks is the chosen slot count (`pinned` when set);
+`workoutsPerWeek` keeps its meaning (0–7) in History mode.
+
+### Mode default and compatibility
+
+- `defaultMode(regionGoals)`: `'plan'` when any value is `'focus'`, else `'history'`.
+- A settings row with no `planMode` (every row saved before this update, and every older backup)
+  gets `defaultMode()` of its own stored `regionGoals`. `loadSettings()` writes that value into the
+  row once, alone, the first time it reads such a row, so the mode is fixed by what the user had on
+  the day of the update; adding or removing a Focus goal later never flips the mode by itself. A
+  backup restored without `planMode` gets the same derivation from the backup's goals. A device
+  with no row starts in History mode, as a new user has no goals.
+- A stored `planMode` is never re-derived; an unknown value reads as `defaultMode()`.
+- A row with no `plan` gets `DEFAULT_PLAN`; every field in it has a default, so older builds' rows
+  and backups read in full, and a newer field added to `plan` later only needs a default here.
+- No existing value changes meaning. `regionGoals` keeps its meaning in both modes: `'focus'` still
+  means "the coach adds work for this region until it reaches `regionRange(region, 'focus')` each
+  week"; `'maintain'` and `'ignore'` act as now. That's why the default follows the goals: a user
+  who set a Focus goal before the update expects the coach to add work for it. In History mode
+  Focus is frozen, so that goal would shrink to a hint, which is a change of meaning (CLAUDE.md:
+  "never change the meaning of an existing value"). Starting those users in Plan mode keeps the
+  goal doing what it did: the planner fills towards the same ranges, through the same
+  `regionRange()`. Users with no Focus goal start in History mode, which is today's coach unchanged
+  apart from the calendar week below. What does change for a Focus user is which coach picks the
+  week's workouts; stored history, goals and exercise settings are untouched, and Настройка плана
+  switches back to History at any time with nothing lost.
+- History mode with a Focus goal the user sets later: the Progress goal picker says in one line that
+  Focus on chest, back or legs works in Plan mode, with a link to Настройка плана. It never switches
+  by itself.
+
+### Mode gating
+
+- History: `planNextType()` runs as now with the Focus goals narrowed to regions of small muscles
+  (`SMALL` in src/lib/coach/budget.ts); Maintain and Ignore goals pass through unchanged.
+  `applyFocus()` allows extra sets only, no picks.
+- Plan: the next workout comes from the planner (phase 5); `applyFocus()` doesn't run.
+- Both: limitations, gym availability, avoided and Sometimes rules, progression, set counts and
+  their hints (phase 3, "Sets per exercise").
+- Pairing (phase 3, "Which muscles share a day"): Plan mode builds and orders by it. History mode
+  only shows its reasons on the card, and Focus's additions wait on `chainLoad()`.
+
+### One week for the whole app
+
+A week is Monday to Sunday (`weekStart()` in src/lib/coach/summary.ts:73), one definition for the
+Week screen, the planner, `weekProgress()`/`weeklyFrequency()` (already calendar weeks) and now
+also the rotation's muscle budgets and Focus's share, which today count back 7 days on purpose
+(src/lib/coach/budget.ts:33–37). Nothing is stored by week except `planWeeks` (phase 5), so this is
+a change of calculation only, with no migration. It changes History-mode plans for every user a
+little, since `muscleBudgets()` runs for everyone.
+
+What changes:
+
+- **src/lib/coach/budget.ts, `muscleBudgets()`.** Weeks are indexed by `weekStart(workout.date)`
+  rather than `floor(daysAgo / 7)`. `done` is this week, Monday to today; `usual` is the median of
+  the last `TRAINED_WEEKS` calendar weeks with workouts, this week left out. The comment at lines
+  33–37 is rewritten to say why.
+- **src/lib/coach/focus.ts.** `weekSets()` counts Monday to today. `focusWeek()`: `given` is this
+  week, `earlier` the calendar week before, `usualWeek` the median of the last `USUAL_WEEKS`
+  calendar weeks with workouts, this week left out; "new to its type" reads the
+  `USUAL_FOR_TYPE_WEEKS` calendar weeks before the counted week. `byDaysAgo` and `roomLater()` go:
+  everything given this week counts until Sunday, so a later day this week has the share minus
+  all of it, and a day next week starts with a fresh share, so nothing is kept for it.
+  `daysToOwnDay()` keeps work for the muscle's own day only when that day falls before next Monday.
+  `waiting()` reads "got nothing from Focus this week"; `FOCUS_HISTORY_DAYS` becomes the days from
+  the Monday `2 + USUAL_FOR_TYPE_WEEKS` weeks back, as `focusHistoryDays(today)`, used in
+  src/lib/coach/next.ts:203.
+- **src/lib/coach/next.ts.** `upcoming` (line 631) keeps only types expected before next Monday.
+  `REST_DAYS`, `lastMainWork()` and the 48-hour recovery stay in days and hours: recovery is about
+  the body, not the calendar.
+- **CLAUDE.md**'s Focus section says "7 days" throughout; it's reworded with the code.
+
+Edge effects and how they're handled:
+
+- **Start of the week.** On Monday `done`, `weekSets()` and `given` are empty, so the budgets allow
+  everything and every big Focus muscle is waiting its turn. The tie between waiting muscles goes by
+  `earlier` (last week), least first, so the order still rotates. A share that resets on Monday could
+  let a Sunday and a Monday workout both use a full share; the per-workout limits stay (four sets
+  more a workout, the type's usual length plus 15 minutes), so the most that adds is one workout's
+  Focus work, and recovery below keeps it off the same muscle.
+- **Two days running across Monday.** The reason for rolling days was abs on Sunday and again on
+  Monday. That moves into recovery: `fitWeek()` doesn't borrow a small muscle into a workout the day
+  after it was last trained (`lastWork()` by date, a day's rest), and light work on another day
+  keeps `REST_DAYS` from the muscle's last main work. A Maintain region whose range was met on Sunday
+  gets its fillers back on Monday, as a new week's range starts; its main lifts follow recovery.
+- **A workout on Sunday night.** A workout belongs to the week of its stored `date`, the local day it
+  started (src/lib/dates.ts), so a session that runs past midnight stays in Sunday's week whole, and
+  a workout started after midnight is Monday's. Nothing is split by the time of a set.
+- **A week with no workouts** stays out of every median, as today, so a holiday doesn't lower the
+  usual week.
+
+Tests that change (their wording and what they check):
+
+- src/lib/coach/budget.test.ts:147 "counts the last 7 days across a Monday" is turned round: a
+  Sunday workout no longer counts on Monday, and a new case checks that the small muscle isn't
+  borrowed the day after. :195 "median of the trained weeks, without the last 7 days" reads "without
+  this week". The `weeks()` helper (:43, "week 0 is the last 7 days") builds calendar weeks.
+- src/lib/coach/focus.test.ts:53 "counts the last 7 days and nothing else" becomes Monday to today;
+  :580–620 (`byDaysAgo`, kept share) become "kept only for an own day this week, a fresh share next
+  week"; :794 "same type twice in 7 days" and :1201 read "in one week"; :925 "got nothing … over
+  the last 7 days" reads "this week", with the tie broken by last week.
+- src/lib/coach/focusSimulation.test.ts:60, :97, :224: the share per calendar week.
+- `TODAY = '2026-03-02'` in budget.test.ts:29, focus.test.ts:21, avoid.test.ts:15 and
+  sometimes.test.ts:15 is a Monday, so under calendar weeks "this week" would be today alone and
+  fixtures built as "n days ago" would fall into last week. Those fixtures move to a mid-week
+  `TODAY` or are built from `weekStart()`, with a case each for Monday and Sunday.
+- New: a Sunday-night workout counts in its own week; a Monday after a full Sunday starts empty.
+
+### Week screen (Неделя), route `/week`
+
+Reached from a week line on Today's card (it already shows `weekProgress()`).
+
+- Mode chip ("History" / "Plan"): shows the current mode and opens Настройка плана. It's the only
+  place the mode is shown. The derived mode comes with no notice.
+- Mon–Sun strip (`weekStart()` in src/lib/coach/summary.ts): days trained, today.
+- History mode: the rotation's next types for the rest of the week (`upcomingKeys()`).
+  Plan mode: slots A, B, C… done / next / left, with "reserve" on reserve slots.
+- Sets this week per region against the range (`regionRange()`), paused regions grey; in History
+  mode a soft line for a Focus region that's short ("Back: 4 sets short this week").
+- Active limitations and the current gym, each opening its screen.
+- Links to Настройка плана and, in Plan mode, План недели.
+
+### Plan setup (Настройка плана)
+
+Mode switch with one line on each mode (the plan's settings below stay filled in either mode);
+days: a range (two steppers, at most 6, and "more if needed") or "a fixed number a week" (one
+stepper, 1–6), the range kept for when the user goes back to it; longest workout, 30–150 min in
+steps of 15; region
+goals (the same `settings.regionGoals` the Progress picker edits); split for 3 slots; gym. Changing
+a value redraws Сколько ходить. Seven days a week isn't offered: at least one rest day.
+
+### Tests
+
+- settings tests: v1/v2 settings rows with a Focus goal read `planMode: 'plan'`, without one
+  `'history'`, and the derived value is written to the row once; a stored `planMode` is never
+  re-derived; adding a Focus goal later doesn't flip it; a row without `plan` reads `DEFAULT_PLAN`;
+  a partial `plan` keeps its fields and fills the rest; `maxMinutes` 20 → 30, 160 → 150, 70 → 75;
+  `days.max` 7 → default; `pinned` 7 → dropped; switching modes leaves `plan` as it was; unknown
+  fields stay.
+- migration.test.ts: "reads v1 settings with no plan fields" (same pattern as region goals), and an
+  old backup with a Focus goal restores in Plan mode.
+- next/focus tests: History mode adds no Focus picks and only small-muscle extra sets; Maintain
+  still drops fillers in History mode; the calendar-week cases above.
+- i18n area: new src/lib/i18n/messages/week.ts for Неделя, Настройка плана, Сколько ходить and
+  План недели; registered in src/lib/i18n/messages.ts.
+
+---
+
+## Phase 5. The planner
+
+### What the user gets
+
+- Сколько ходить (How often): with a range, options for each day count in it, e.g. (invented)
+  "2 × 75 min: every muscle once", "3 × 55 min: back and legs twice (recommended)",
+  "4 × 40 min: every big muscle twice". Each says what it covers, what stays short and how long its
+  workouts are, never past the longest workout the user set. With a pinned count ("3 a week") there
+  is one option: that many workouts, each as long as the goals need up to that longest workout.
+  When the goals need more, it says so plainly ("Your goals need 3 workouts of 95 min; your longest
+  is 75") and offers more days, longer workouts or trimming a goal. The user picks; the app never
+  trims a goal, adds a day or raises the limit by itself.
+- План недели (Week plan): slots A, B, C, each with its exercises and sets, each item with its
+  reason. Lock (every week until unlocked), swap and remove (this week) per item; the plan rebuilds
+  around the choices.
+- Today in Plan mode: the next slot, with the same card and logger as now.
+
+### Stored vs calculated
+
+Stored (version 5):
+
+```ts
+interface PlanWeek {
+  /** Monday of the week, local date: the key. */
+  week: string;
+  /** The option the user picked; none = the recommended one. */
+  slots?: number;
+  edits: PlanEdit[];
+}
+type PlanEdit =
+  | { kind: 'remove'; slot: string; exerciseId: string }
+  | { kind: 'swap'; slot: string; exerciseId: string; with: string }
+  | { kind: 'add'; slot: string; exerciseId: string };
+```
+
+- Locks aren't week edits: they live in `settings.plan.locks` (phase 4), so they last from week to
+  week and survive a switch to History mode and back. A week's own edits stay in `planWeeks`, which
+  no mode switch touches either.
+- `this.version(5).stores({ planWeeks: 'week' })`, no upgrade step. `Workout.slot?: string`
+  records which slot a workout was started from (a fact). `USER_TABLES` gains `'planWeeks'`.
+- `normalizeTables()`: rows need `isDay(week)` and a Monday; `slots` whole 1–6 or dropped; `edits`
+  keep only items with a known kind, a slot letter and text ids. `Workout.slot` text or dropped.
+- `importHistory()`: adds weeks not stored; an existing week stays as it is.
+- Calculated every time: targets, options, slots, exercises, sets, weights, reasons. A week's plan
+  is rebuilt from the same inputs plus its edits, so changing the rules needs no migration.
+
+### Inputs
+
+`planWeek(input): WeekPlan` in src/lib/coach/planner.ts (new), pure:
+
+- `goals` (`settings.regionGoals`), active limitations, current gym and its availability.
+- History as `RotationWorkout[]` plus sessions per exercise (for known weights and sets).
+- `days` (`plan.days`, or `plan.pinned` when set), `maxMinutes` (`plan.maxMinutes`, 30–150),
+`locks` (`plan.locks`), `minutesPerSet` (the per-set median inside `maxWorkoutSets()`, exported as
+  `minutesPerSet()`; 3 with no timed workouts), `usualPoints` (median difficulty points of recent
+  workouts; 12 with no history).
+- This week's done workouts (from Monday) and its `PlanWeek` row.
+
+### Step 1. Weekly sets per region
+
+For each region: `need = regionRange(region, goal).low`, `cap = .high`. A region with goal
+`'ignore'` or paused (phase 1) gets `need = 0`. Work already done this week counts by region
+weight and comes off `need`. Example (invented): chest focus `low 12`, lats normal `8`,
+biceps maintain `2`. A slot's share of a region is `need / slots training it`, up to
+`SESSION_REGION_SETS.high`, and an exercise's sets come from it through `derivedSets()` (phase 3).
+
+### Step 2. Split by slot count
+
+| Slots | Split | Slot templates (regions each may train at weight 1) |
+|---|---|---|
+| 1 | Full body | all |
+| 2 | Full body A / B | all, with A and B leading on different main lifts |
+| 3 | Full body ×3, or push / pull / legs | `plan.split`; `'auto'` picks push/pull/legs when the user's rotation already has those types, else full body |
+| 4 | Upper / lower ×2 | upper: chest, delts, back, arms; lower: quads, hamstrings, glutes, calves, lower back |
+| 5 | Upper / lower / push / pull / legs | upper and lower as for 4; push: chest, front and side delts, triceps; pull: back, rear delts, biceps; legs: as lower |
+| 6 | Push / pull / legs ×2 | as for 3, each type twice, the second round leading on different main lifts where the user has done them |
+
+Seven isn't offered: at most 6 slots, so the week keeps at least one rest day. `plan.days.max`,
+`plan.pinned` and `PlanWeek.slots` all stop at 6, and "more if needed" never goes past it. With 5 the
+order is upper, lower, push, pull, legs, so a group's main lifts sit at least two slots apart (chest A and C, back A and D, legs B and E).
+
+`ANY_DAY_REGIONS` (side and rear delts, calves, abs and forearms; phase 3) may join any slot. The
+templates follow the chains in phase 3. Push holds chest, front delts and triceps, and pull holds
+back, biceps and rear delts. Upper slots carry both chains, so they never sit next to a push or pull
+slot when the order allows. The slot just before a legs or lower slot gets no
+`lowerBack: 'high'` lift. In push / pull / legs (3, 5 and 6 slots) that's the pull slot, which picks
+a chest-supported row or a pulldown over a bent row. Legs can take shoulders as a partner (rule 5),
+and that pressing counts against the push chain's rest. The first `days.min` slots are core (with a
+pinned count, all of them); the rest up to the option's count are reserve.
+
+### Step 3. Fill (greedy, per option)
+
+Per slot limits: `maxSets = floor(maxMinutes / minutesPerSet)`; at most 6 exercises; difficulty points
+at most `usualPoints + 1` (as Focus). Per region, at most `SESSION_REGION_SETS.high` (8) weighted
+sets in one slot, a starting value from phase 3: past that, more in one session adds little. At most
+`MAX_SPINE_LIFTS` high-lower-back lifts.
+
+1. **Main lifts.** For each slot, one compound per big region its template leads on (chest, back,
+   legs groups; delts in upper/push), in core slots first. Pick order for an exercise: done before
+   (known weights), at this gym, `'yes'` before `'maybe'`; not avoided, not paused, not Sometimes
+   resting; a different family member from the other slots' lift for the same region where the user
+   has done one. Sets are counted in phase 3's order: `workSets`, then `usualWorkSets()`, then
+   `derivedSets()`.
+2. **Deficits.** Repeat: take the region with the biggest remaining `need`, Focus regions first,
+   then normal, then maintain; within a tier the furthest short. Find the first slot, core before
+   reserve, that trains it, has room in sets, exercises, points and the region's per-slot cap, and
+   respects recovery and pairing (below). Add an isolation exercise mainly for it, using the same
+   pick order and light before medium, with `derivedSets()` sets. With 6 exercises already, add a set
+   more on an exercise mainly for it instead. That's at most `MAX_WORK_SETS` work sets an exercise,
+   never on a hard exercise, and never where `'lastSetDrop'` holds or the region is high in its
+   range. Its sets come off `need` for every region they hit, by weight. Front-delt isolation is
+   added only when chest pressing leaves a real shortfall (phase 3, rule 3).
+3. **Stop** when every `need` is met or nothing fits. What's left is the option's shortfall.
+4. **Sometimes.** A due Sometimes exercise (src/lib/coach/sometimes.ts) goes into one slot whose
+   template trains its muscle, in place of a same-muscle isolation, one a week.
+5. **Headroom.** For an exercise with goal `'progress'` at its machine's cap, the planner picks a
+   machine or family sibling with headroom when the gym has one, ahead of the fixed cap order
+   (phase 2), so the exercise keeps getting heavier.
+6. **Edits** apply on top: a lock (`plan.locks`) is placed first and never moved; a removed one is left
+   out of that slot for the week; a swap takes the item's place with the same sets; an add counts
+   like a locked one. A choice that no longer fits (the exercise got paused) is shown with why.
+
+Order in a slot follows phase 3, rule 4. The slot's main group goes first, then compounds before
+isolation, with a helper's isolation after every compound it helps. A hard standing overhead press
+never comes straight after a hard squat or deadlift.
+
+Recovery and pairing: slots have no weekdays, so at plan time a chain's heavy work doesn't go in two
+neighbouring slots when the split allows (A and C, not A and B). That covers a region trained mainly
+and a region trained as a helper alike, so back in A and biceps isolation in B moves the curls to
+A or C. At workout time, when the slot comes up, a region whose last main work (`lastMainWork()` in
+src/lib/coach/focus.ts) or heavy helper work (`chainLoad()`, at least `HEAVY_HELPER_SETS`) was under
+`PAIR_REST_DAYS` ago has its exercises moved. They go to the end, or to a later slot when one is left
+this week. The same applies to a `lowerBack: 'high'` lift the day before a legs slot. The card says
+why (`'recovering'`, `'spine'`).
+
+### Step 4. Options and labels
+
+For each count `n` from `days.min` to `days.max` (plus `max + 1` and `max + 2` when `more`, never
+past 6), or for `n = plan.pinned` alone when the count is pinned:
+
+- Fill once with no time limit to get `minutesNeeded(n)` = the biggest slot's sets ×
+  `minutesPerSet`, rounded up to 5. When it's within `maxMinutes`, that fill is the option and its
+  workouts are that long: the planner lengthens each workout up to the longest the user set rather
+  than leave a goal short. When it's over, fill again within `maxMinutes`; what that leaves short is
+  the option's shortfall.
+- Times each big group (chest, back, legs) is trained at weight 1, and the shortfall per region.
+- Label, from the results only: "every muscle once" when each region with a need is trained once;
+  "{groups} twice" for big groups trained twice; "{regions} stay short" for any shortfall. Message
+  keys in week.ts, list joined with `Intl.ListFormat` through `locale()`.
+- Recommended: the fewest slots with no shortfall within `maxMinutes`; if none, the one with the
+  smallest shortfall; ties to fewer slots. Every option shows its length, `min(minutesNeeded,
+  maxMinutes)`, and `minutesNeeded` when that's more. A pinned count has nothing to recommend.
+- Doesn't fit: no option (or, pinned, the one option) meets the goals within the days and
+  `maxMinutes`. It shows "needs N × M min" and up to three actions, offered only when they help:
+  "More days" (raises `days.max`, or `pinned`, by the fewest days that fit, never past 6),
+  "Longer workouts" (raises `plan.maxMinutes` to `minutesNeeded` rounded up to 15, never past 150;
+  the same lever as "Longer workouts" anywhere else) and "Trim goals" (opens the goals with the
+  short regions first). Nothing changes until the user picks. When even 6 days of 150 min leave a
+  shortfall, only "Trim goals" is offered, with the regions that stay short.
+
+### Step 5. Through the week
+
+- The next slot is the first core slot not done this week, then reserve slots. A workout started
+  from a slot stores `slot`.
+- A missed slot is no debt: when fewer days are left in the week than core slots, the next slot
+  takes the missed slot's main lifts in place of its own isolation work, within its limits.
+- Reserve slots refill from the week's actual shortfall, so they top up what's short.
+- A new week starts clean from its own targets; nothing carries over.
+- Each exercise's weights and sets come from `buildView()`/`suggestSets()` as now, so progression,
+  breaks, careful holds and caps are the same in both modes.
+
+### Reasons
+
+Each item has `reason: { code, params }`, turned into text by coach.ts keys:
+`'mainLift' { region }`, `'short' { region, sets }` ("back is 4 sets short this week"),
+`'focus' { region }`, `'topUp' { region }` (reserve), `'standIn' { instead, joint? }`,
+`'careful' { joint }`, `'maybe'` ("if available"), `'headroom' { machine }`, `'sometimes' { last }`,
+`'moved' { region, hours }`, `'locked'`, `'recovering' { region, days }` ("biceps worked hard as a
+helper yesterday"), `'spine'` ("lower back rests before legs"), `'sets' { source }` (your usual /
+worked out from the week / your choice). Reasons describe the plan and never promise a result.
+
+### Modules that change
+
+- src/lib/coach/data.ts: `loadNextWorkout()` branches on `planMode`; new `loadWeekPlan()`.
+- src/lib/db/repo.ts: `createFromPlan()` stores `slot`; plan edits saved per week.
+- src/lib/coach/focus.ts: export `minutesPerSet()`; Focus otherwise only as phase 4 changed it
+  (the calendar week), and phase 3's `chainLoad()` check on its additions.
+- src/lib/coach/volume.ts and src/lib/coach/pairing.ts (phase 3): the planner calls them, so both
+  modes use the same set counts and pairing.
+- Today.svelte: week line, gym chip, pain hint; Plan mode card shows the slot letter.
+
+### Tests
+
+- migration.test.ts, with `V5 = { ...V4, planWeeks: 'week' }`: opens v4 data with no plan weeks and
+  workouts without `slot`; restores a v4 backup; keeps a v5 week with edits through backup; drops
+  bad edits and a week key that isn't a Monday; importing twice adds a week once.
+- planner.test.ts with an invented catalogue subset and invented history:
+  - targets: ignore and paused regions get none; work done this week counts by weight;
+  - splits for 1 to 6 slots; 7 never offered, `more` stops at 6;
+  - options for 2, 3, 4 slots; labels match the fill; recommended rule; "more" adds counts;
+  - workouts lengthen up to `maxMinutes` before a shortfall shows; a pinned count gives one option;
+  - goals that don't fit: the message, the actions that help (more days, longer max, trim goals),
+    none past 6 days or 150 min, and goals, days and minutes unchanged until the user picks;
+  - limits: sets, exercises, points, per-region cap (`SESSION_REGION_SETS.high`); no neighbouring
+    main lifts when avoidable;
+  - sets: a new exercise gets `derivedSets()`, a known one its usual count, and `workSets` wins;
+    a set more never past `MAX_WORK_SETS`, on a hard exercise, where `'lastSetDrop'` holds or a
+    region is high in its range;
+  - pairing: no helper-then-target in neighbouring slots (back then biceps, chest then shoulders);
+    at most one high-lower-back lift a slot and none in the slot before legs; triceps after the
+    bench; no overhead press straight after a hard squat; legs with shoulders allowed; front-delt
+    isolation only for a real shortfall; a region under `PAIR_REST_DAYS` from heavy helper work is
+    moved at workout time with its reason;
+  - picks: history before new, `'yes'` before `'maybe'`, never `'no'`, avoided or paused;
+  - Sometimes once a week; headroom for capped machines;
+  - edits: a lock survives a rebuild, a new week and a switch to History and back; remove stays out
+    for the week, swap keeps sets;
+  - missed slot hands on its main lifts; a new week starts clean; reasons on every item.
+- A browser check of every new screen at phone width in all three languages.
+
+---
+
+## Steps
+
+Each step is run on its own: one agent implements, a second reviews independently. A step is done
+when `npm test`, `npm run check` (0 errors, 0 warnings) and `npm run build` pass with no regression,
+and, for a step with a screen, it has been checked in the browser at phone width. Then it is
+committed and pushed to `main`.
+
+| Step | What | Schema |
+|---|---|---|
+| 1.1 | `joints.ts`: joint stress for the whole catalogue, with a coverage test | — |
+| 1.2 | `limitations` table, `normalizeTables()`, backup and import, migration test | v3 |
+| 1.3 | Rules (`limits.ts`): pause through stand-ins, careful holds weight, a blocked type pauses in the rotation, Focus goals pause, return through `BREAKS`, chest pressing before delt work | — |
+| 1.4 | Limitation sheet, banner on the start screen, paused regions grey on the body map, the `pain` hint, i18n | — |
+| 2.1 | `gyms`, `machines`, `sets.machineId`, `workouts.gymId`; gym-change baselines become gyms; migration test | v4 |
+| 2.2 | Records, comparisons and suggestions per machine; machine picker in the logger; "This is another machine" | — |
+| 2.3 | Weight cap: `maxKg`, "No more weight on this machine", cap status instead of plateau, the fixed cap order, `fewerSets` | — |
+| 2.4 | Gym equipment: `gear.ts`, gym screen, "This gym doesn't have it" in Replace, availability in stand-ins and plans | — |
+| 2.5 | Single-limb exercises: catalogue, regions, difficulty, joints, photos, three languages | — |
+| 3.1 | Region weights (1 / 0.5 / 0.25) in every count | — |
+| 3.2 | Families and grips, grip joint stress, variant chips on the exercise page | — |
+| 3.3 | Sets per exercise (`volume.ts`) and the logger hint | — |
+| 3.4 | Which muscles share a day (`pairing.ts`), as a reason in the rotation | — |
+| 4.1 | `settings.plan` with its own normalizer; mode derived from Focus goals | — |
+| 4.2 | Calendar week for the budget and Focus; tests rewritten; simulation checks the weekly totals | — |
+| 4.3 | Week screen and Plan setup, mode chip | — |
+| 5.1 | Planner core: weekly sets, split, fill, options (pure functions and tests) | — |
+| 5.2 | Through the week and reasons; `planWeeks` | v5 |
+| 5.3 | Frequency and Week plan screens; starting a workout from a slot | — |
+| 5.4 | Multi-week simulation; Focus retired in plan mode | — |
+
+## Risks and open questions
+
+1. **Phase order.** Limitations (phase 1) need joints.ts, which the agreed order puts in phase 3. This
+   spec builds joints.ts in phase 1 and only refines grips in phase 3.
+2. **`machineSetting` can't move** to `machines.setting`: fields holding user data are never removed.
+   It stays the primary machine's setting (above).
+3. **Same exercise, different numbers, separate ids.** `machine-chest-press` and
+   `plate-loaded-chest-press` (src/lib/catalog/exercises.ts:55, 60) and the pulldown machines
+   (:150, :155) break the rule "only the numbers → machine". Ids can't merge; the `'machine'` grip
+   in a family bridges them. Old sets stay on their ids.
+4. **"Variant" already means something.** In src/lib/coach/next.ts a variant is a rotation type's
+   lead exercise (`variantLeads()`, `VariantReason`). Code calls grip siblings `family`/`grip`;
+   the interface may still say "variant".
+5. **Alternating gyms.** "History since its start date" assumes one gym at a time. `Workout.gymId`
+   covers someone who switches back and forth; the importer still turns `gymChanges` into baselines
+   only.
+6. **Single-limb catalogue gaps.** "One leg or arm" is only offered where a single-limb sibling
+   exists; adding them is catalogue work with photos and three-language names. Until then the fixed
+   cap order mostly goes from more reps straight to another machine.
+7. **Pain hint guesses the joint** from the exercise, since tags carry none. An exercise that
+   stresses two joints raises both; the user decides.
+8. **Plan mode for current Focus users is a different coach.** Deriving the mode keeps what a Focus
+   goal does (phase 4), but those users' workouts after the update come from the planner, not their
+   rotation. The mode is derived silently. There's no notice and no choice card. The Week screen's
+   mode chip shows the current mode and opens Настройка плана to switch.
+9. **The calendar week touches History mode for everyone.** `muscleBudgets()` runs for every user, so
+   Monday resets change which fillers come back, a little, for users who never set a goal. The
+   day-after rule for borrowed small muscles is the one guard; the focusSimulation tests should show
+   the weekly totals stay close to today's.
+10. **A global training goal was considered and left out for now.** A week-wide `trainingGoal`
+    (size / strength / general) setting default rep ranges and the cap order was discussed; for now
+    there's no new setting: rep ranges stay as today, per-exercise `repLow`/`repHigh` win, and the
+    cap order is fixed. It can come later as a `plan` field with a default, with no migration.
+11. **Weekly range is 8–20, not 10–20.** The agreed "about 10–20 hard sets a week" is close to
+    `RANGES` in src/lib/coach/balance.ts:29 (chest, lats and quads at 8–20, smaller regions lower).
+    Set counts read `regionRange()` rather than adding a second weekly number, so the body map and
+    the planner never disagree.
+12. **Front delts are an any-day muscle today.** `ANY_DAY` in src/lib/coach/focus.ts:35 is
+    `['shoulders', ...SMALL]`, so Focus brings front-delt work into any day. Pairing (phase 3) keeps
+    them in the push chain. `SMALL` (src/lib/coach/budget.ts:17) leaves out every delt, while
+    `ANY_DAY_REGIONS` includes side and rear delts. Focus works by `Muscle`, and the catalogue files
+    all three delts as `'shoulders'`, so Focus can only follow `ANY_DAY_REGIONS` if it reads the
+    exercise's main regions (`MUSCLE_OF`, focus.ts:37). Until then, History mode's Focus keeps today's
+    `ANY_DAY`, and only the hint follows the chain.
+13. **48 hours is read as 2 days.** Workouts store a local date only, so `PAIR_REST_DAYS` counts
+    days, as `REST_DAYS` and `lastMainWork()` do. An evening workout followed by a morning one the
+    next day reads as a day apart, not 12 hours.
+14. **Habit beats the general rule.** `usualWorkSets()` comes before `derivedSets()`. A user who
+    always does 5 sets keeps 5 until a signal and their own choice change it. The derived count only
+    starts new exercises. Using it to move habits towards the range would change today's
+    suggestions for every user, so it's left out.
+15. **The failure mark is optional.** `'easySets'` needs failure marks in use. Users who never tap
+    them get no effort hint, and that's by design, since equal sets alone don't show low effort.
+16. **Helper load across days is new.** `priorWork()` (src/lib/coach/fatigue.ts:39) only counts
+    earlier cards in the same workout, and `HELPER_WEIGHT` (fatigue.ts:16) is replaced by phase 3
+    weights. `chainLoad()` is a new reading across workouts. If phase 3's weights are late, it falls
+    back to main 1 and helpers 0.5.

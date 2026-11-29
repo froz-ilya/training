@@ -13,3 +13,4 @@ private/
 ChatExport*/
 training-history.json
 result.json
+training-backup-*.json

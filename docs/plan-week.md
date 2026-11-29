@@ -104,19 +104,29 @@ interface Limitation {
 Like regions.ts: lives apart from the catalogue and from stored data, so it changes freely.
 
 ```ts
-type Stress = 'high' | 'medium' | 'low';
-const EXERCISES: [Partial<Record<Joint, Stress>>, string[]][] = [
-  [{ shoulder: 'high', elbow: 'medium' }, ['dips', 'overhead-press', ...]],
+// `Joint` lives in src/lib/types.ts, since limitations store it.
+export const JOINTS: Joint[];
+export type Stress = 'high' | 'medium' | 'low';
+export type JointStress = Partial<Record<Joint, Stress>>;
+export const STRESS_RANK: Record<Stress, number>; // low 0, medium 1, high 2
+const EXERCISES: [JointStress, string[]][] = [
+  [{ shoulder: 'high', elbow: 'medium' }, ['dumbbell-bench-press', ...]],
   [{ shoulder: 'medium', elbow: 'low' }, ['machine-chest-press', ...]],
   ...
 ];
-export function jointStress(exercise: Exercise): Partial<Record<Joint, Stress>>;
+export const CATALOG_JOINTS: Map<string, JointStress>;
+export function jointStress(exercise: Pick<Exercise, 'id' | 'muscle' | 'compound'>): JointStress;
+export function stressOn(exercise: Pick<Exercise, 'id' | 'muscle' | 'compound'>, joint: Joint): Stress;
+export function atLeast(stress: Stress, min: Stress): boolean;
+export function stressedJoints(exercise: Pick<Exercise, 'id' | 'muscle' | 'compound'>, min: Stress): Joint[];
+export function stressing<E>(exercises: E[], joint: Joint, min: Stress): E[]; // what a limitation touches
 ```
 
-A joint not listed is `low`. A user's own exercise goes by a `BY_MUSCLE` fallback, as `regionsOf()`
-does (compound chest or shoulders work: shoulder medium; legs compound: knee medium; and so on).
-src/lib/catalog/joints.test.ts: every catalogue id appears at most once and exists; every listed
-compound has at least one entry. Phase 3 refines the grips in it.
+A joint not listed is `low` (`stressOn()` reads it so). A user's own exercise goes by a `BY_MUSCLE`
+fallback with a compound and an isolation entry per muscle, as `regionsOf()` does (compound chest or
+shoulders work: shoulder medium; legs compound: knee medium; and so on); it never rates one high.
+src/lib/catalog/joints.test.ts: every catalogue id appears exactly once and nothing else is listed;
+every compound has at least one entry; each joint has exercises above low. Phase 3 refines the grips in it.
 
 ### Rules (src/lib/coach/limits.ts, new)
 

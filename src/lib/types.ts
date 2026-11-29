@@ -63,6 +63,9 @@ export type BodyRegion =
 
 export type RegionGoal = 'focus' | 'maintain' | 'ignore';
 
+/** A joint a limitation can be set on. Stored in limitations, so a value never changes meaning. */
+export type Joint = 'shoulder' | 'elbow' | 'wrist' | 'knee' | 'lowerBack' | 'hip' | 'neck';
+
 export type Equipment = 'barbell' | 'dumbbell' | 'machine' | 'cable' | 'smith' | 'bodyweight' | 'other';
 
 /** How an exercise is measured: weight × reps, bodyweight + added weight × reps, or a duration. */

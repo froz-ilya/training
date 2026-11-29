@@ -32,6 +32,7 @@ Everything is stored in IndexedDB on the device. The catalogue ships with the ap
 | `stallRecords` | What a user tried for a plateau, and whether it worked |
 | `exerciseNotes` | Comments and tags on an exercise or set in a workout |
 | `bodyWeights` | Weigh-ins, one a day |
+| `limitations` | Joints the user is sparing: joint, level, dates, note, choices per exercise |
 | `settings` | App settings |
 
 ## Phases

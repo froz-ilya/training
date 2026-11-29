@@ -4,7 +4,7 @@ import { db, SCHEMA_VERSION, USER_TABLES } from './schema';
 import { droppedRows, normalizeTables, readAllTables, readInstalled, replaceAllTables, saveCurrentCopy, type TableRows } from './safety';
 import { fmtDate, toISODate } from '../dates';
 import { t, tn } from '../i18n.svelte';
-import type { Alias, Baseline, BodyWeight, CustomExercise, ExerciseNote, ExerciseSettings, Settings, StallRecord, Workout, WorkoutSet } from '../types';
+import type { Alias, Baseline, BodyWeight, CustomExercise, ExerciseNote, ExerciseSettings, Limitation, Settings, StallRecord, Workout, WorkoutSet } from '../types';
 
 /**
  * A backup is one JSON file the user keeps somewhere safe. `version` is the schema version of the
@@ -195,6 +195,7 @@ async function planImport(tables: TableRows) {
     baselines: await newRows<Baseline>('baselines', 'id', needed(tables.baselines)),
     stallRecords: await newRows<StallRecord>('stallRecords', 'id', needed(tables.stallRecords)),
     bodyWeights: await newRows<BodyWeight>('bodyWeights', 'date', tables.bodyWeights),
+    limitations: await newRows<Limitation>('limitations', 'id', tables.limitations),
     skippedDays,
   };
 }
@@ -203,8 +204,8 @@ async function planImport(tables: TableRows) {
  * Adds a file's workouts to the ones on this device. A workout the app already has, or a day it
  * already has a workout for, stays as it is, so importing twice adds nothing. A custom exercise only
  * comes along with a workout that uses it. Weigh-ins fill days the log doesn't have, so the caller
- * runs syncBodyWeight() afterwards. Other settings are left alone. To swap everything for a file,
- * use restoreBackup().
+ * runs syncBodyWeight() afterwards. Limitations the device doesn't have yet come along, by id.
+ * Other settings are left alone. To swap everything for a file, use restoreBackup().
  *
  * A safety copy lives in another database, so it can't join the transaction that adds the rows. It
  * only happens when there's something to add, and the plan is made again inside the transaction, in
@@ -240,6 +241,7 @@ export async function importHistory(text: string): Promise<ImportResult> {
     await db.baselines.bulkAdd(plan.baselines);
     await db.stallRecords.bulkAdd(plan.stallRecords);
     await db.bodyWeights.bulkAdd(plan.bodyWeights);
+    await db.limitations.bulkAdd(plan.limitations);
     return result(plan);
   });
 }

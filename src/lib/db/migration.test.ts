@@ -18,6 +18,7 @@ const V1 = {
   exerciseNotes: 'id, workoutId, exerciseId, [exerciseId+date]',
 };
 const V2 = { ...V1, bodyWeights: 'date' };
+const V3 = { ...V2, limitations: 'id, joint' };
 
 function oldDb(version: number, stores: Record<string, string>) {
   const d = new Dexie('training');
@@ -165,7 +166,7 @@ describe('database versions', () => {
     await seedV1();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = await openCurrent();
-    const later = oldDb(3, V2);
+    const later = oldDb(4, V3);
     await later.open();
     await expect(db.workouts.put({ ...v1Workout, title: 'Changed' } as never)).rejects.toThrow();
     expect(await later.table('workouts').toArray()).toEqual([v1Workout]);
@@ -355,6 +356,137 @@ describe('database versions', () => {
       expect(await db.sets.toArray()).toEqual([v1Set]);
     }
     db.close();
+  });
+
+  it('opens v2 data with an empty limitations table and everything else as stored', async () => {
+    const d = oldDb(2, V2);
+    await d.table('workouts').put(v1Workout);
+    await d.table('sets').put({ ...v1Set, extra: true });
+    await d.table('customExercises').put(v1Custom);
+    await d.table('aliases').put({ name: 'bench', exerciseId: 'barbell-bench-press' });
+    await d.table('exerciseSettings').put({ exerciseId: 'machine-chest-press', machineSetting: 'seat 8', avoid: true });
+    await d.table('baselines').put({ id: 'b1', exerciseId: 'rope-pushdown', date: '2026-01-01' });
+    await d.table('stallRecords').put({ id: 'r1', exerciseId: 'deadlift', action: 'swap', date: '2026-02-01' });
+    await d.table('settings').put(v1Settings);
+    await d.table('exerciseNotes').put({ id: 'n1', workoutId: 'w1', exerciseId: 'barbell-bench-press', date: '2026-03-02', tags: ['pain'] });
+    await d.table('bodyWeights').put({ date: '2026-03-02', kg: 70 });
+    const before: Record<string, unknown[]> = {};
+    for (const name of Object.keys(V2)) before[name] = await d.table(name).toArray();
+    d.close();
+    const db = await openCurrent();
+    expect(db.verno).toBe(3);
+    for (const name of Object.keys(V2)) expect(await db.table(name).toArray()).toEqual(before[name]);
+    expect(await db.limitations.count()).toBe(0);
+    await db.limitations.put({ id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' });
+    expect(await db.limitations.where('joint').equals('knee').count()).toBe(1);
+    db.close();
+  });
+
+  it('saves a safety copy of v2 data before the upgrade to v3', async () => {
+    const d = oldDb(2, V2);
+    await d.table('workouts').put(v1Workout);
+    await d.table('bodyWeights').put({ date: '2026-03-02', kg: 70 });
+    d.close();
+    const { preflight, listCopies } = await import('./safety');
+    expect(await preflight()).toBe('ok');
+    const [copy] = await listCopies();
+    expect(copy.version).toBe(2);
+    expect(copy.tables.workouts).toEqual([v1Workout]);
+    expect(copy.tables.bodyWeights).toEqual([{ date: '2026-03-02', kg: 70 }]);
+    expect('limitations' in copy.tables).toBe(false);
+    const { restoreCopy } = await import('./safety');
+    const db = await openCurrent();
+    expect(await restoreCopy(copy.id!)).toBe(0);
+    expect(await db.workouts.toArray()).toEqual([v1Workout]);
+    expect(await db.limitations.count()).toBe(0);
+    db.close();
+  });
+
+  it('restores a v2 backup with no limitations as none', async () => {
+    await seedV1();
+    const db = await openCurrent();
+    await db.limitations.put({ id: 'l0', joint: 'neck', level: 'careful', from: '2026-01-01' });
+    const { restoreBackup } = await import('./backup');
+    const file = { app: 'training', version: 2, exportedAt: '', data: { workouts: [v1Workout], sets: [v1Set], bodyWeights: [] } };
+    expect(await restoreBackup(JSON.stringify(file))).toEqual({ workouts: 1, dropped: 0 });
+    expect(await db.limitations.toArray()).toEqual([]);
+    expect(await db.workouts.toArray()).toEqual([v1Workout]);
+    db.close();
+  });
+
+  it('keeps a v3 limitation through a backup and restore unchanged', async () => {
+    await seedV1();
+    const db = await openCurrent();
+    const limitation = {
+      id: 'l1',
+      joint: 'shoulder',
+      level: 'careful',
+      from: '2026-03-01',
+      until: '2026-04-01',
+      note: 'Easy on it',
+      exercises: { 'barbell-bench-press': 'allowed', 'lateral-raise': 'pause' },
+    } as const;
+    await db.limitations.put(limitation);
+    const { exportBackup, restoreBackup } = await import('./backup');
+    const text = await (await exportBackup()).text();
+    expect(JSON.parse(text).version).toBe(3);
+    await db.limitations.clear();
+    expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 0 });
+    expect(await db.limitations.toArray()).toEqual([limitation]);
+    db.close();
+  });
+
+  it('drops a limitation it can’t read, and a bad end, note or choice from one it can', async () => {
+    await seedV1();
+    const db = await openCurrent();
+    const { restoreBackup } = await import('./backup');
+    const limitations = [
+      { id: 'joint', joint: 'ankle', level: 'pause', from: '2026-03-01' },
+      { id: 'level', joint: 'knee', level: 'stop', from: '2026-03-01' },
+      { id: 'from', joint: 'knee', level: 'pause' },
+      { id: 'day', joint: 'knee', level: 'pause', from: '2026-02-30' },
+      { joint: 'knee', level: 'pause', from: '2026-03-01' },
+      { id: 'early', joint: 'knee', level: 'pause', from: '2026-03-10', until: '2026-03-09' },
+      { id: 'odd', joint: 'hip', level: 'careful', from: '2026-03-01', until: 'soon', note: 7, exercises: { 'barbell-squat': 'never', 'leg-press': 'careful', '': 'pause' } },
+      { id: 'list', joint: 'elbow', level: 'careful', from: '2026-03-01', exercises: ['x'] },
+    ];
+    const file = { app: 'training', version: 3, exportedAt: '', data: { workouts: [v1Workout], sets: [v1Set], limitations } };
+    expect(await restoreBackup(JSON.stringify(file))).toEqual({ workouts: 1, dropped: 5 });
+    expect(await db.limitations.toArray()).toEqual([
+      { id: 'early', joint: 'knee', level: 'pause', from: '2026-03-10' },
+      { id: 'list', joint: 'elbow', level: 'careful', from: '2026-03-01' },
+      { id: 'odd', joint: 'hip', level: 'careful', from: '2026-03-01', exercises: { 'leg-press': 'careful' } },
+    ]);
+    db.close();
+  });
+
+  it('adds a backup’s limitation once, keeping the ones on the device', async () => {
+    await seedV1();
+    const db = await openCurrent();
+    const mine = { id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' } as const;
+    await db.limitations.put(mine);
+    const { importHistory } = await import('./backup');
+    const limitations = [{ ...mine, level: 'careful' }, { id: 'l2', joint: 'wrist', level: 'careful', from: '2026-03-05' }];
+    const text = JSON.stringify({ app: 'training', version: 3, exportedAt: '', data: { workouts: [], sets: [], limitations } });
+    await importHistory(text);
+    await importHistory(text);
+    expect(await db.limitations.toArray()).toEqual([mine, limitations[1]]);
+    db.close();
+  });
+
+  it('leaves v2 data alone in a tab that a newer version overtakes', async () => {
+    const d = oldDb(2, V2);
+    await d.table('workouts').put(v1Workout);
+    d.close();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const db = await openCurrent();
+    const later = oldDb(4, V3);
+    await later.open();
+    await expect(db.limitations.put({ id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' })).rejects.toThrow();
+    expect(await later.table('limitations').count()).toBe(0);
+    expect(await later.table('workouts').toArray()).toEqual([v1Workout]);
+    later.close();
+    warn.mockRestore();
   });
 
   it('lists every table in USER_TABLES, so backups miss nothing', async () => {

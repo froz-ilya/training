@@ -66,6 +66,25 @@ export type RegionGoal = 'focus' | 'maintain' | 'ignore';
 /** A joint a limitation can be set on. Stored in limitations, so a value never changes meaning. */
 export type Joint = 'shoulder' | 'elbow' | 'wrist' | 'knee' | 'lowerBack' | 'hip' | 'neck';
 
+/** How a limitation treats what stresses its joint. Stored, so a value never changes meaning. */
+export type LimitLevel = 'pause' | 'careful';
+/** The user's own choice for one exercise under a limitation. Stored, so a value never changes meaning. */
+export type LimitChoice = 'pause' | 'careful' | 'allowed';
+
+/** A joint the user is sparing for a while. Only the user's choices are stored; effects are worked out. */
+export interface Limitation {
+  id: string;
+  joint: Joint;
+  level: LimitLevel;
+  /** Local date, YYYY-MM-DD, inclusive. */
+  from: string;
+  /** Local date, YYYY-MM-DD, inclusive; none = open-ended. */
+  until?: string;
+  note?: string;
+  /** The user's own choice for single exercises, by exercise id; wins over the rule. */
+  exercises?: Record<string, LimitChoice>;
+}
+
 export type Equipment = 'barbell' | 'dumbbell' | 'machine' | 'cable' | 'smith' | 'bodyweight' | 'other';
 
 /** How an exercise is measured: weight × reps, bodyweight + added weight × reps, or a duration. */

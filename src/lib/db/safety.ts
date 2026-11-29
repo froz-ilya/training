@@ -1,6 +1,7 @@
 import Dexie from 'dexie';
 import { db, DB_NAME, SCHEMA_VERSION, schemaVersionOf, USER_TABLES } from './schema';
 import { MUSCLES } from '../catalog/exercises';
+import { JOINTS } from '../catalog/joints';
 import { toISODate } from '../dates';
 import { normalizeSettings } from '../settings.svelte';
 import type {
@@ -11,6 +12,9 @@ import type {
   Equipment,
   ExerciseNote,
   ExerciseSettings,
+  LimitChoice,
+  Limitation,
+  LimitLevel,
   Load,
   Settings,
   StallRecord,
@@ -237,6 +241,27 @@ function normalizeNote(n: ExerciseNote): ExerciseNote {
   return { ...row, tags: Array.isArray(n.tags) ? n.tags.filter(isText) : [] };
 }
 
+const LIMIT_LEVELS: LimitLevel[] = ['pause', 'careful'];
+const LIMIT_CHOICES: LimitChoice[] = ['pause', 'careful', 'allowed'];
+
+/**
+ * A limitation needs its joint, its level and the day it starts: without one of them it can't say
+ * what it limits or when, so the row goes. An end that isn't a day, or comes before the start, goes
+ * and leaves it open-ended. Choices keep only exercises with a choice this code knows.
+ */
+function normalizeLimitations(tables: TableRows): Limitation[] {
+  const known = rows<Limitation>(tables, 'limitations', 'id').filter(
+    (l) => JOINTS.includes(l.joint) && LIMIT_LEVELS.includes(l.level) && isDay(l.from),
+  );
+  return known.map((l) => {
+    const row = dropBad(dropBad(l, isText, 'note'), isRow, 'exercises');
+    if ('until' in row && !(isDay(row.until) && row.until >= row.from)) delete row.until;
+    if (!row.exercises) return row;
+    const choices = Object.entries(row.exercises).filter(([id, choice]) => id !== '' && LIMIT_CHOICES.includes(choice));
+    return { ...row, exercises: Object.fromEntries(choices) };
+  });
+}
+
 /**
  * Weigh-ins, one a day. Data from before the log only has the weight in settings, which held when
  * the data was saved: `day`, as the upgrade does for data on the device.
@@ -287,6 +312,8 @@ export function normalizeTables(tables: TableRows, day = toISODate()): TableRows
     // Older files can have none.
     exerciseNotes: rows<ExerciseNote>(tables, 'exerciseNotes', 'id').map(normalizeNote),
     bodyWeights: normalizeBodyWeights(tables, settings, day),
+    // Older files have none.
+    limitations: normalizeLimitations(tables),
   };
 }
 

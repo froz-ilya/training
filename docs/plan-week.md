@@ -30,7 +30,7 @@ and the rotation's budgets, which today count back 7 days (phase 4, "One week fo
 
 ## Schema versions
 
-`SCHEMA_VERSION` is 2 (src/lib/db/schema.ts). Each phase that stores something new adds one
+`SCHEMA_VERSION` was 2 before this plan and is 3 since step 1.2 (src/lib/db/schema.ts). Each phase that stores something new adds one
 `this.version()` block, a step in `normalizeTables()` (src/lib/db/safety.ts), its tables in
 `USER_TABLES` (src/lib/db/schema.ts), the merge in `importHistory()` (src/lib/db/backup.ts) and
 cases in src/lib/db/migration.test.ts. Old schema snapshots there (`V1`, `V2`) are never edited.
@@ -97,7 +97,10 @@ interface Limitation {
 - `importHistory()`: adds `limitations` rows whose id isn't stored (`newRows()`), so importing the
   same backup twice adds nothing.
 - Active on day `d`: `from <= d && (until === undefined || d <= until)`. Ending one sets `until`
-  to yesterday; deleting one asks first (src/lib/ui/dialogs.svelte.ts).
+  to yesterday; one that starts today or later never applied, so ending it removes it. Deleting one
+  asks first (src/lib/ui/dialogs.svelte.ts).
+- Data access in src/lib/limitations.ts: `isActiveOn()`, `activeLimitations(date)`,
+  `saveLimitation()`, `endLimitation()`, `deleteLimitation()`. No rules there; those are limits.ts.
 
 ### Static table: src/lib/catalog/joints.ts
 

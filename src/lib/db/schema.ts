@@ -7,6 +7,7 @@ import type {
   CustomExercise,
   ExerciseNote,
   ExerciseSettings,
+  Limitation,
   Settings,
   StallRecord,
   Workout,
@@ -19,7 +20,7 @@ export const DB_NAME = 'training';
  * The newest schema version this code knows. Raise it together with a new this.version() block
  * below. Rules: CLAUDE.md, "User data must stay compatible". Existing blocks are never edited.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Tables that hold user data: backups and safety copies carry all of them. */
 export const USER_TABLES = [
@@ -33,6 +34,7 @@ export const USER_TABLES = [
   'settings',
   'exerciseNotes',
   'bodyWeights',
+  'limitations',
 ] as const;
 
 /**
@@ -54,6 +56,7 @@ export class TrainingDB extends Dexie {
   settings!: EntityTable<Settings, 'id'>;
   exerciseNotes!: EntityTable<ExerciseNote, 'id'>;
   bodyWeights!: EntityTable<BodyWeight, 'date'>;
+  limitations!: EntityTable<Limitation, 'id'>;
 
   /** The stored data turned out newer than this code, so this connection stays closed for good. */
   outdated = false;
@@ -79,6 +82,8 @@ export class TrainingDB extends Dexie {
         const kg = (await tx.table('settings').get('main'))?.bodyWeightKg;
         if (typeof kg === 'number' && kg > 0) await tx.table('bodyWeights').put({ date: toISODate(), kg });
       });
+    // Limitations are new: the table starts empty, so there's nothing to convert.
+    this.version(3).stores({ limitations: 'id, joint' });
     // A newer tab is upgrading the data. Left alone, Dexie closes this connection but the next query
     // reopens it at the new version, and old code writes into data it doesn't understand. So this
     // tab closes for good: queries now reject, and the upgrade in the other tab can go ahead.

@@ -1,15 +1,16 @@
 import { difficultyPoints } from '../catalog/difficulty';
 import { dayWork, groupOf, leadingGroup, lightDayWork, ROTATION_GROUPS, type MuscleGroup } from '../catalog/groups';
 import { daysBetween } from '../dates';
-import type { BodyRegion, Exercise, Muscle, RegionGoal } from '../types';
+import type { BodyRegion, Exercise, Joint, Muscle, RegionGoal } from '../types';
 import { fitWeek, muscleBudgets, SMALL, workedExercises } from './budget';
 import { HELPER_WEIGHT } from './fatigue';
 import { applyFocus, FOCUS_HISTORY_DAYS, focusWeek, heldEnough, lastMainWork, maxWorkoutSets, PLANNED_SETS, trainsShortFocus, weekSets, type FocusHeld } from './focus';
 import { expectedGapDays } from './frequency';
+import { goalsWithPauses, NO_LIMITS, unsuggested, type LimitState } from './limits';
 import { median } from './position';
 import { sometimesState, type SometimesPick } from './sometimes';
 import { USUAL_SETS_SESSIONS } from './suggest';
-import { replaceAvoided, type StandIn } from './standIn';
+import { replaceAvoided, type StandIn, type StandInCause } from './standIn';
 
 /** A finished workout, newest last, as the rotation sees it. */
 export interface RotationWorkout {
@@ -83,6 +84,22 @@ export interface PlannedType {
   sometimes?: SometimesPick;
   /** The muscles usually trained with each type, which are part of what it's called. */
   partners: Record<string, Muscle[]>;
+  /** Regular types the rotation skips while a limitation pauses most of them. */
+  pausedTypes: PausedType[];
+  /** What a limitation took out of the base workout with no stand-in. */
+  limited: LimitedOut[];
+}
+
+/** A type the rotation skips for now: most of its latest workout is paused, with nothing to stand in. */
+export interface PausedType {
+  key: string;
+  /** The joint behind most of what's paused. */
+  joint: Joint;
+}
+
+/** An exercise of the plan's base workout that a limitation took out, with nothing to stand in for it. */
+export interface LimitedOut extends StandInCause {
+  exerciseId: string;
 }
 
 /** Another type or variant than the suggested one, for today only. Unknown ones are ignored. */
@@ -243,21 +260,29 @@ function mostFollowing(known: string[], candidates: string[]): string {
   return [...candidates].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0) || lastSeen(a) - lastSeen(b))[0];
 }
 
-/** The types that can come next: not the latest, and no one-offs while there are regular ones. */
-function keyChoices(known: string[]): string[] {
-  const others = [...new Set(known)].filter((k) => k !== known[known.length - 1]);
+/**
+ * The types that can come next: not the latest, not one in `skip`, and no one-offs while there are
+ * regular ones.
+ */
+function keyChoices(known: string[], skip: ReadonlySet<string>): string[] {
+  const others = [...new Set(known)].filter((k) => k !== known[known.length - 1] && !skip.has(k));
   // A type done once in this window was a one-off, not part of the rotation.
   const twice = repeated(known);
   const regular = others.filter((k) => twice.includes(k));
   return regular.length ? regular : others;
 }
 
-/** The type that usually follows the latest two; on a tie, the one left longest. */
-export function nextKey(keys: string[]): string | null {
+/**
+ * The type that usually follows the latest two; on a tie, the one left longest. Types in `skip` are
+ * paused, so they never come next: null when nothing else is left.
+ */
+export function nextKey(keys: string[], skip: ReadonlySet<string> = new Set()): string | null {
   const known = keys.filter(Boolean);
   if (!known.length) return null;
-  const choices = keyChoices(known);
-  return choices.length ? mostFollowing(known, choices) : known[known.length - 1];
+  const choices = keyChoices(known, skip);
+  if (choices.length) return mostFollowing(known, choices);
+  const latest = known[known.length - 1];
+  return skip.has(latest) ? null : latest;
 }
 
 /**
@@ -265,10 +290,10 @@ export function nextKey(keys: string[]): string | null {
  * suggests once `key` is done, and then its usual order. Today's work counts in Focus's share for the
  * next 6 days, which at the user's pace hold their other workouts of the week.
  */
-function upcomingKeys(keys: string[], key: string, next: string | null, perWeek: number): string[] {
+function upcomingKeys(keys: string[], key: string, next: string | null, perWeek: number, skip: ReadonlySet<string>): string[] {
   const order = [...keys, key];
   const upcoming: string[] = [];
-  for (let type = next; type !== null && upcoming.length < perWeek - 1; type = nextKey(order)) {
+  for (let type = next; type !== null && upcoming.length < perWeek - 1; type = nextKey(order, skip)) {
     upcoming.push(type);
     order.push(type);
   }
@@ -295,16 +320,17 @@ export function rotationTypeCount(workouts: RotationWorkout[], exercises: Map<st
 
 /**
  * The rotation's next type, unless another has clearly been left too long: past its usual wait at
- * this frequency, and by a whole workout's gap more than the rotation's choice.
+ * this frequency, and by a whole workout's gap more than the rotation's choice. A paused type in
+ * `skip` is never overdue, however long it waits.
  */
-export function overdueKey(keys: string[], dates: string[], pace: RotationPace): string | null {
-  const pick = nextKey(keys);
+export function overdueKey(keys: string[], dates: string[], pace: RotationPace, skip: ReadonlySet<string> = new Set()): string | null {
+  const pick = nextKey(keys, skip);
   if (pick === null) return null;
   const known = keys.filter(Boolean);
   const latest = known[known.length - 1];
   const regular = regularKeys(keys);
   const waited = (key: string) => daysBetween(dates[keys.lastIndexOf(key)], pace.today);
-  const longest = regular.filter((k) => k !== latest).sort((a, b) => waited(b) - waited(a))[0];
+  const longest = regular.filter((k) => k !== latest && !skip.has(k)).sort((a, b) => waited(b) - waited(a))[0];
   if (longest === undefined || longest === pick) return pick;
   const dueBy = expectedGapDays(pace.perWeek, regular.length);
   const clearly = waited(longest) - waited(pick) >= 7 / Math.max(1, pace.perWeek);
@@ -312,14 +338,15 @@ export function overdueKey(keys: string[], dates: string[], pace: RotationPace):
 }
 
 /** Why the rotation suggests `key`, told only as far as the user's own history backs it up. */
-function typeReason(keys: string[], key: string): TypeReason | null {
+function typeReason(keys: string[], key: string, skip: ReadonlySet<string>): TypeReason | null {
   if (regularKeys(keys).length < 2) return null;
   const known = keys.filter(Boolean);
-  // True only if nothing, one-offs included, has waited longer.
-  const longest = (): TypeReason | null => (known.some((k) => known.lastIndexOf(k) < known.lastIndexOf(key)) ? null : { kind: 'longest', types: [key] });
+  // True only if nothing, one-offs included, has waited longer. A paused type isn't waiting.
+  const longest = (): TypeReason | null =>
+    known.some((k) => !skip.has(k) && known.lastIndexOf(k) < known.lastIndexOf(key)) ? null : { kind: 'longest', types: [key] };
   // Anything but the usual choice was overdue.
-  if (key !== nextKey(keys)) return longest();
-  const choices = keyChoices(known);
+  if (key !== nextKey(keys, skip)) return longest();
+  const choices = keyChoices(known, skip);
   const { tail, counts } = following(known, choices);
   const count = counts.get(key) ?? 0;
   if (!count) return longest();
@@ -452,6 +479,40 @@ function reasonWithLead(reason: VariantReason | null, lead: string | undefined):
 }
 
 /**
+ * The types a limitation pauses: in each one's latest workout, at least half the work sets were on
+ * exercises that are paused and get no stand-in. The joint is the one behind most of those sets.
+ */
+function typesPaused(
+  usable: RotationWorkout[],
+  types: string[][],
+  keys: string[],
+  exercises: Map<string, Exercise>,
+  paused: ReadonlyMap<string, Joint>,
+  avoid: ReadonlySet<string>,
+  done: string[],
+  causes: ReadonlyMap<string, StandInCause>,
+): Map<string, Joint> {
+  const found = new Map<string, Joint>();
+  if (!paused.size) return found;
+  for (const key of new Set(keys.filter(Boolean))) {
+    const latest = workoutsOfType(usable, types, key, exercises).at(-1);
+    if (!latest) continue;
+    const ids = workedExercises(latest, exercises);
+    const covered = new Set(replaceAvoided(ids, exercises, avoid, done, causes).standIns.map((s) => s.instead));
+    const setsOf = (id: string) => Math.max(1, latest.workSets[id] ?? 0);
+    const total = ids.reduce((sum, id) => sum + setsOf(id), 0);
+    const byJoint = new Map<Joint, number>();
+    for (const id of ids) {
+      const joint = paused.get(id);
+      if (joint && !covered.has(id)) byJoint.set(joint, (byJoint.get(joint) ?? 0) + setsOf(id));
+    }
+    const blocked = [...byJoint.values()].reduce((sum, sets) => sum + sets, 0);
+    if (total > 0 && blocked * 2 >= total) found.set(key, [...byJoint].sort((a, b) => b[1] - a[1])[0][0]);
+  }
+  return found;
+}
+
+/**
  * The next workout from the user's own rotation: the type's next variant, with the main lifts of
  * that variant's last workout kept and the remaining slots rotating through what they've done for it
  * recently. Same muscle first, then whatever was done longest ago. Those slots then fit the user's
@@ -464,6 +525,10 @@ function reasonWithLead(reason: VariantReason | null, lead: string | undefined):
  * left. Null with no history, when nothing can be planned, or when a type picked has nothing left.
  * Exercises in `sometimes` rest until they're due, and then come in whatever the rotation has
  * forgotten, which needs `pace` too: see sometimes.ts. One that leads its variant stays.
+ * `limits` (limits.ts) adds what a limitation pauses, and what waits after a shoulder pause, to what's
+ * avoided, with the joint on each stand-in. A type it mostly pauses is skipped, never overdue and left
+ * out of `otherTypes`, though a type picked by hand is still planned. Goals for regions it leaves
+ * nothing to train read as 'ignore'.
  */
 export function planNextType(
   workouts: RotationWorkout[],
@@ -471,10 +536,13 @@ export function planNextType(
   pace?: RotationPace,
   pick: NextPick = {},
   goals: Partial<Record<BodyRegion, RegionGoal>> = {},
-  avoid: ReadonlySet<string> = new Set(),
+  avoided: ReadonlySet<string> = new Set(),
   sometimes: ReadonlySet<string> = new Set(),
+  limits: LimitState = NO_LIMITS,
 ): PlannedType | null {
-  const plan = (choice: NextPick) => planType(workouts, exercises, pace, choice, goals, avoid, sometimes);
+  const avoid = unsuggested(avoided, limits);
+  const focusGoals = goalsWithPauses(goals, limits.regions);
+  const plan = (choice: NextPick) => planType(workouts, exercises, pace, choice, focusGoals, avoid, sometimes, limits);
   if (!avoid.size) return plan(pick);
 
   const planned = (choice: NextPick): PlannedType | null => {
@@ -497,14 +565,24 @@ function planType(
   goals: Partial<Record<BodyRegion, RegionGoal>>,
   avoid: ReadonlySet<string>,
   sometimes: ReadonlySet<string>,
+  limits: LimitState,
 ): PlannedType | null {
   const usable = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id))).slice(-WINDOW);
   if (!usable.length) return null;
   const types = dayTypes(usable, exercises);
   const { keys, dates } = rotationOrder(usable, types);
-  const suggestedKey = pace ? overdueKey(keys, dates, pace) : nextKey(keys);
-  if (suggestedKey === null) return null;
-  const key = pick.type && keys.includes(pick.type) ? pick.type : suggestedKey;
+  const everDone = doneExercises(workouts, exercises);
+  const causes = new Map<string, StandInCause>([
+    ...[...limits.paused].map(([id, joint]): [string, StandInCause] => [id, { joint }]),
+    ...[...limits.waiting].map((id): [string, StandInCause] => [id, { joint: 'shoulder', waits: true }]),
+  ]);
+  const paused = typesPaused(usable, types, keys, exercises, limits.paused, avoid, everDone, causes);
+  const skip = new Set(paused.keys());
+  const suggestedKey = pace ? overdueKey(keys, dates, pace, skip) : nextKey(keys, skip);
+  const picked = pick.type && keys.includes(pick.type) ? pick.type : null;
+  // With every type paused, the rotation suggests nothing, but a type picked by hand is still planned.
+  const key = picked ?? suggestedKey;
+  if (key === null) return null;
 
   const ofType = workoutsOfType(usable, types, key, exercises).slice(-TYPE_LOOKBACK);
   const leads = variantLeads(ofType, key, exercises);
@@ -517,8 +595,11 @@ function planType(
   // A combined day was cut short, so a full workout of the type makes the better base.
   const full = own.filter((w) => !w.combined);
   const latest = full.length ? full[full.length - 1] : own[own.length - 1];
-  const everDone = doneExercises(workouts, exercises);
-  const { exerciseIds: base, standIns } = replaceAvoided(latest.exerciseIds.filter((id) => exercises.has(id)), exercises, avoid, everDone);
+  const { exerciseIds: base, standIns } = replaceAvoided(latest.exerciseIds.filter((id) => exercises.has(id)), exercises, avoid, everDone, causes);
+  const limited = latest.exerciseIds.flatMap((id): LimitedOut[] => {
+    const cause = causes.get(id);
+    return cause && exercises.has(id) && !standIns.some((s) => s.instead === id) ? [{ exerciseId: id, ...cause }] : [];
+  });
   const { due, resting, lastDone } = pace ? sometimesState(workouts, exercises, sometimes, avoid, pace.today) : { due: [], resting: new Set<string>(), lastDone: new Map<string, string>() };
   const unplanned = new Set([...avoid, ...resting]);
   // The plan copies the last workout, so without this one done once would be there every time.
@@ -610,7 +691,7 @@ function planType(
   );
   const recent = doneExercises(usable, exercises);
   // What the rotation would suggest once this workout is done, so a muscle isn't worked the day before its own.
-  const afterKey = pace ? overdueKey([...keys, key], [...dates, pace.today], pace) : nextKey([...keys, key]);
+  const afterKey = pace ? overdueKey([...keys, key], [...dates, pace.today], pace, skip) : nextKey([...keys, key], skip);
   // An exercise is planned with its usual sets, as its suggestion counts them: Focus's extra sets left out.
   const setCounts = new Map<string, number[]>();
   for (const workout of usable) {
@@ -629,7 +710,7 @@ function planType(
   const typeGap = pace ? expectedGapDays(pace.perWeek, regularKeys(keys).length) : 0;
   const lastOf = (type: string) => (type === key ? pace!.today : dates[keys.lastIndexOf(type)]);
   const upcoming = pace
-    ? upcomingKeys(keys, key, afterKey, pace.perWeek).map((type, i) => ({
+    ? upcomingKeys(keys, key, afterKey, pace.perWeek, skip).map((type, i) => ({
         groups: typeGroups(type),
         partners: partners[type] ?? [],
         days: Math.max(i + 1, Math.round(typeGap - daysBetween(lastOf(type), pace.today))),
@@ -670,7 +751,9 @@ function planType(
   const otherLeads = [...new Set([suggested, ...newestFirst.filter((l) => regular.includes(l)), ...newestFirst])]
     .filter((l) => l !== variant && l !== lead && !avoid.has(l))
     .slice(0, MAX_OTHER_VARIANTS);
-  const leftLongest = regularKeys(keys).sort((a, b) => keys.lastIndexOf(a) - keys.lastIndexOf(b));
+  const leftLongest = regularKeys(keys)
+    .filter((k) => !skip.has(k))
+    .sort((a, b) => keys.lastIndexOf(a) - keys.lastIndexOf(b));
   // As with `added`: what fitting the week or a focus took out isn't there to report.
   const inPlan = standIns.filter((s) => focus.exerciseIds.includes(s.exerciseId));
   // A new stand-in was never the user's own, so its going is no news to them.
@@ -689,8 +772,10 @@ function planType(
     standIns: inPlan,
     sometimes: back?.replaced && isNew(back.replaced) ? { exerciseId: back.exerciseId, last: back.last } : back,
     partners,
-    typeReason: key === suggestedKey ? typeReason(keys, key) : null,
-    otherTypes: [...new Set([suggestedKey, ...leftLongest])].filter((k) => k !== key),
+    typeReason: key === suggestedKey ? typeReason(keys, key, skip) : null,
+    otherTypes: [...new Set([...(suggestedKey === null ? [] : [suggestedKey]), ...leftLongest])].filter((k) => k !== key),
+    pausedTypes: regularKeys(keys).flatMap((k) => (paused.has(k) ? [{ key: k, joint: paused.get(k)! }] : [])),
+    limited,
     reason: variant === suggested ? reasonWithLead(variantReason(ofType, leads, variant, key, exercises), leadIn(inPlan)) : null,
     otherLeads,
   };

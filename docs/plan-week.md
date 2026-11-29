@@ -114,7 +114,7 @@ export type JointStress = Partial<Record<Joint, Stress>>;
 export const STRESS_RANK: Record<Stress, number>; // low 0, medium 1, high 2
 const EXERCISES: [JointStress, string[]][] = [
   [{ shoulder: 'high', elbow: 'medium' }, ['dumbbell-bench-press', ...]],
-  [{ shoulder: 'medium', elbow: 'low' }, ['machine-chest-press', ...]],
+  [{ shoulder: 'medium', elbow: 'low' }, ['lat-pulldown', ...]],
   ...
 ];
 export const CATALOG_JOINTS: Map<string, JointStress>;
@@ -126,10 +126,17 @@ export function stressing<E>(exercises: E[], joint: Joint, min: Stress): E[]; //
 ```
 
 A joint not listed is `low` (`stressOn()` reads it so). A user's own exercise goes by a `BY_MUSCLE`
-fallback with a compound and an isolation entry per muscle, as `regionsOf()` does (compound chest or
-shoulders work: shoulder medium; legs compound: knee medium; and so on); it never rates one high.
+fallback with a compound and an isolation entry per muscle, as `regionsOf()` does (compound
+shoulders work: shoulder medium; legs compound: knee medium; and so on). It rates one high only for
+chest work on the shoulder: all chest work is pressing or flying.
+**All chest work is high on the shoulder:** every chest press whatever the kit (barbell, dumbbell,
+machine, plate-loaded, incline, decline), every push-up, dips and the dip machine, close-grip presses,
+burpees and every fly, crossover and pec deck. A machine guides the path but the upper arm goes back
+under load the same way, so a shoulder pause stops chest training: the chest region pauses and a
+chest day pauses in the rotation, rather than turning into a day of machine presses.
 src/lib/catalog/joints.test.ts: every catalogue id appears exactly once and nothing else is listed;
-every compound has at least one entry; each joint has exercises above low. Phase 3 refines the grips in it.
+every compound has at least one entry; each joint has exercises above low; anything that works the
+chest, as its main muscle or as a helper, is high on the shoulder, so a new press can't come in lower. Phase 3 refines the grips in it.
 
 ### Rules (src/lib/coach/limits.ts, new)
 
@@ -146,41 +153,60 @@ export function limitEffect(exercise: Exercise, active: Limitation[]): LimitEffe
 A user choice in `exercises` wins (`'allowed'` gives null). With several active limitations the
 strongest effect wins, pause over careful; the reason names its joint.
 
-- **Pause → avoid.** `loadNextWorkout()` (src/lib/coach/data.ts:574) passes
-  `avoidedIds ∪ pausedIds` as `avoid`. Everything that reads `avoid` already handles it:
+- **One day's state.** `limitState(limitations, exercises, today, work, notes)` gives `paused` and
+  `careful` (exercise id → joint), `waiting` (the shoulder return below) and the paused `regions`.
+  `unsuggested(avoid, state)` is `avoid ∪ paused ∪ waiting`. data.ts builds it once per load
+  (`limitsToday()`); `isActiveOn()` lives in limits.ts and src/lib/limitations.ts re-exports it.
+- **Pause → avoid.** `loadNextWorkout()` passes the state to `planNextType()` as its last argument,
+  which plans with `unsuggested()` as `avoid`. Everything that reads `avoid` already handles it:
   `replaceAvoided()`/`findStandIn()` (src/lib/coach/standIn.ts) pick a stand-in or drop the
-  exercise; `similarExercises()`, `replacementOptions()` and Focus leave it out. History, the
-  rotation's reading and Progress keep reading it, as with `avoid`.
+  exercise; Sometimes and Focus leave it out. `loadReplacements()`, the body map's `others` and
+  `similarExercises()` (through `unsuggestedIds()`) leave it out too. History, the rotation's reading
+  and Progress keep reading it, as with `avoid`. `PlannedType.limited`/`NextWorkout.limited` list
+  what a limitation took out of the base workout with nothing to stand in, with the joint.
 - **Stand-ins** take one more tie-break after shared regions: lower stress on the paused joint
-  first. `StandIn` gains `joint?: Joint`, so the card says "instead of dips: shoulder paused".
-- **Careful → hold.** `SuggestOptions` gains `careful?: Joint`. In `suggestSets()` it works like
-  `latest.pain`: a reason that asks for more (`asksForMore()`) becomes the new `ReasonCode`
-  `'careful'`, which keeps last time's weight and lets reps rise to the top of the range, never
-  past it. `'careful'` joins `HOLDS_BACK` (src/lib/coach/data.ts:551), so Focus adds no set there.
+  first. `StandIn` gains `joint?: Joint` (and `waits?: true` for the shoulder return), so the card
+  says "instead of dips: shoulder paused". A stand-in for the user's own avoided exercise has none.
+- **Careful → hold.** `SuggestOptions` gains `careful?: Joint`. In `suggestSets()` it comes after
+  `latest.pain` and the position rules: a reason that asks for more (`asksForMore()`, or
+  `'earlierInWorkout'`) becomes the new `ReasonCode` `'careful'`, which keeps last time's weight and
+  lets reps rise by one up to the top of the range, never past it and never below last time. Timed
+  exercises keep their time. `params.joint` names the joint. `buildView()` passes the joint for a
+  careful exercise and for a paused one added by hand, and `ExerciseView.limit` carries the effect.
+  `'careful'` joins `HOLDS_BACK` (src/lib/coach/data.ts), and a careful exercise never gets a Focus
+  set more whatever its reason; `NextWorkout.exercises[].careful` gives the joint mark.
 - **Paused types.** A type is paused when, in its latest workout, at least half of the work sets
-  were on exercises that are paused and got no stand-in. `planNextType()` takes `paused: Set<string>`
-  of type keys: `nextKey()`, `keyChoices()` and `overdueKey()` skip them, and `otherTypes` leaves
-  them out. The card says "Push paused: shoulder". When no type is left, the card says so and
-  offers an empty workout.
+  were on exercises that are paused and got no stand-in. Type keys come from the rotation's own
+  reading, so `planNextType()` works them out itself from the paused exercises:
+  `nextKey()`, `keyChoices()`, `overdueKey()`, `typeReason()` and the upcoming types skip them, and
+  `otherTypes` leaves them out. A type picked by hand is still planned. `pausedTypes` (key and joint)
+  is on the plan, so the card says "Push paused: shoulder". What waits after a shoulder pause
+  doesn't pause a type, so the chest day comes back with its presses. When no type is left,
+  `planNextType()` returns null; the card telling the user so, with an empty workout, is step 1.4.
 - **Paused regions.** A region is paused when no exercise that has it as a main region (catalogue
-  and own exercises) is allowed or careful. `regionStatus()` (src/lib/coach/balance.ts:168) gets the
-  new status `'paused'`, which wins over `'less'`; Focus's `heldEnough()`/`trainsShortFocus()` read
-  a paused region's goal as `'ignore'`, so nothing is added for it and nothing is held back for it.
-  The stored goal is untouched.
+  and own exercises) is allowed or careful. `regionStatus()` (src/lib/coach/balance.ts) gets the
+  new status `'paused'` from `RegionLoad.paused`, which `loadProgress()` sets and which wins over
+  every goal. `planNextType()` reads a paused region's goal as `'ignore'` (`goalsWithPauses()`), so
+  Focus adds nothing for it and holds nothing back for it. The stored goal is untouched.
 - **After it ends.** Nothing special: a paused exercise simply wasn't done, so `BREAKS` in
   src/lib/coach/suggest.ts reads the gap as a break, and `keptTrainingUntil()` halves the cut when
   stand-ins kept the region trained. Careful exercises were done all along and carry on.
 - **Shoulder: pressing before delt work.** After a shoulder limitation ends, chest presses come back
   first. Overhead presses and front-delt isolation aren't suggested again until a chest press has
-  been done `SHOULDER_RETURN_SESSIONS = 2` times since `until` with no `pain` tag on it. This is a
-  starting value. Chest pressing already works the front delts as a helper (phase 3 weights), so
+  been done `SHOULDER_RETURN_SESSIONS = 2` times since `until` with no `pain` tag on it
+  (`shoulderWaiting()`). This is a starting value. It reads the latest ended shoulder `pause`; only
+  what that pause paused waits (`isFrontDeltWork()`: shoulders with front delts as a main region;
+  `isChestPress()`: any compound chest exercise, on separate workouts). Someone with no chest
+  pressing in their history has nothing to wait for, so nothing waits. Chest pressing already works the front delts as a helper (phase 3 weights), so
   this costs them little. The user can still add the exercises by hand, or mark them "Allowed" on the
   limitation. The card gives the reason ("Shoulder press waits: chest pressing comes back first").
-- **Pain hint.** `painHint(notes, sets, exercises, active, today)`: a joint where `pain` was tagged
-  on 2 distinct days within 28 on exercises with high or medium stress on it, and with no active
-  limitation on it. Tags carry no joint, so the joint is read from the exercise; when an exercise
-  stresses two joints, both count. Dismissing it saves `{ joint: date }` under the localStorage key
-  `limits.painHint`, read in try/catch; it comes back after another 28 days.
+- **Pain hint.** `painHint(notes, exercises, active, today, dismissed)`: a joint where `pain` was
+  tagged on 2 distinct days within 28 on exercises with high or medium stress on it, and with no
+  active limitation on it. Notes carry their date, so no sets are needed. Tags carry no joint, so the
+  joint is read from the exercise; when an exercise stresses two joints, both count, and the joint
+  with the most days wins. Dismissing it saves `{ joint: date }` under the localStorage key
+  `limits.painHint` (`dismissPainHint()`, `readPainHintDismissed()` in src/lib/limitations.ts, read
+  in try/catch and validated); it comes back after another 28 days.
 
 ### Screens and text
 
@@ -189,7 +215,9 @@ strongest effect wins, pause over careful; the reason names its joint.
   the user's choice for this exercise can be changed there too.
 - Logger and next-workout card: the joint mark on careful exercises; stand-in reasons.
 - i18n area: new src/lib/i18n/messages/limits.ts (joint names, levels, reasons, hint). Suggestion
-  reason `'careful'` and stand-in text go in coach.ts; `'paused'` status in progress.ts.
+  reason `'careful'` and stand-in text go in coach.ts; `'paused'` status in progress.ts. Step 1.3
+  already added the joint names, `coach.reason.careful`/`carefulTime` and
+  `progress.body.status.paused`/`progress.body.reason.paused`, which the rules' output needs.
 
 ### Tests
 
@@ -202,7 +230,7 @@ strongest effect wins, pause over careful; the reason names its joint.
   - importing the same backup twice adds the limitation once;
   - a v2 tab overtaken by v3 data stops (existing pattern).
 - limits.test.ts: the table above; user choice wins; strongest of several; inclusive dates.
-- standIn, suggest, next, balance, focus tests: pause acts as avoid; lower-stress stand-in first;
+- In limits.test.ts too (step 1.3), standIn, suggest, next, balance, focus and Sometimes cases: pause acts as avoid; lower-stress stand-in first;
   careful never raises the weight; a half-paused type is skipped and never overdue; a paused region
   reads `'paused'` and Focus adds nothing for it; after `until`, the break ramp applies; after a
   shoulder limitation, overhead presses and front raises wait for `SHOULDER_RETURN_SESSIONS` chest

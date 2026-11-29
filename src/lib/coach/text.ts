@@ -107,6 +107,10 @@ function mainReason(s: Suggestion): string {
       return t('coach.reason.lighterWeek');
     case 'pain':
       return t('coach.reason.pain');
+    case 'careful': {
+      const joint = t(`limits.joint.${s.params.joint!}`);
+      return timed ? t('coach.reason.carefulTime', { joint }) : t('coach.reason.careful', { joint, high });
+    }
     case 'laterInWorkout':
       if (date) return t(timed ? 'coach.reason.laterTime.dated' : 'coach.reason.later.dated', { date });
       return t(timed ? 'coach.reason.laterTime' : 'coach.reason.later');

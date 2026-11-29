@@ -74,6 +74,8 @@ export interface RegionLoad {
   shares: RegionShare[];
   /** What else is mainly for this region, varied from the start: none of it is in `shares`. */
   others: Exercise[];
+  /** A limitation leaves nothing to train it for now. */
+  paused?: boolean;
 }
 
 export interface BodyLoad {
@@ -165,9 +167,14 @@ export function hasEnoughHistory(load: BodyLoad): boolean {
   return load.weeks >= MIN_WEEKS;
 }
 
-export type RegionStatus = 'less' | 'normal' | 'more' | 'ignored';
+export type RegionStatus = 'less' | 'normal' | 'more' | 'ignored' | 'paused';
 
-export function regionStatus({ region, perWeek }: Pick<RegionLoad, 'region' | 'perWeek'>, goal?: RegionGoal): RegionStatus {
+/**
+ * Where a region stands against its range. One a limitation leaves nothing to train (`paused`, from
+ * limits.ts) reads as paused, never short, whatever its goal says.
+ */
+export function regionStatus({ region, perWeek, paused }: Pick<RegionLoad, 'region' | 'perWeek' | 'paused'>, goal?: RegionGoal): RegionStatus {
+  if (paused) return 'paused';
   if (goal === 'ignore') return 'ignored';
   const { low, high } = regionRange(region, goal);
   if (perWeek < low) return 'less';

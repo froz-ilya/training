@@ -1,5 +1,5 @@
 import { daysBetween } from '../dates';
-import type { Exercise, ExerciseSettings, Load, Muscle, SetKind } from '../types';
+import type { Exercise, ExerciseSettings, Joint, Load, Muscle, SetKind } from '../types';
 import type { ExerciseStatus } from './status';
 import { DEFAULT_POSITION_COST, expectedLoss, median } from './position';
 import {
@@ -42,6 +42,7 @@ export type ReasonCode =
   | 'noIncrease'
   | 'lighterWeek'
   | 'pain'
+  | 'careful'
   | 'laterInWorkout'
   | 'earlierInWorkout'
   | 'earlierWork';
@@ -72,6 +73,8 @@ export interface Suggestion {
     before?: { weightKg: number; reps: number };
     /** A long break takes one work set off the first session back. */
     fewerSets?: boolean;
+    /** The joint a limitation asks to be careful with, for the 'careful' reason. */
+    joint?: Joint;
   };
 }
 
@@ -93,6 +96,8 @@ export interface SuggestOptions {
   keptUntil?: string;
   /** Used to compare bodyweight sets. */
   body?: number;
+  /** A limitation asks for care with this joint: no more weight, and reps no higher than the range. */
+  careful?: Joint;
 }
 
 interface BreakTier {
@@ -288,7 +293,7 @@ function timedSuggestion(last: Session, top: SessionSet, reason: ReasonCode, par
  * nothing to go on, and a guessed weight for someone's first session wouldn't be safe.
  */
 export function suggestSets(exercise: Exercise, history: Session[], options: SuggestOptions): Suggestion | null {
-  const { today, setting, status, lighterWeek, position, priorWork, positionCost = DEFAULT_POSITION_COST, expectedGapDays = 0, keptUntil, body } = options;
+  const { today, setting, status, lighterWeek, position, priorWork, positionCost = DEFAULT_POSITION_COST, expectedGapDays = 0, keptUntil, body, careful } = options;
   // An off day says nothing about the next session, so it's never the starting point.
   const counted = countedSessions(history, exercise.load, bodyKg(body));
   const last = baseSession(counted, position);
@@ -325,9 +330,9 @@ export function suggestSets(exercise: Exercise, history: Session[], options: Sug
       return timedSuggestion(last, top, target < lastSeconds ? 'afterBreakTime' : 'afterBreakSame', { ...params, target, fewerSets });
     }
     const hold = setting?.goal === 'maintain';
-    if (hold || latest.pain || slots > 0) {
-      const reason = hold ? 'maintain' : latest.pain ? 'pain' : 'laterInWorkout';
-      return timedSuggestion(last, top, reason, { ...params, target: lastSeconds });
+    if (hold || latest.pain || careful || slots > 0) {
+      const reason = hold ? 'maintain' : latest.pain ? 'pain' : careful ? 'careful' : 'laterInWorkout';
+      return timedSuggestion(last, top, reason, { ...params, target: lastSeconds, ...(reason === 'careful' && { joint: careful }) });
     }
     if (moreWork) return timedSuggestion(last, top, 'earlierWork', { ...params, target: lastSeconds, muscle: priorWork?.muscle });
     return timedSuggestion(last, top, 'moreTime', { ...params, target: lastSeconds + TIME_STEP_SECONDS });
@@ -405,10 +410,20 @@ export function suggestSets(exercise: Exercise, history: Session[], options: Sug
     reason = 'earlierInWorkout';
   }
 
+  // A careful joint: never more weight. Reps may still climb to the top of the range, never past it,
+  // and never below what was done. A later slot or more earlier work already asks for no more.
+  if (careful && (asksForMore(reason) || reason === 'earlierInWorkout')) {
+    weightKg = top.weightKg;
+    reps = Math.max(top.reps, Math.min(Math.floor(top.reps) + 1, high));
+    repDrop = 0;
+    reason = 'careful';
+  }
+
   const usual = usualWorkSets(history);
   const work = workPlan(last, top, weightKg, reps, step, repDrop, fewerSets ? Math.max(1, usual - 1) : usual);
   const warm = warmUps(last, weightKg, top.weightKg, step, exercise.compound, top.level);
   const muscle = reason === 'earlierWork' ? { muscle: priorWork?.muscle } : {};
   const climbing = reason === 'climbBack' && before ? { before: { weightKg: before.weightKg, reps: before.reps } } : {};
-  return { weightKg, reps, sets: [...warm, ...work], reason, params: { ...params, target: reps, ...muscle, ...climbing, fewerSets: work.length < usual } };
+  const joint = reason === 'careful' ? { joint: careful } : {};
+  return { weightKg, reps, sets: [...warm, ...work], reason, params: { ...params, target: reps, ...muscle, ...climbing, ...joint, fewerSets: work.length < usual } };
 }

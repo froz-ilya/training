@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { avoidedExercises, chooseStallAction, undoStallAction, type ExerciseView } from '../../lib/coach/data';
+  import { chooseStallAction, undoStallAction, unsuggestedIds, type ExerciseView } from '../../lib/coach/data';
   import { atRotationLimit, plateauOptions, similarExercises } from '../../lib/coach/plateau';
   import { actionLabel, actionText, rotationLimitText } from '../../lib/coach/text';
   import { fmtDate } from '../../lib/dates';
@@ -18,7 +18,7 @@
   let exercises = $state<Exercise[]>([]);
   let avoided = $state.raw<ReadonlySet<string>>(new Set());
   void allExercises().then((all) => (exercises = all));
-  void avoidedExercises().then((list) => (avoided = new Set(list.map((e) => e.id))));
+  void unsuggestedIds().then((ids) => (avoided = ids));
   const similar = $derived(similarExercises(view.exercise, exercises, 3, avoided));
 </script>
 

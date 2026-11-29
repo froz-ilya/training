@@ -9,12 +9,13 @@ import { hasPain, isOffDay } from '../notes/tags';
 import { groupEntries } from '../workout/entries';
 import { workoutMinutes } from '../workout/format';
 import { groupWork } from '../workout/title';
-import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
+import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Joint, Limitation, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
 import { bodyLoad, keptTrainingUntil, type BodyLoad } from './balance';
 import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
 import type { FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
+import { activeOn, limitEffect, limitState, unsuggested, type LimitEffect, type LimitState } from './limits';
 import { planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
 import { alternateRange, lighterWeekActive, resolveOutcomes } from './plateau';
 import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
@@ -39,6 +40,8 @@ export interface ExerciseView {
   records: StallRecord[];
   status: ExerciseStatus;
   suggestion: Suggestion | null;
+  /** What an active limitation does to this exercise today, if anything. */
+  limit: LimitEffect;
   /** Workouts a week, and the days the rotation takes at that pace. */
   perWeek: number;
   expectedGapDays: number;
@@ -55,6 +58,7 @@ interface Stored {
   settings: Map<string, ExerciseSettings>;
   baselines: Map<string, Baseline[]>;
   records: Map<string, StallRecord[]>;
+  limitations: Limitation[];
 }
 
 function group<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
@@ -140,6 +144,7 @@ function buildView(
   const status = exerciseStatus(points, { today, goal: setting?.goal, ignoreFall, positionCost, expectedGapDays, restartedOn });
   const latest = compared[compared.length - 1];
   const keptUntil = latest && keptTrainingUntil(exercise, others.work, latest.date, today, others.exercises);
+  const limit = limitEffect(exercise, activeOn(stored.limitations, today));
   const suggestion = suggestSets(exercise, compared, {
     today,
     setting,
@@ -151,20 +156,24 @@ function buildView(
     expectedGapDays,
     keptUntil,
     body,
+    // Paused but added by hand is the user's call, and it gets the same care as a careful one.
+    careful: limit?.joint,
   });
-  return { exercise, sessions, compared, points, setting, baselines, records, status, suggestion, perWeek, expectedGapDays };
+  return { exercise, sessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays };
 }
 
 async function readStored(): Promise<Stored> {
-  const [list, baselines, records] = await Promise.all([
+  const [list, baselines, records, limitations] = await Promise.all([
     db.exerciseSettings.toArray(),
     db.baselines.toArray(),
     db.stallRecords.toArray(),
+    db.limitations.toArray(),
   ]);
   return {
     settings: new Map(list.map((s) => [s.exerciseId, s])),
     baselines: group(baselines, (b) => b.exerciseId),
     records: group(records, (r) => r.exerciseId),
+    limitations,
   };
 }
 
@@ -186,16 +195,29 @@ function avoidedIds(saved: Map<string, ExerciseSettings>): Set<string> {
   return new Set([...saved.values()].filter((s) => s.avoid === true).map((s) => s.exerciseId));
 }
 
+/** What the limitations do today. Finished work and comments tell when chest pressing has come back. */
+function limitsToday(stored: Stored, exercises: Map<string, Exercise>, today: string, sets: WorkoutSet[], notes: ExerciseNote[]): LimitState {
+  return limitState(stored.limitations, exercises, today, sets.filter((s) => s.kind === 'work'), notes);
+}
+
+/** What the coach doesn't suggest today: avoided, paused by a limitation, or waiting after one. */
+async function loadUnsuggested(exercises: Map<string, Exercise>): Promise<Set<string>> {
+  const [stored, { sets }, notes] = await Promise.all([readStored(), finishedSets(), db.exerciseNotes.toArray()]);
+  return unsuggested(avoidedIds(stored.settings), limitsToday(stored, exercises, toISODate(), sets, notes));
+}
+
+/** The ids of what the coach doesn't suggest today, for lists of similar exercises. */
+export async function unsuggestedIds(): Promise<Set<string>> {
+  return loadUnsuggested(await exerciseMap());
+}
+
 /**
  * What the coach offers in place of `exerciseId` in a workout, best first. `inWorkout` holds the
  * workout's other exercises, which aren't offered again. What the user has done comes first.
  */
 export async function loadReplacements(exerciseId: string, inWorkout: string[]): Promise<{ exercise: Exercise; fresh: boolean }[]> {
-  const [exercises, avoided, { sets, workouts }] = await Promise.all([
-    exerciseMap(),
-    db.exerciseSettings.filter((s) => s.avoid === true).toArray(),
-    finishedSets(),
-  ]);
+  const exercises = await exerciseMap();
+  const [avoid, { sets, workouts }] = await Promise.all([loadUnsuggested(exercises), finishedSets()]);
   const exercise = exercises.get(exerciseId);
   if (!exercise) return [];
   const lastUsed = new Map<string, string>();
@@ -204,7 +226,7 @@ export async function loadReplacements(exerciseId: string, inWorkout: string[]):
     if (date > (lastUsed.get(set.exerciseId) ?? '')) lastUsed.set(set.exerciseId, date);
   }
   const done = [...lastUsed.keys()].sort((a, b) => lastUsed.get(a)!.localeCompare(lastUsed.get(b)!));
-  return replacementOptions(exercise, exercises, new Set(avoided.map((s) => s.exerciseId)), new Set(inWorkout), done);
+  return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done);
 }
 
 /** The exercises the user doesn't want suggested, in no particular order. */
@@ -401,7 +423,8 @@ export async function loadProgress(): Promise<ProgressData> {
     return exercise ? [{ date: s.date, group: groupOf(exercise.muscle) }] : [];
   });
   const load = bodyLoad(work.filter(isMeasured), [...workouts.values()].map((w) => w.date), exercises, today);
-  const avoid = avoidedIds(stored.settings);
+  const limits = limitsToday(stored, exercises, today, sets, notes);
+  const avoid = unsuggested(avoidedIds(stored.settings), limits);
   return {
     views,
     bests: allBests.slice(0, BESTS_SHOWN),
@@ -412,7 +435,8 @@ export async function loadProgress(): Promise<ProgressData> {
     },
     groups: groupSummaries(views, grouped, today),
     // `others` is what the user could pick up, so it's a suggestion. `shares` is history and stays.
-    body: { ...load, regions: load.regions.map((row) => ({ ...row, others: row.others.filter((e) => !avoid.has(e.id)) })) },
+    // A region a limitation leaves nothing to train is paused, not short.
+    body: { ...load, regions: load.regions.map((row) => ({ ...row, others: row.others.filter((e) => !avoid.has(e.id)), ...(limits.regions.has(row.region) && { paused: true }) })) },
     weeks: weeklyVolume(entries, today, WEEKS_OF_VOLUME),
     calendar,
     workouts: workouts.size,
@@ -521,7 +545,8 @@ export interface NextWorkout {
   groups: MuscleGroup[];
   /** The muscles in it that this type's days usually train too. */
   partners: Muscle[];
-  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null }[];
+  /** `careful`: a limitation asks for care with this joint, for the joint mark. */
+  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint }[];
   /** How this week is going against the user's usual number of workouts. */
   week: WeekProgress;
   /** Why this type, when the rotation chose between several. */
@@ -541,14 +566,18 @@ export interface NextWorkout {
   extraSets: { exercise: Exercise; region: BodyRegion }[];
   /** Focus would have added more today, but for its share of the week, another muscle's turn or the workout's length. */
   focusHeld?: FocusHeld;
-  /** Exercises planned in place of ones the user doesn't want suggested. */
-  standIns: { exercise: Exercise; instead: Exercise; fresh: boolean }[];
+  /** Exercises planned in place of ones the user doesn't want suggested, or that a limitation took out (`joint`). */
+  standIns: { exercise: Exercise; instead: Exercise; fresh: boolean; joint?: Joint; waits?: true }[];
+  /** Exercises a limitation took out with nothing to stand in. `waits`: until chest pressing is back after a shoulder pause. */
+  limited: { exercise: Exercise; joint: Joint; waits?: true }[];
+  /** Types the rotation skips while a limitation pauses most of them. */
+  pausedTypes: (TypeName & { joint: Joint })[];
   /** The exercise marked Sometimes that's in because it's due, when it was last done and what it replaced. */
   sometimes?: { exercise: Exercise; last?: string; replaced?: Exercise };
 }
 
 /** Reasons the plan holds back today, which a set more would go against. */
-const HOLDS_BACK: readonly ReasonCode[] = ['pain', 'lighterWeek', 'afterBreak', 'afterBreakReps', 'afterBreakTime', 'afterBreakSame', 'climbBack'];
+const HOLDS_BACK: readonly ReasonCode[] = ['pain', 'careful', 'lighterWeek', 'afterBreak', 'afterBreakReps', 'afterBreakTime', 'afterBreakSame', 'climbBack'];
 
 /** A Focus set more goes only where the plan isn't easing off. */
 function takesMore(suggestion: Suggestion): boolean {
@@ -571,7 +600,8 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
   const ranks = entryRanks(sets);
   const noted = noteIndex(notes);
   const { perWeek } = training;
-  const plan = planNextType(toRotation(sets, workouts), exercises, { today, perWeek }, pick, settings.regionGoals, avoidedIds(stored.settings), sometimesIds(stored.settings));
+  const limits = limitsToday(stored, exercises, today, sets, notes);
+  const plan = planNextType(toRotation(sets, workouts), exercises, { today, perWeek }, pick, settings.regionGoals, avoidedIds(stored.settings), sometimesIds(stored.settings), limits);
   if (!plan) return null;
   const perExercise = group(sets, (s) => s.exerciseId);
   const body = bodyKg(settings.bodyWeightKg);
@@ -589,9 +619,11 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     const usual = view.suggestion?.sets ?? [];
     const more = plan.extraSets.find((e) => e.exerciseId === id);
     const last = usual.filter((set) => set.kind === 'work').at(-1);
-    const sets = more && last && takesMore(view.suggestion!) ? [...usual, { ...last, extra: true }] : usual;
+    // No set more on a careful joint, whatever the suggestion's reason.
+    const careful = limits.careful.get(id);
+    const sets = more && last && !careful && takesMore(view.suggestion!) ? [...usual, { ...last, extra: true }] : usual;
     if (sets !== usual) extraSets.push({ exercise, region: more!.region });
-    list.push({ exercise, sets, suggestion: view.suggestion });
+    list.push({ exercise, sets, suggestion: view.suggestion, ...(careful && { careful }) });
     planned.push(...sets.map((set) => ({ ...set, exerciseId: id, entry: position })));
   }
   const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: namingSets(e.sets) })));
@@ -609,10 +641,12 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     overlap,
     otherDay,
   }));
-  const standIns = plan.standIns.map(({ exerciseId, instead, fresh }) => ({ exercise: exercises.get(exerciseId)!, instead: exercises.get(instead)!, fresh }));
+  const standIns = plan.standIns.map(({ exerciseId, instead, ...rest }) => ({ exercise: exercises.get(exerciseId)!, instead: exercises.get(instead)!, ...rest }));
+  const limited = plan.limited.map(({ exerciseId, ...cause }) => ({ exercise: exercises.get(exerciseId)!, ...cause }));
+  const pausedTypes = plan.pausedTypes.map(({ key, joint }) => ({ ...typeName(key), joint }));
   const back = plan.sometimes;
   const sometimes = back && { exercise: exercises.get(back.exerciseId)!, last: back.last, replaced: back.replaced ? exercises.get(back.replaced) : undefined };
-  return { groups, partners, exercises: list, week: weekProgress(dates, today, perWeek), typeReason, otherTypes: plan.otherTypes.map(typeName), reason, otherVariants, leftOut: plan.leftOut.map((id) => exercises.get(id)!), added: plan.added, focus, extraSets, focusHeld: plan.focusHeld, standIns, sometimes };
+  return { groups, partners, exercises: list, week: weekProgress(dates, today, perWeek), typeReason, otherTypes: plan.otherTypes.map(typeName), reason, otherVariants, leftOut: plan.leftOut.map((id) => exercises.get(id)!), added: plan.added, focus, extraSets, focusHeld: plan.focusHeld, standIns, limited, pausedTypes, sometimes };
 }
 
 // ---------- Saving ----------

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG, catalogExercise } from './exercises';
+import { regionsOf } from './regions';
 import { CATALOG_JOINTS, DUPLICATE_JOINT_IDS, JOINTS, STRESS_RANK, atLeast, jointStress, stressOn, stressedJoints, stressing } from './joints';
 
 const of = (id: string) => catalogExercise(id)!;
@@ -37,6 +38,13 @@ describe('joint stress', () => {
     for (const id of high) expect(stressOn(of(id), 'shoulder'), id).toBe('high');
   });
 
+  it('puts all chest work high on the shoulder: every press, push-up, dip and fly, whatever the kit', () => {
+    // Anything the chest works in, as its main muscle or as a helper, is a press, a dip or a fly.
+    const chestWork = CATALOG.filter((e) => e.muscle === 'chest' || regionsOf(e).main.includes('chest') || regionsOf(e).helpers.includes('chest'));
+    expect(chestWork.length).toBeGreaterThan(15);
+    for (const e of chestWork) expect(stressOn(e, 'shoulder'), e.id).toBe('high');
+  });
+
   it('puts a wide grip overhead above a neutral or close one', () => {
     for (const id of ['lat-pulldown', 'pull-up']) expect(stressOn(of(id), 'shoulder'), id).toBe('medium');
     for (const id of ['neutral-grip-pulldown', 'close-grip-pulldown', 'neutral-grip-pull-up', 'seated-cable-row', 'chest-supported-row']) {
@@ -66,8 +74,8 @@ describe('joint stress', () => {
     expect(stressedJoints(of('overhead-press'), 'high')).toEqual(['shoulder']);
     expect(stressedJoints(of('overhead-press'), 'medium')).toEqual(['shoulder', 'elbow', 'wrist', 'lowerBack']);
     expect(stressedJoints(of('lateral-raise'), 'low')).toEqual(JOINTS);
-    const ids = ['lateral-raise', 'machine-chest-press', 'leg-extension'];
-    expect(stressing(ids.map(of), 'shoulder', 'medium').map((e) => e.id)).toEqual(['lateral-raise', 'machine-chest-press']);
+    const ids = ['lateral-raise', 'face-pull', 'leg-extension'];
+    expect(stressing(ids.map(of), 'shoulder', 'medium').map((e) => e.id)).toEqual(['lateral-raise', 'face-pull']);
     expect(stressing(ids.map(of), 'shoulder', 'high').map((e) => e.id)).toEqual(['lateral-raise']);
   });
 
@@ -83,16 +91,18 @@ describe('joint stress', () => {
 
   describe('a user’s own exercise', () => {
     it('goes by its muscle, compound work loading more joints', () => {
-      expect(jointStress({ id: 'custom-1', muscle: 'chest', compound: true })).toEqual({ shoulder: 'medium', elbow: 'medium' });
-      expect(jointStress({ id: 'custom-1', muscle: 'chest', compound: false })).toEqual({ shoulder: 'medium' });
+      expect(jointStress({ id: 'custom-1', muscle: 'chest', compound: true })).toEqual({ shoulder: 'high', elbow: 'medium' });
+      expect(jointStress({ id: 'custom-1', muscle: 'chest', compound: false })).toEqual({ shoulder: 'high' });
       expect(stressOn({ id: 'custom-1', muscle: 'legs', compound: true }, 'knee')).toBe('medium');
       expect(stressOn({ id: 'custom-1', muscle: 'biceps', compound: false }, 'elbow')).toBe('medium');
     });
 
-    it('never rates an own exercise high', () => {
+    it('rates an own exercise high only for chest work on the shoulder', () => {
       for (const muscle of ['chest', 'back', 'shoulders', 'biceps', 'triceps', 'forearms', 'legs', 'glutes', 'calves', 'abs', 'cardio', 'fullBody'] as const) {
         for (const compound of [true, false]) {
-          expect(Object.values(jointStress({ id: 'custom-1', muscle, compound })), muscle).not.toContain('high');
+          const { shoulder, ...rest } = jointStress({ id: 'custom-1', muscle, compound });
+          expect(Object.values(rest), muscle).not.toContain('high');
+          expect(shoulder === 'high', muscle).toBe(muscle === 'chest');
         }
       }
     });

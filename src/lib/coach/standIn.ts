@@ -1,5 +1,6 @@
 import { regionsOf } from '../catalog/regions';
-import type { Exercise } from '../types';
+import type { Exercise, Joint } from '../types';
+import { stressRank } from './limits';
 
 /** An exercise planned in place of one the user doesn't want suggested. */
 export interface StandIn {
@@ -8,6 +9,16 @@ export interface StandIn {
   instead: string;
   /** Not in the user's history yet, so it came from the catalogue. */
   fresh: boolean;
+  /** The joint a limitation spares, when that's why the exercise is out rather than the user's choice. */
+  joint?: Joint;
+  /** Out only until chest pressing has come back after a shoulder pause. */
+  waits?: true;
+}
+
+/** Why an exercise is out of the plan for a limitation, for a stand-in's reason. */
+export interface StandInCause {
+  joint: Joint;
+  waits?: true;
 }
 
 /**
@@ -15,7 +26,8 @@ export interface StandIn {
  * trains the avoided exercise's first main region. What the user has done (`done`, longest ago first)
  * comes before anything new. Among those, the most shared main regions and then the latest. Among new
  * ones, the most shared, then other equipment, since it may be the equipment that's the trouble, then
- * equipment the user has used.
+ * equipment the user has used. When a limitation took the exercise out (`cause`), less stress on its
+ * joint comes straight after the shared regions, both for what was done and for what's new.
  */
 export function findStandIn(
   avoided: Exercise,
@@ -23,9 +35,10 @@ export function findStandIn(
   avoid: ReadonlySet<string>,
   taken: ReadonlySet<string>,
   done: string[],
+  cause?: StandInCause,
 ): StandIn | undefined {
-  const [first] = rankStandIns(avoided, exercises, avoid, taken, done, 'close');
-  return first && { exerciseId: first.exercise.id, instead: avoided.id, fresh: first.fresh };
+  const [first] = rankStandIns(avoided, exercises, avoid, taken, done, 'close', cause?.joint);
+  return first && { exerciseId: first.exercise.id, instead: avoided.id, fresh: first.fresh, ...cause };
 }
 
 /**
@@ -57,9 +70,11 @@ function rankStandIns(
   taken: ReadonlySet<string>,
   done: string[],
   match: 'close' | 'region' | 'muscle',
+  joint?: Joint,
 ): { exercise: Exercise; fresh: boolean }[] {
   const { main } = regionsOf(avoided);
   const likeness = (exercise: Exercise) => regionsOf(exercise).main.filter((region) => main.includes(region)).length;
+  const easier = (a: Exercise, b: Exercise) => stressRank(a, joint) - stressRank(b, joint);
   const fits = (e: Exercise) =>
     e.id !== avoided.id &&
     !avoid.has(e.id) &&
@@ -71,29 +86,33 @@ function rankStandIns(
     (match === 'muscle' || regionsOf(e).main.includes(main[0]));
 
   const doneList = done.flatMap((id) => exercises.get(id) ?? []);
-  const tried = doneList.filter(fits).reverse().sort((a, b) => likeness(b) - likeness(a));
+  const tried = doneList.filter(fits).reverse().sort((a, b) => likeness(b) - likeness(a) || easier(a, b));
 
   const used = new Set(doneList.map((e) => e.equipment));
   const otherGear = (e: Exercise) => Number(e.equipment !== avoided.equipment);
   const usedGear = (e: Exercise) => Number(used.has(e.equipment));
   const untried = [...exercises.values()]
     .filter((e) => fits(e) && !done.includes(e.id))
-    .sort((a, b) => likeness(b) - likeness(a) || otherGear(b) - otherGear(a) || usedGear(b) - usedGear(a));
+    .sort((a, b) => likeness(b) - likeness(a) || easier(a, b) || otherGear(b) - otherGear(a) || usedGear(b) - usedGear(a));
   return [...tried.map((exercise) => ({ exercise, fresh: false })), ...untried.map((exercise) => ({ exercise, fresh: true }))];
 }
 
-/** `ids` with each avoided exercise swapped for its stand-in, or gone when it has none. */
+/**
+ * `ids` with each avoided exercise swapped for its stand-in, or gone when it has none. `causes` says
+ * which of them a limitation took out, and why.
+ */
 export function replaceAvoided(
   ids: string[],
   exercises: Map<string, Exercise>,
   avoid: ReadonlySet<string>,
   done: string[],
+  causes: ReadonlyMap<string, StandInCause> = new Map(),
 ): { exerciseIds: string[]; standIns: StandIn[] } {
   const taken = new Set(ids.filter((id) => !avoid.has(id)));
   const standIns: StandIn[] = [];
   const exerciseIds = ids.flatMap((id) => {
     if (!avoid.has(id)) return [id];
-    const standIn = findStandIn(exercises.get(id)!, exercises, avoid, taken, done);
+    const standIn = findStandIn(exercises.get(id)!, exercises, avoid, taken, done, causes.get(id));
     if (!standIn) return [];
     taken.add(standIn.exerciseId);
     standIns.push(standIn);

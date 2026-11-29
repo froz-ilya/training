@@ -22,14 +22,16 @@ const EXERCISES: [JointStress, string[]][] = [
   // The upper arm goes behind the body under the heaviest loads the shoulder takes; a bar fixes the wrists.
   [{ shoulder: 'high', elbow: 'medium', wrist: 'medium' }, ['barbell-bench-press', 'incline-barbell-press', 'decline-barbell-press']],
   [{ shoulder: 'high', elbow: 'medium' }, ['dumbbell-bench-press', 'incline-dumbbell-press']],
-  // A machine's path and handles take some of it off the shoulder.
-  [{ shoulder: 'medium', elbow: 'low' }, ['machine-chest-press', 'plate-loaded-chest-press', 'plate-loaded-incline-press']],
+  // A machine guides the path, but the upper arm still goes back under the load the same way, so a
+  // sore shoulder feels it just as much. Every chest press is high on the shoulder, whatever the kit.
+  [{ shoulder: 'high', elbow: 'low' }, ['machine-chest-press', 'plate-loaded-chest-press', 'plate-loaded-incline-press']],
   // The arm opens wide with the weight far from the shoulder.
   [{ shoulder: 'high', elbow: 'low' }, ['pec-deck', 'dumbbell-fly', 'incline-dumbbell-fly', 'cable-crossover']],
   [{ shoulder: 'high', elbow: 'medium', wrist: 'low' }, ['dips']],
-  // The shoulder blades move freely, but the hands carry the body bent back at the wrist.
-  [{ shoulder: 'medium', elbow: 'low', wrist: 'medium' }, ['push-up']],
-  [{ shoulder: 'low', wrist: 'medium' }, ['incline-push-up']],
+  // A press with the body as the weight: the shoulder works as in a bench press, and the hands carry
+  // the body bent back at the wrist. Hands up on a bench makes it lighter, not a different movement.
+  [{ shoulder: 'high', elbow: 'low', wrist: 'medium' }, ['push-up']],
+  [{ shoulder: 'high', wrist: 'medium' }, ['incline-push-up']],
 
   // Back
   // Hanging with the arms overhead; a wide grip turns the shoulder out the most.
@@ -98,12 +100,13 @@ const EXERCISES: [JointStress, string[]][] = [
   // The bottom of the curl loads a fully straight elbow.
   [{ elbow: 'high' }, ['preacher-curl']],
   [{ elbow: 'medium' }, ['rope-pushdown', 'cable-pushdown']],
-  [{ elbow: 'medium', shoulder: 'medium' }, ['seated-dip-machine']],
+  // Still a dip or a press for the shoulder, with the chest helping.
+  [{ elbow: 'medium', shoulder: 'high' }, ['seated-dip-machine']],
   // The elbow bends fully under load; overhead, the shoulder is stretched as well.
   [{ elbow: 'high', wrist: 'medium' }, ['skull-crusher']],
   [{ elbow: 'high', shoulder: 'medium' }, ['overhead-triceps-extension']],
-  [{ elbow: 'medium', wrist: 'medium', shoulder: 'medium' }, ['close-grip-bench-press']],
-  [{ elbow: 'medium', wrist: 'medium', shoulder: 'low' }, ['close-grip-push-up']],
+  [{ elbow: 'medium', wrist: 'medium', shoulder: 'high' }, ['close-grip-bench-press']],
+  [{ elbow: 'medium', wrist: 'medium', shoulder: 'high' }, ['close-grip-push-up']],
   // The hands behind the body push the shoulder far back and turned in.
   [{ shoulder: 'high', elbow: 'medium', wrist: 'medium' }, ['bench-dip']],
   // The wrist is the joint that moves under the load.
@@ -130,7 +133,8 @@ const EXERCISES: [JointStress, string[]][] = [
   [{ lowerBack: 'medium', knee: 'low' }, ['rowing-machine']],
 
   // Whole body
-  [{ wrist: 'medium', knee: 'medium', shoulder: 'medium', lowerBack: 'low' }, ['burpee']],
+  // Each rep has a push-up in it.
+  [{ wrist: 'medium', knee: 'medium', shoulder: 'high', lowerBack: 'low' }, ['burpee']],
   [{ lowerBack: 'high', hip: 'medium' }, ['kettlebell-swing']],
   [{ shoulder: 'high', lowerBack: 'high', elbow: 'medium', wrist: 'medium', knee: 'medium' }, ['clean-and-press']],
 ];
@@ -142,7 +146,8 @@ export const DUPLICATE_JOINT_IDS = EXERCISES.flatMap(([, ids]) => ids).filter((i
 
 /** A user's own exercise has only a muscle and `compound` to go by, so this is the usual way of training it. */
 const BY_MUSCLE: Record<Muscle, { compound: JointStress; isolation: JointStress }> = {
-  chest: { compound: { shoulder: 'medium', elbow: 'medium' }, isolation: { shoulder: 'medium' } },
+  // Chest work is pressing or flying, both high on the shoulder, so a shoulder pause stops it all.
+  chest: { compound: { shoulder: 'high', elbow: 'medium' }, isolation: { shoulder: 'high' } },
   back: { compound: { shoulder: 'medium', elbow: 'low', lowerBack: 'medium' }, isolation: { shoulder: 'low' } },
   shoulders: { compound: { shoulder: 'medium', elbow: 'medium' }, isolation: { shoulder: 'medium' } },
   biceps: { compound: { elbow: 'medium' }, isolation: { elbow: 'medium' } },

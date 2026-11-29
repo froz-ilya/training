@@ -3,6 +3,7 @@ import * as coach from './messages/coach';
 import * as common from './messages/common';
 import * as exercises from './messages/exercises';
 import * as importing from './messages/import';
+import * as limits from './messages/limits';
 import * as notes from './messages/notes';
 import * as progress from './messages/progress';
 import * as settings from './messages/settings';
@@ -20,6 +21,7 @@ const en = {
   ...progress.en,
   ...coach.en,
   ...notes.en,
+  ...limits.en,
 };
 
 export type Messages = typeof en;
@@ -35,6 +37,7 @@ const de: Record<MsgKey, string> = {
   ...progress.de,
   ...coach.de,
   ...notes.de,
+  ...limits.de,
 };
 
 const ru: Record<MsgKey, string> = {
@@ -47,6 +50,7 @@ const ru: Record<MsgKey, string> = {
   ...progress.ru,
   ...coach.ru,
   ...notes.ru,
+  ...limits.ru,
 };
 
 export const catalogs: Record<UiLang, Record<MsgKey, string>> = { en, de, ru };

@@ -171,6 +171,11 @@ migration that is tested.
   `replacementOptions()` (src/lib/coach/standIn.ts) first: the plan's stand-ins, then the same muscle and
   region in any kind of lift, then the same kind of lift for the muscle. It also sets how the replaced
   exercise comes back in plans, the same Suggest / Sometimes / Don't suggest as its page.
+- Set counts (src/lib/coach/volume.ts): the user's own `workSets`, else their usual, else worked out
+  from the week for something new. Signals from the stored sets only lead to a logger hint with its
+  reason; taking it is a `moreSets`/`fewerSets` choice (a `stallRecord`, undoable) and the reading starts
+  again after it. No hint while the plan eases off, or while a limitation touches the exercise or ended
+  under 4 weeks ago; one on other work for its region leaves the region's place unread. Focus adds no set while the last set adds little or the user chose one fewer.
 - Applying a suggestion ("Use") updates the open sets in place, keeping their ids, so rows don't
   close and reopen.
 - Families (src/lib/catalog/families.ts): catalogue exercises that are one movement with another grip,

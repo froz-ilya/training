@@ -6,6 +6,7 @@
   import MachinePicker, { type MachineInfo } from './MachinePicker.svelte';
   import NoteChips from '../notes/NoteChips.svelte';
   import SetSuggestion from '../coach/SetSuggestion.svelte';
+  import { familyOf } from '../../lib/catalog/families';
   import { compareExercise, compareSet, pairSets } from '../../lib/coach/compare';
   import { loadPriorWork, type PriorWorkPair } from '../../lib/coach/data';
   import { earlierWorkText } from '../../lib/coach/text';
@@ -44,6 +45,8 @@
     notes,
     offDay,
     onnote,
+    ongrip,
+    gripsHidden,
   }: {
     entry: Entry;
     exercise: Exercise | undefined;
@@ -81,7 +84,21 @@
     offDay: boolean;
     /** Opens the comment sheet, for one set when given. */
     onnote: (set?: WorkoutSet) => void;
+    /** Swaps the exercise for another grip of its family, in the same place; given while that's still possible. */
+    ongrip?: (exerciseId: string) => void;
+    /** Grips not offered: avoided, paused, missing at the gym, or already in the workout. */
+    gripsHidden?: ReadonlySet<string>;
   } = $props();
+
+  /**
+   * Other grips of the movement (src/lib/catalog/families.ts), while nothing of this one is done.
+   * The current one always shows; with no other grip to offer, there are no chips.
+   */
+  const gripMembers = $derived.by(() => {
+    const family = ongrip && !entry.sets.some((s) => s.done) ? familyOf(entry.exerciseId) : undefined;
+    const members = family?.members.filter((m) => m.exerciseId === entry.exerciseId || !gripsHidden?.has(m.exerciseId)) ?? [];
+    return members.length > 1 ? members : [];
+  });
 
   const load = $derived(exercise?.load ?? 'weight');
   const levels = $derived(!!exercise?.levels);
@@ -226,6 +243,17 @@
   {#if machine && onpickmachine && onaddmachine && onrenamemachine}
     <MachinePicker {machine} onpick={onpickmachine} onadd={onaddmachine} onrename={onrenamemachine} onsetting={onmachine} />
   {/if}
+  {#if gripMembers.length}
+    <div class="grips" role="group" aria-label={t('workout.grips')}>
+      {#each gripMembers as member (member.exerciseId)}
+        {#if member.exerciseId === entry.exerciseId}
+          <span class="chip grip current" aria-current="true">{t(`exercises.grip.${member.grip}`)}</span>
+        {:else}
+          <button type="button" class="chip grip" onclick={() => ongrip?.(member.exerciseId)}>{t(`exercises.grip.${member.grip}`)}</button>
+        {/if}
+      {/each}
+    </div>
+  {/if}
   {#if cardNotes.length}
     <div class="card-notes" transition:collapse><NoteChips notes={cardNotes} onedit={() => onnote()} /></div>
   {/if}
@@ -295,6 +323,29 @@
 </section>
 
 <style>
+  /* One chip per grip, each a full 44px target; they wrap at phone width. */
+  .grips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    margin-bottom: 4px;
+  }
+  .chip.grip {
+    min-height: 44px;
+    margin-block: 0 4px;
+    border: 0;
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .chip.grip.current {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1px var(--accent-strong);
+    cursor: default;
+  }
   .exercise {
     display: flex;
     flex-direction: column;

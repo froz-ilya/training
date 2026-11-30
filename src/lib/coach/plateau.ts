@@ -62,9 +62,10 @@ export function atRotationLimit(points: StrengthPoint[], expectedGapDays: number
 /**
  * The options, as choices rather than instructions. The default order keeps the lighter week low:
  * nothing shows it reliably ends a plateau. What has worked for this user goes first; what didn't
- * goes last.
+ * goes last. `sets` is the set-count option the region's place in its range calls for
+ * (`stallSetAction()`, src/lib/coach/volume.ts): it goes first, and in the middle of the range there's none.
  */
-export function plateauOptions(points: StrengthPoint[], records: StallRecord[], expectedGapDays?: number): StallAction[] {
+export function plateauOptions(points: StrengthPoint[], records: StallRecord[], expectedGapDays?: number, sets?: 'moreSets' | 'fewerSets'): StallAction[] {
   const order: StallAction[] = ['repRange', 'frequency', 'swap', 'lighterWeek', 'maintain'];
   const gap = recentGap(points);
   if (atRotationLimit(points, expectedGapDays)) {
@@ -74,6 +75,7 @@ export function plateauOptions(points: StrengthPoint[], records: StallRecord[], 
     order.splice(order.indexOf('frequency'), 1);
     order.unshift('frequency');
   }
+  if (sets) order.unshift(sets);
   const score = (action: StallAction) =>
     records.reduce((sum, r) => sum + (r.action !== action || r.helped === undefined ? 0 : r.helped ? 1 : -1), 0);
   // Sorting is stable, so options with no track record keep the order above.
@@ -114,15 +116,17 @@ export interface CapContext {
   /** Another machine of the exercise at this gym has more weight. */
   roomElsewhere: boolean;
   goal?: ExerciseGoal;
+  /** The exercise's main region is high in its weekly range: one more set would add little (HIGH_IN_RANGE). */
+  high?: boolean;
 }
 
 /**
  * The ways forward at a machine's cap, the first one the suggestion. The order is the same for
  * everyone: more reps (a higher range, up to MAX_CAP_REPS), then one leg or arm at a time, then
- * another machine with more weight, then one more set. Only the ones that apply are listed. An
+ * another machine with more weight, then one more set, unless the region is already high in its range. Only the ones that apply are listed. An
  * exercise whose goal is to progress puts a machine with more weight first, so it keeps getting heavier.
  */
-export function capOptions({ range, sets, singleLimb, roomElsewhere, goal }: CapContext): StallAction[] {
+export function capOptions({ range, sets, singleLimb, roomElsewhere, goal, high }: CapContext): StallAction[] {
   const order: StallAction[] = [];
   if (range.high < MAX_CAP_REPS) order.push('repRange');
   if (singleLimb) order.push('oneSide');
@@ -130,7 +134,7 @@ export function capOptions({ range, sets, singleLimb, roomElsewhere, goal }: Cap
     if (goal === 'progress') order.unshift('otherMachine');
     else order.push('otherMachine');
   }
-  if (sets < MAX_WORK_SETS) order.push('moreSets');
+  if (sets < MAX_WORK_SETS && !high) order.push('moreSets');
   return order;
 }
 

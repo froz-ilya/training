@@ -1,6 +1,7 @@
 <script lang="ts">
   import { liveQuery } from 'dexie';
   import CapSheet from './CapSheet.svelte';
+  import VolumeHint from './VolumeHint.svelte';
   import { loadExerciseView, type ExerciseView } from '../../lib/coach/data';
   import type { Suggestion } from '../../lib/coach/suggest';
   import { reasonText } from '../../lib/coach/text';
@@ -12,7 +13,8 @@
    * is the exercise's place in today's workout, `machine` the machine it's on (by default the one
    * last used here). Shows nothing with no history to go on, so a new machine gets no guess.
    * While it asks for more weight than the machine has done, it offers "No more weight on this
-   * machine", which sets the machine's cap.
+   * machine", which sets the machine's cap. In the logger it also shows a hint on the number of work
+   * sets, when the stored sets give one (VolumeHint).
    */
   let {
     exerciseId,
@@ -60,6 +62,8 @@
       <button type="button" class="cap" onclick={() => (capOpen = true)}>{t('gym.cap.offer')}</button>
       <CapSheet bind:open={capOpen} exerciseId={view.exercise.id} machine={view.machine} value={offer} date={view.sessions.at(-1)?.date} />
     {/if}
+    <!-- In the logger only: that's where the next sets get planned. -->
+    {#if view && onapply}<VolumeHint {view} />{/if}
   </div>
 {/if}
 

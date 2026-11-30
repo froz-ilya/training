@@ -13,7 +13,7 @@
   import { stepFor } from '../components/workout/display';
   import type { MachineInfo } from '../components/workout/MachinePicker.svelte';
   import { pairSets } from '../lib/coach/compare';
-  import { loadPositionCost } from '../lib/coach/data';
+  import { loadPositionCost, unsuggestedAt } from '../lib/coach/data';
   import { bodyKg } from '../lib/coach/strength';
   import { fmtDate } from '../lib/dates';
   import {
@@ -143,6 +143,14 @@
     ).then((rows) => (last = Object.fromEntries(rows)));
   });
 
+  /** Grips the chips leave out: what the coach doesn't suggest at this workout's gym today. */
+  let unsuggested = $state<Set<string>>(new Set());
+  $effect(() => {
+    if (logging) void unsuggestedAt(id).then((found) => (unsuggested = found));
+  });
+  /** Grips the chips leave out for one exercise: those and what's already in the workout. */
+  const gripsHidden = $derived(new Set([...unsuggested, ...entries.map((e) => e.exerciseId)]));
+
   /** How much strength each position later usually costs, from this user's own history. */
   let cost = $state(0);
   void loadPositionCost().then((value) => (cost = value));
@@ -248,6 +256,17 @@
       });
     }
     return save(addExercise(id, exerciseId), async (entry) => {
+      const sets = await db.sets.where('workoutId').equals(id).toArray();
+      if (logging) openSetId = groupEntries(sets).find((e) => e.entry === entry)?.sets.find((s) => !s.done)?.id ?? null;
+    });
+  }
+
+  /** Another grip of the same movement in the exercise's place, with the sets it would get if added. */
+  function swapGrip(detail: (typeof details)[number], nextId: string) {
+    const entry = detail.entry.entry;
+    return save(replaceExercise(id, entry, nextId), async (snapshot) => {
+      const next = await getExercise(nextId);
+      undoToast(t('workout.gripSwapped', { name: next ? nameOf(next) : '' }), snapshot);
       const sets = await db.sets.where('workoutId').equals(id).toArray();
       if (logging) openSetId = groupEntries(sets).find((e) => e.entry === entry)?.sets.find((s) => !s.done)?.id ?? null;
     });
@@ -483,6 +502,8 @@
             notes={detail.notes}
             offDay={isOffDay(detail.notes, appSettings.customTags)}
             onnote={(set) => openNote(detail, set)}
+            ongrip={workout.status === 'done' ? undefined : (nextId) => swapGrip(detail, nextId)}
+            {gripsHidden}
           />
         </div>
       {:else}

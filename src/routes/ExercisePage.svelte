@@ -173,6 +173,16 @@
     });
   }
 
+  /** Back to the usual count; a toast can put the user's own one back. */
+  function automaticSets() {
+    if (!view) return;
+    const { exercise, setting } = view;
+    const own = setting?.workSets;
+    void saveExerciseSettings(exercise.id, { workSets: undefined }).then(() =>
+      showToast(t('coach.volume.automatic.done'), { actionLabel: t('common.undo'), onAction: () => void saveExerciseSettings(exercise.id, { workSets: own }) }),
+    );
+  }
+
   function save(field: 'stepKg' | 'repLow' | 'repHigh', value: string) {
     if (view) void saveExerciseSettings(view.exercise.id, { [field]: positive(value) });
   }
@@ -247,7 +257,18 @@
       </div>
 
       {#if view.suggestion}
-        <div class="section"><div class="card"><SetSuggestion exerciseId={view.exercise.id} machine={view.machine} /></div></div>
+        <div class="section">
+          <div class="card">
+            <SetSuggestion exerciseId={view.exercise.id} machine={view.machine} />
+            <!-- The work-set count and where it comes from (src/lib/coach/volume.ts); the user's own one can go back to automatic. -->
+            <div class="count">
+              <span class="muted small">{t(`coach.volume.source.${view.volume.source}`, { n: view.volume.sets })}</span>
+              {#if view.volume.source === 'own'}
+                <button type="button" class="automatic" onclick={automaticSets}>{t('coach.volume.automatic')}</button>
+              {/if}
+            </div>
+          </div>
+        </div>
       {/if}
 
       {#if needsOptions(view.status)}<PlateauOptions {view} />{/if}
@@ -470,6 +491,25 @@
 </div>
 
 <style>
+  .count {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 12px;
+    margin-top: 8px;
+  }
+  .automatic {
+    min-height: 44px;
+    padding: 8px 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
   .grips {
     margin-top: 0;
     margin-bottom: 16px;

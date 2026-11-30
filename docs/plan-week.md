@@ -599,9 +599,10 @@ export function siblings(id: string): string[];
   skipped like anything else. `planType()`'s pool swap (src/lib/coach/next.ts) prefers a sibling
   over another exercise of the same muscle.
 - Exercise page: grip chips for the family ("Variations"), each a link that opens its sibling, the
-  current one marked; no numbers on them, since each keeps its own. Logger (not built yet): grip chips on an
-  exercise with nothing done swap through `replaceExercise()`; with sets done they add the sibling
-  next.
+  current one marked; no numbers on them, since each keeps its own. Logger (built in 3.3): grip chips on an
+  exercise with nothing done, in a workout that isn't finished, swap it through `replaceExercise()` in
+  the same place, with the sets it would get if added, and an undo toast. With sets done there are no
+  chips.
 - Single-limb exercises: the catalogue has few (`single-leg-press`, `single-leg-calf-raise`,
   `concentration-curl`, `dumbbell-row`). New ones (one-arm cable row, single-leg extension, single-leg
   curl, one-arm pulldown...) are new ids, each with regions, difficulty, joints, gear and, where a
@@ -696,6 +697,37 @@ sets with no failure from a user who never marks failure give nothing. A stall w
 gives `'moreSets'`, high gives `'fewerSets'`, and the middle gives neither. Counting starts again after a
 machine change, a gym baseline and a break. Focus adds no set while `'lastSetDrop'` holds. A dismissed
 hint stays away for 28 days. A broken `volume.hint` value reads as none.
+
+**Built (3.3).** Where the code settles what's above:
+
+- `readSignals()` reads `ExerciseView.compared` (this machine, since the latest baseline, at the latest
+  level), then `settledSessions()` (suggest.ts): any break, the shortest tier (`BREAK_MIN_DAYS`)
+  included, starts the reading again, and so does the climb back, up to the first session back at the
+  lead weight from before the break (at most `CLIMB_SESSIONS`). Nothing while today itself follows a
+  break. Off days are the user's own tags only, not a session `markHeldBack()` reads as held back,
+  since that's what `'easySets'` looks at. An off day or pain in the latest session gives nothing.
+  `'lastSetDrop'` reads the sets at the lead weight; `'easySets'` needs 2 or more equal sets. A timed
+  exercise gives no signal. The reading also starts again after the latest set-count choice (a
+  `stallRecord` `moreSets`/`fewerSets`), so a hint that was taken doesn't come straight back.
+- The region's place: `rangePlace()` per main region from the body map's weekly average (with
+  `hasEnoughHistory()`; a region with goal `ignore` is left out), and `mainPlace()` is short or high only
+  when no main region says the other. A stall a set-count choice has answered since the latest session
+  offers nothing more.
+- The hint (`volumeHint()`): `'stallHigh'` (one fewer), then `'lastSetDrop'` (one fewer), then
+  `'stallShort'` (one more), then `'easySets'`, which only explains and has "OK" in place of a choice.
+  Shown in the logger only, under the suggestion (VolumeHint.svelte). Taking it goes through
+  `chooseStallAction()`, so it writes `workSets` and a `stallRecord`, and its toast undoes it through
+  `undoStallAction()`.
+- Focus (`takesMore()` in data.ts) adds no set while `'lastSetDrop'` holds, and none while the user's own
+  count stands for fewer (`choseFewer()`: `workSets` set and the latest set-count choice is
+  `fewerSets`). A user's own lower count isn't `params.fewerSets`, which stays the break's set.
+- `derivedSets(weekNeed, sessions, exercisesForRegion, helperWork)`: `weekNeed` is the range's `low`
+  for the goal; `sessions` is the workouts a week with main work for the region over the last 4 weeks,
+  at least 1; helper work is the other planned exercises' work sets at their weight below 1. Used for
+  an exercise new to the next workout (`startSets`, the number of empty sets the plan starts it with).
+  Focus's own reckoning still counts a new exercise at `PLANNED_SETS`.
+- Exercise page: "Work sets: 3, your usual" under the suggestion, and "Automatic" with an undo toast when
+  the count is the user's own.
 
 ### Which muscles share a day (src/lib/catalog/groups.ts, src/lib/coach/pairing.ts new)
 

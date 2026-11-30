@@ -186,6 +186,27 @@ function beforeBreak(history: Session[], counted: Session[], breakDays: number):
   return null;
 }
 
+/**
+ * The sessions that show the exercise settled: after the latest break and the climb back from it,
+ * which ends at the first session that gets back to the lead weight from before the break (at most
+ * CLIMB_SESSIONS later). None while today itself comes after a break. Any break counts, the
+ * shortest included, so a break always starts the reading again.
+ */
+export function settledSessions(history: Session[], today: string, expectedGapDays = 0): Session[] {
+  if (!history.length) return [];
+  const gap = Math.max(typicalGap(history.map((s) => s.date)), expectedGapDays);
+  const length = breakLength(BREAKS[BREAKS.length - 1], gap);
+  if (daysBetween(history[history.length - 1].date, today) >= length) return [];
+  for (let i = history.length - 1; i >= 1; i--) {
+    if (daysBetween(history[i - 1].date, history[i].date) < length) continue;
+    const before = history.slice(0, i).reverse().map(leadSet).find((set) => set !== null)?.weightKg ?? 0;
+    const end = Math.min(history.length, i + CLIMB_SESSIONS);
+    for (let j = i; j < end; j++) if ((leadSet(history[j])?.weightKg ?? 0) >= before) return history.slice(j);
+    return history.slice(end);
+  }
+  return history;
+}
+
 /** Reasons that ask for more than last time, which pain or a later slot then hold back. */
 const asksForMore = (reason: ReasonCode) => reason === 'up' || reason === 'moreReps' || reason === 'hold' || reason === 'climbBack';
 

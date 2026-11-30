@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import { chooseStallAction, undoStallAction, unsuggestedIds, type ExerciseView } from '../../lib/coach/data';
-  import { atRotationLimit, plateauOptions, similarExercises } from '../../lib/coach/plateau';
+  import { atRotationLimit, MAX_WORK_SETS, plateauOptions, similarExercises } from '../../lib/coach/plateau';
   import { actionLabel, actionText, rotationLimitText, type PlainAction } from '../../lib/coach/text';
   import { fmtDate } from '../../lib/dates';
   import { allExercises, nameOf } from '../../lib/exercises.svelte';
@@ -11,7 +11,15 @@
   /** Choices for a stalled exercise. Picking one records it, so the outcome can be seen later; a second tap takes it back. */
   let { view }: { view: ExerciseView } = $props();
 
-  const options = $derived(plateauOptions(view.points, view.records, view.expectedGapDays));
+  // One more or one fewer set, when the muscle's place in its weekly range calls for it (src/lib/coach/volume.ts).
+  const options = $derived(plateauOptions(view.points, view.records, view.expectedGapDays, view.volume.stall));
+  const sets = $derived(view.volume.sets);
+  function text(action: StallAction): string {
+    if (action === 'frequency' && limited) return rotationLimitText(view.perWeek);
+    if (action === 'moreSets') return t('coach.action.moreSets.text', { n: Math.min(sets + 1, MAX_WORK_SETS), usual: sets });
+    if (action === 'fewerSets') return t('coach.action.fewerSets.text', { n: Math.max(1, sets - 1), usual: sets });
+    return actionText(action as PlainAction);
+  }
   const limited = $derived(atRotationLimit(view.points, view.expectedGapDays));
   const latest = (action: StallAction) =>
     view.records.filter((r) => r.action === action).sort((a, b) => b.date.localeCompare(a.date))[0];
@@ -35,7 +43,7 @@
       >
         <span class="body">
           <span class="title">{actionLabel(action)}</span>
-          <span class="sub">{action === 'frequency' && limited ? rotationLimitText(view.perWeek) : actionText(action as PlainAction)}</span>
+          <span class="sub">{text(action)}</span>
           {#if record?.helped}
             <span class="sub tag">{t('coach.options.helped')}</span>
           {:else if record}

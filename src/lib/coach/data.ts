@@ -1,6 +1,6 @@
 import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
-import { combinedWork, regionsOf, type RegionWork } from '../catalog/regions';
+import { combinedWork, regionsOf, weightOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, toISODate } from '../dates';
 import { effectiveHistory, lastPerformance, loadMachineIndex } from '../db/repo';
 import { db, newId } from '../db/schema';
@@ -13,14 +13,14 @@ import { groupEntries } from '../workout/entries';
 import { workoutMinutes } from '../workout/format';
 import { groupWork } from '../workout/title';
 import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Gym, Joint, Limitation, Machine, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
-import { bodyLoad, keptTrainingUntil, type BodyLoad } from './balance';
+import { bodyLoad, hasEnoughHistory, keptTrainingUntil, regionRange, type BodyLoad } from './balance';
 import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
 import type { FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
 import { activeOn, limitEffect, limitState, NO_LIMITS, painHint, unsuggested, type LimitEffect, type LimitState } from './limits';
 import { pausedRotation, planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
-import { alternateRange, capOptions, capRange, lighterWeekActive, MAX_WORK_SETS, resolveOutcomes } from './plateau';
+import { alternateRange, capOptions, capRange, lighterWeekActive, MAX_WORK_SETS, needsOptions, resolveOutcomes } from './plateau';
 import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
 import { adjustPoints, entryRanks, learnPositionCost } from './position';
 import { getSameMachine } from './sameMachine';
@@ -32,6 +32,22 @@ import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, type CalendarDay, type NewBest, type WeekVolume } from './summary';
+import {
+  choseFewer,
+  derivedSets,
+  FAILURE_USER_SESSIONS,
+  latestSetChoice,
+  mainPlace,
+  rangePlace,
+  readSignals,
+  setCount,
+  stallSetAction,
+  volumeHint,
+  type RangePlace,
+  type SetSource,
+  type Signals,
+  type VolumeHint,
+} from './volume';
 
 /** Everything the coach knows about one exercise. */
 export interface ExerciseView {
@@ -57,6 +73,23 @@ export interface ExerciseView {
   expectedGapDays: number;
   /** The machine's weight cap, all of it worked out from `machines.maxKg` (src/lib/machines.ts). */
   cap: CapView;
+  /** The work-set count and what the stored sets say about it (src/lib/coach/volume.ts). */
+  volume: VolumeView;
+}
+
+/** How many work sets, where that count comes from, and the hint, if any. Nothing in it is stored. */
+export interface VolumeView {
+  sets: number;
+  source: SetSource;
+  signals: Signals;
+  /** Where the exercise's main regions stand in their weekly range; none with too little history. */
+  place?: RangePlace;
+  /** The set-count plateau option the place calls for, while the exercise is stalled. */
+  stall?: 'moreSets' | 'fewerSets';
+  /** Before any dismissal: the logger reads those from localStorage. */
+  hint: VolumeHint | null;
+  /** The user's own count stands for one fewer set, so Focus adds none. */
+  fewer: boolean;
 }
 
 /** A machine's heaviest weight and what follows from it. */
@@ -83,6 +116,10 @@ interface Training {
   positionCost: number;
   perWeek: number;
   expectedGapDays: number;
+  /** The user has marked failure on some set in their latest workouts (FAILURE_USER_SESSIONS). */
+  failureUser: boolean;
+  /** What each region got per week lately, as the body map reads it. */
+  load: BodyLoad;
 }
 
 interface Stored {
@@ -233,8 +270,78 @@ function buildView(
     careful: limit?.joint,
     maxKg,
   });
-  const cap = capView(exercise, machine, sessions, compared, setting, status, suggestion, stored);
-  return { exercise, machine, sessions, allSessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays, cap };
+  const shadow = limitShadow(exercise, stored.limitations, others.exercises, today);
+  // No set-count hint while the plan eases off or the exercise is under a limitation or back from one.
+  const held = shadow.own || status.state === 'returning' || (!!suggestion && HOLDS_BACK.includes(suggestion.reason));
+  const volume = volumeView(exercise, compared, setting, records, status, today, training, { held, skewed: shadow.region });
+  const cap = capView(exercise, machine, sessions, compared, setting, status, suggestion, stored, volume.place === 'high' || shadow.own);
+  return { exercise, machine, sessions, allSessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays, cap, volume };
+}
+
+/** How long a limitation still shapes the weekly reading after it ends: the body map's recent weeks. */
+const LIMIT_SHADOW_DAYS = 28;
+
+/**
+ * Limitations active today or ended within LIMIT_SHADOW_DAYS. `own`: one touches this exercise, so it
+ * gets no set-count hint. `region`: one touches an exercise for one of its main regions, so that
+ * region's week reads short or low because of the limitation, not the plan, and its place isn't read.
+ */
+function limitShadow(exercise: Exercise, limitations: Limitation[], exercises: Map<string, Exercise>, today: string): { own: boolean; region: boolean } {
+  const recent = limitations.filter((l) => l.from <= today && (l.until === undefined || daysBetween(l.until, today) < LIMIT_SHADOW_DAYS));
+  if (!recent.length) return { own: false, region: false };
+  if (limitEffect(exercise, recent)) return { own: true, region: true };
+  const main = new Set(regionsOf(exercise).main);
+  const region = [...exercises.values()].some((other) => regionsOf(other).main.some((r) => main.has(r)) && limitEffect(other, recent) !== null);
+  return { own: false, region };
+}
+
+/** Where the exercise's main regions stand in their weekly range, or none with too little history. */
+function placeOf(exercise: Exercise, load: BodyLoad): RangePlace | undefined {
+  if (!hasEnoughHistory(load)) return undefined;
+  const places = regionsOf(exercise).main.flatMap((region) => {
+    const goal = settings.regionGoals[region];
+    const row = load.regions.find((r) => r.region === region);
+    return !row || goal === 'ignore' ? [] : [rangePlace(row.perWeek, regionRange(region, goal))];
+  });
+  return places.length ? mainPlace(places) : undefined;
+}
+
+/** The count, the signals from the stored sets and the hint they lead to. */
+function volumeView(
+  exercise: Exercise,
+  compared: Session[],
+  setting: ExerciseSettings | undefined,
+  records: StallRecord[],
+  status: ExerciseStatus,
+  today: string,
+  training: Training,
+  { held, skewed }: { held: boolean; skewed: boolean },
+): VolumeView {
+  const { sets, source } = setCount(setting, compared);
+  const signals = readSignals({
+    sessions: compared,
+    load: exercise.load,
+    today,
+    // The user's own tags only: a session read as held back is what "easy sets" looks at.
+    offDay: (s) => !!s.notes && isOffDay(s.notes, settings.customTags),
+    failureUser: training.failureUser,
+    since: latestSetChoice(records)?.date,
+    expectedGapDays: training.expectedGapDays,
+  });
+  const place = skewed ? undefined : placeOf(exercise, training.load);
+  // A choice since the latest session already answered the stall.
+  const choice = latestSetChoice(records);
+  const answered = !!choice && choice.date >= (compared.at(-1)?.date ?? '');
+  const stall = place && !held && needsOptions(status) && !answered ? stallSetAction(place, sets) : undefined;
+  return {
+    sets,
+    source,
+    signals,
+    ...(place && { place }),
+    ...(stall && { stall }),
+    hint: held ? null : volumeHint(signals, stall, sets),
+    fewer: choseFewer(setting, records),
+  };
 }
 
 /** The heaviest work set done on a machine, by weight. */
@@ -254,6 +361,7 @@ function capView(
   status: ExerciseStatus,
   suggestion: Suggestion | null,
   stored: Stored,
+  high: boolean,
 ): CapView {
   const possible = canCap(machine, exercise);
   const maxKg = capOf(machine, exercise, stored.index);
@@ -271,7 +379,7 @@ function capView(
   const singleLimb = sibling && !avoided.has(sibling) && !ruledOut({ id: sibling }, gym) ? sibling : undefined;
   const options =
     status.state === 'atMax'
-      ? capOptions({ range: repRange(exercise, setting, compared), sets: plannedSets(setting, compared), singleLimb, roomElsewhere: room.length > 0, goal: setting?.goal })
+      ? capOptions({ range: repRange(exercise, setting, compared), sets: plannedSets(setting, compared), singleLimb, roomElsewhere: room.length > 0, goal: setting?.goal, high })
       : [];
   return { possible, maxKg, options, room, ...(singleLimb && { singleLimb }) };
 }
@@ -351,6 +459,15 @@ export async function unsuggestedIds(): Promise<Set<string>> {
 }
 
 /**
+ * What the coach doesn't suggest today at a workout's gym: avoided, missing there, paused by a
+ * limitation or waiting after one. The logger's grip chips leave these out.
+ */
+export async function unsuggestedAt(workoutId: string): Promise<Set<string>> {
+  const [workout, gyms] = await Promise.all([db.workouts.get(workoutId), db.gyms.toArray()]);
+  return (await loadUnsuggested(await exerciseMap(), workout ? (gymOf(workout, gyms) ?? null) : undefined)).avoid;
+}
+
+/**
  * What the coach offers in place of `exerciseId` in a workout, best first. `inWorkout` holds the
  * workout's other exercises, which aren't offered again. What the user has done comes first. What
  * the workout's gym (`workoutId`; none = the gym the user trains at now) is known not to have is left
@@ -413,17 +530,31 @@ interface Habits {
   positionCost: number;
   dates: string[];
   rotationTypes: number;
+  failureUser: boolean;
+  load: BodyLoad;
 }
 
-let habits: { workouts: number; value: Promise<Habits> } | null = null;
+let habits: { key: string; value: Promise<Habits> } | null = null;
 
-/** Worked out once, and again after each finished workout. */
-function loadHabits(workouts: number): Promise<Habits> {
-  if (habits?.workouts !== workouts) habits = { workouts, value: learnHabits() };
+/** Worked out once a day, and again after each finished workout. */
+function loadHabits(workouts: number, today: string): Promise<Habits> {
+  const key = `${workouts}:${today}`;
+  if (habits?.key !== key) habits = { key, value: learnHabits(today) };
   return habits.value;
 }
 
-async function learnHabits(): Promise<Habits> {
+/** Some set marked failure in the latest FAILURE_USER_SESSIONS workouts. */
+function marksFailure(sets: WorkoutSet[], workouts: Map<string, WorkoutInfo>): boolean {
+  const latest = new Set(
+    [...workouts]
+      .sort((a, b) => b[1].date.localeCompare(a[1].date))
+      .slice(0, FAILURE_USER_SESSIONS)
+      .map(([id]) => id),
+  );
+  return sets.some((s) => s.failure && latest.has(s.workoutId));
+}
+
+async function learnHabits(today: string): Promise<Habits> {
   const [{ sets, workouts }, exercises, index] = await Promise.all([finishedSets(), exerciseMap(), loadMachineIndex()]);
   const ranks = entryRanks(sets);
   const body = bodyKg(settings.bodyWeightKg);
@@ -438,13 +569,15 @@ async function learnHabits(): Promise<Habits> {
     positionCost: learnPositionCost(points),
     dates: [...workouts.values()].map((w) => w.date),
     rotationTypes: rotationTypeCount(toRotation(sets, workouts), exercises),
+    failureUser: marksFailure(sets, workouts),
+    load: bodyLoad(sets.filter((s) => s.kind === 'work' && isMeasured(s)), [...workouts.values()].map((w) => w.date), exercises, today),
   };
 }
 
 async function loadTraining(): Promise<Training> {
-  const { positionCost, dates, rotationTypes } = await loadHabits(await db.workouts.where('status').equals('done').count());
+  const { positionCost, dates, rotationTypes, failureUser, load } = await loadHabits(await db.workouts.where('status').equals('done').count(), toISODate());
   const perWeek = weeklyFrequency(dates, settings.workoutsPerWeek);
-  return { positionCost, perWeek, expectedGapDays: expectedGapDays(perWeek, rotationTypes) };
+  return { positionCost, perWeek, expectedGapDays: expectedGapDays(perWeek, rotationTypes), failureUser, load };
 }
 
 /** The user's own cost of a later position. */
@@ -773,7 +906,7 @@ export interface NextWorkout {
   /** The muscles in it that this type's days usually train too. */
   partners: Muscle[];
   /** `careful`: a limitation asks for care with this joint, for the joint mark. `maybe`: the gym may not have it. */
-  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint; machineId?: string; maybe?: true }[];
+  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint; machineId?: string; maybe?: true; startSets?: number }[];
   /** How this week is going against the user's usual number of workouts. */
   week: WeekProgress;
   /** Why this type, when the rotation chose between several. */
@@ -806,11 +939,30 @@ export interface NextWorkout {
 /** Reasons the plan holds back today, which a set more would go against. */
 const HOLDS_BACK: readonly ReasonCode[] = ['pain', 'careful', 'lighterWeek', 'afterBreak', 'afterBreakReps', 'afterBreakTime', 'afterBreakSame', 'climbBack'];
 
-/** A Focus set more goes only where the plan isn't easing off. */
-function takesMore(suggestion: Suggestion): boolean {
+/**
+ * A Focus set more goes only where the plan isn't easing off, and not where the stored sets or the user
+ * say fewer: while a last set adds little (`'lastSetDrop'`), or the user's own count is one fewer.
+ */
+function takesMore(view: ExerciseView): boolean {
+  const suggestion = view.suggestion;
+  if (!suggestion || view.volume.signals.lastSetDrop || view.volume.fewer) return false;
   return !HOLDS_BACK.includes(suggestion.reason) && !suggestion.params.fewerSets;
 }
 
+/** Weeks the sessions a week for a region are read over, as the body map does. */
+const REGION_WEEKS = 4;
+/** Workouts a week that trained `region` as a main region lately, at least one. */
+function regionSessions(region: BodyRegion, sets: WorkoutSet[], exercises: Map<string, Exercise>, today: string): number {
+  const days = REGION_WEEKS * 7;
+  const dates = new Set(
+    sets.flatMap((s) => {
+      const exercise = exercises.get(s.exerciseId);
+      const age = daysBetween(s.date, today);
+      return s.kind === 'work' && exercise && age >= 0 && age < days && weightOf(regionsOf(exercise), region) === 1 ? [s.date] : [];
+    }),
+  );
+  return Math.max(1, Math.round(dates.size / REGION_WEEKS));
+}
 /**
  * The workout the user's rotation points to, or null with no history. `pick` swaps the suggested
  * type or variant for another.
@@ -856,10 +1008,29 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     const last = usual.filter((set) => set.kind === 'work').at(-1);
     // No set more on a careful joint, whatever the suggestion's reason.
     const careful = limits.careful.get(id);
-    const sets = more && last && !careful && takesMore(view.suggestion!) ? [...usual, { ...last, extra: true }] : usual;
+    const sets = more && last && !careful && takesMore(view) ? [...usual, { ...last, extra: true }] : usual;
     if (sets !== usual) extraSets.push({ exercise, region: more!.region });
     list.push({ exercise, sets, suggestion: view.suggestion, ...(careful && { careful }), ...(machineId && { machineId }), ...(gear.maybe.has(id) && { maybe: true as const }) });
+    // No suggestion but a count to go by (the user's own, or done on another machine): that count.
+    if (!sets.length && (view.setting?.workSets !== undefined || view.allSessions.some((s) => doneWork(s).length))) {
+      list[list.length - 1].startSets = setCount(view.setting, view.allSessions).sets;
+    }
     planned.push(...sets.map((set) => ({ ...set, exerciseId: id, entry: position })));
+  }
+  // Something new starts with the count worked out from the week, in place of a single empty set.
+  for (const item of list) {
+    if (item.sets.length || item.startSets !== undefined) continue;
+    const region = regionsOf(item.exercise).main[0];
+    if (!region) continue;
+    const others = list.filter((e) => e !== item);
+    const workOf = (e: (typeof list)[number]) => e.sets.filter((set) => set.kind === 'work').length;
+    const sharing = 1 + others.filter((e) => weightOf(regionsOf(e.exercise), region) === 1).length;
+    const helperWork = others.reduce((sum, e) => {
+      const weight = weightOf(regionsOf(e.exercise), region);
+      return weight < 1 ? sum + workOf(e) * weight : sum;
+    }, 0);
+    const weekNeed = regionRange(region, settings.regionGoals[region]).low;
+    item.startSets = derivedSets(weekNeed, regionSessions(region, sets, exercises, today), sharing, helperWork);
   }
   const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: namingSets(e.sets) })));
   const dates = [...workouts.values()].map((w) => w.date);
@@ -1008,12 +1179,20 @@ export async function removeBaseline(id: string): Promise<void> {
 }
 
 /** Records a plateau choice and applies what it changes. */
-export async function chooseStallAction(view: ExerciseView, action: StallAction): Promise<void> {
+export async function chooseStallAction(view: ExerciseView, action: StallAction): Promise<StallRecord | undefined> {
   const date = toISODate();
   // A second tap the same day isn't a second attempt.
-  if (view.records.some((r) => r.action === action && r.date === date)) return;
+  if (view.records.some((r) => r.action === action && r.date === date)) return undefined;
   const { repLow, repHigh, goal, workSets } = view.setting ?? {};
-  await db.stallRecords.add({ id: newId(), exerciseId: view.exercise.id, action, date, before: { repLow, repHigh, goal, workSets } });
+  const record: StallRecord = { id: newId(), exerciseId: view.exercise.id, action, date, before: { repLow, repHigh, goal, workSets } };
+  // The record and what it changes are written together, so neither is left without the other.
+  await db.transaction('rw', db.stallRecords, db.exerciseSettings, () => applyStallAction(view, record));
+  return record;
+}
+
+async function applyStallAction(view: ExerciseView, record: StallRecord): Promise<void> {
+  const { action } = record;
+  await db.stallRecords.add(record);
   const id = view.exercise.id;
   if (action === 'maintain') await saveExerciseSettings(id, { goal: 'maintain' });
   if (action === 'repRange') {
@@ -1029,12 +1208,23 @@ export async function chooseStallAction(view: ExerciseView, action: StallAction)
 
 /** Takes a plateau choice back with what it changed. An older record doesn't say, so that goes back to the default. */
 export async function undoStallAction(view: ExerciseView, record: StallRecord): Promise<void> {
-  await db.stallRecords.delete(record.id);
-  const { repLow, repHigh, goal, workSets } = record.before ?? {};
-  if (record.action === 'maintain') await saveExerciseSettings(view.exercise.id, { goal });
-  if (record.action === 'repRange') await saveExerciseSettings(view.exercise.id, { repLow, repHigh });
-  // With no count before, the field goes: the usual count is back.
-  if (record.action === 'moreSets' || record.action === 'fewerSets') await saveExerciseSettings(view.exercise.id, { workSets });
+  await db.transaction('rw', db.stallRecords, db.exerciseSettings, async () => {
+    await db.stallRecords.delete(record.id);
+    const { repLow, repHigh, goal, workSets } = record.before ?? {};
+    if (record.action === 'maintain') await saveExerciseSettings(view.exercise.id, { goal });
+    if (record.action === 'repRange') await saveExerciseSettings(view.exercise.id, { repLow, repHigh });
+    if (record.action === 'moreSets' || record.action === 'fewerSets') {
+      // With no count before, the field goes, as it was: the usual count is back.
+      if (workSets !== undefined) await saveExerciseSettings(view.exercise.id, { workSets });
+      else {
+        const saved = await db.exerciseSettings.get(view.exercise.id);
+        if (saved) {
+          const { workSets: _, ...rest } = saved;
+          await db.exerciseSettings.put(rest);
+        }
+      }
+    }
+  });
 }
 
 /** Fills in the outcome of past plateau choices. Runs when the progress pages open. */

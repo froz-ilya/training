@@ -1,5 +1,13 @@
 import { db } from './db/schema';
-import type { CustomTag, RegionGoal, Settings, ThemeSetting, UiLangSetting } from './types';
+import type { CustomTag, PlanLock, PlanMode, PlanSettings, PlanSplit, RegionGoal, Settings, ThemeSetting, UiLangSetting } from './types';
+
+/** The plan's settings before the user sets any: days from history, an hour a workout. */
+export const DEFAULT_PLAN: PlanSettings = {
+  days: { min: 0, max: 0, more: false },
+  maxMinutes: 60,
+  split: 'auto',
+  locks: [],
+};
 
 export const defaultSettings: Settings = {
   id: 'main',
@@ -14,6 +22,9 @@ export const defaultSettings: Settings = {
   lastBackupAt: 0,
   backupSnoozeUntil: 0,
   gymId: '',
+  // A device with no settings row is a new user, with no goals.
+  planMode: 'history',
+  plan: structuredClone(DEFAULT_PLAN),
 };
 
 export const settings = $state<Settings>({ ...defaultSettings });
@@ -21,6 +32,11 @@ export const settings = $state<Settings>({ ...defaultSettings });
 const LANGUAGES: UiLangSetting[] = ['auto', 'en', 'de', 'ru'];
 const THEMES: ThemeSetting[] = ['auto', 'light', 'dark'];
 const REGION_GOALS: RegionGoal[] = ['focus', 'maintain', 'ignore'];
+const PLAN_MODES: PlanMode[] = ['history', 'plan'];
+const PLAN_SPLITS: PlanSplit[] = ['auto', 'fullBody', 'pushPullLegs'];
+/** The most days a week a plan has: one is always a rest day. */
+export const PLAN_MAX_DAYS = 6;
+export const PLAN_MINUTES = { min: 30, max: 150, step: 15 } as const;
 
 const count = (value: unknown, fallback: number) =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
@@ -39,11 +55,50 @@ function normalizeRegionGoals(value: unknown): Settings['regionGoals'] {
 }
 
 /**
+ * The mode a row saved without one starts in. A Focus goal meant "the coach adds work for this
+ * region"; History mode freezes Focus, so a user who had one starts in Plan mode, where the planner
+ * fills towards the same ranges. With none, History mode is today's coach.
+ */
+export function defaultMode(goals: Settings['regionGoals']): PlanMode {
+  return Object.values(goals).includes('focus') ? 'plan' : 'history';
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isDays = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= PLAN_MAX_DAYS;
+
+/**
+ * A stored plan merged over `DEFAULT_PLAN` field by field: a plan saved by an older build, or with a
+ * value this code can't read, keeps everything else. Fields this code doesn't know stay.
+ */
+export function normalizePlan(value: unknown): PlanSettings {
+  if (!isRecord(value)) return structuredClone(DEFAULT_PLAN);
+  const days = isRecord(value.days) ? value.days : {};
+  const range = isDays(days.min) && isDays(days.max) && days.max >= days.min ? { min: days.min, max: days.max } : { min: DEFAULT_PLAN.days.min, max: DEFAULT_PLAN.days.max };
+  const minutes = value.maxMinutes;
+  const { min, max, step } = PLAN_MINUTES;
+  const locks = Array.isArray(value.locks)
+    ? value.locks
+        .filter((lock): lock is PlanLock => isRecord(lock) && typeof lock.slot === 'string' && /^[A-Z]$/.test(lock.slot) && typeof lock.exerciseId === 'string' && lock.exerciseId !== '')
+        .map(({ slot, exerciseId }) => ({ slot, exerciseId }))
+    : [];
+  const { pinned: _, ...rest } = value;
+  return {
+    ...rest,
+    days: { ...range, more: days.more === true },
+    ...(Number.isInteger(value.pinned) && (value.pinned as number) >= 1 && (value.pinned as number) <= PLAN_MAX_DAYS && { pinned: value.pinned as number }),
+    maxMinutes: typeof minutes === 'number' && Number.isFinite(minutes) ? Math.round(Math.min(max, Math.max(min, minutes)) / step) * step : DEFAULT_PLAN.maxMinutes,
+    split: PLAN_SPLITS.includes(value.split as PlanSplit) ? (value.split as PlanSplit) : DEFAULT_PLAN.split,
+    locks,
+  };
+}
+
+/**
  * Saved settings as today's code reads them: anything missing or unknown takes its default, so
  * settings from older versions and old backups keep working. Fields this code doesn't know stay.
  */
 export function normalizeSettings(saved: Partial<Settings> | null | undefined): Settings {
   const merged = { ...defaultSettings, ...saved, id: 'main' as const };
+  const regionGoals = normalizeRegionGoals(merged.regionGoals);
   return {
     ...merged,
     uiLang: LANGUAGES.includes(merged.uiLang) ? merged.uiLang : defaultSettings.uiLang,
@@ -52,11 +107,14 @@ export function normalizeSettings(saved: Partial<Settings> | null | undefined): 
     bodyWeightKg: count(merged.bodyWeightKg, defaultSettings.bodyWeightKg),
     workoutsPerWeek: Math.min(7, Math.round(count(merged.workoutsPerWeek, defaultSettings.workoutsPerWeek))),
     customTags: normalizeTags(merged.customTags),
-    regionGoals: normalizeRegionGoals(merged.regionGoals),
+    regionGoals,
     backupEvery: count(merged.backupEvery, defaultSettings.backupEvery),
     lastBackupAt: count(merged.lastBackupAt, defaultSettings.lastBackupAt),
     backupSnoozeUntil: count(merged.backupSnoozeUntil, defaultSettings.backupSnoozeUntil),
     gymId: typeof merged.gymId === 'string' ? merged.gymId : defaultSettings.gymId,
+    // Derived from the row's own goals, so a row or backup from before modes keeps what Focus did.
+    planMode: PLAN_MODES.includes(saved?.planMode as PlanMode) ? saved!.planMode! : defaultMode(regionGoals),
+    plan: normalizePlan(saved?.plan),
   };
 }
 
@@ -65,6 +123,12 @@ let stored: Settings = { ...defaultSettings };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/**
+ * Only reads. A row saved before modes gets its mode from its own goals on every read
+ * (`normalizeSettings()`) until this build first saves the row: `saveSettings()` writes the whole
+ * normalized row, with the mode derived from the goals it had before the change, so a later goal
+ * change never flips it.
+ */
 export async function loadSettings(): Promise<void> {
   const saved = await db.settings.get('main');
   if (saved) {

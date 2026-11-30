@@ -1,0 +1,30 @@
+import { MUSCLE_OF } from '../catalog/regions';
+import type { BodyRegion, PlanMode, RegionGoal } from '../types';
+import { SMALL } from './budget';
+
+type RegionGoals = Partial<Record<BodyRegion, RegionGoal>>;
+
+/**
+ * Whether each mode changes what the coach does yet. History's goes on with the mode switch (step
+ * 4.3), Plan's with the planner (step 5.4): until then both modes run today's coach, Focus and all.
+ */
+export const MODE_GATING: Readonly<Record<PlanMode, boolean>> = { history: false, plan: false };
+
+/** The goals the rotation and Focus read in a mode, and whether Focus may bring in new exercises. */
+export interface CoachGoals {
+  goals: RegionGoals;
+  /** False: Focus adds extra sets only, no new exercises. */
+  picks: boolean;
+}
+
+/**
+ * History mode freezes Focus: its goals narrow to regions of small muscles (`SMALL`), which get at
+ * most a set more. Plan mode builds the week in the planner, so Focus doesn't run there. Maintain
+ * and Ignore pass through unchanged in both. The stored goals never change.
+ */
+export function coachGoals(mode: PlanMode, goals: RegionGoals, gating = MODE_GATING[mode]): CoachGoals {
+  if (!gating) return { goals, picks: true };
+  const keep = (region: BodyRegion, goal: RegionGoal) => goal !== 'focus' || (mode === 'history' && SMALL.includes(MUSCLE_OF[region]));
+  const narrowed = Object.fromEntries(Object.entries(goals).filter(([region, goal]) => keep(region as BodyRegion, goal))) as RegionGoals;
+  return { goals: narrowed, picks: false };
+}

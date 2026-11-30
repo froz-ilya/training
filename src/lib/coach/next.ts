@@ -553,10 +553,11 @@ export function planNextType(
   sometimes: ReadonlySet<string> = new Set(),
   limits: LimitState = NO_LIMITS,
   maybe: ReadonlySet<string> = new Set(),
+  focusPicks = true,
 ): PlannedType | null {
   const avoid = unsuggested(avoided, limits);
   const focusGoals = goalsWithPauses(goals, limits.regions);
-  const plan = (choice: NextPick) => planType(workouts, exercises, pace, choice, focusGoals, avoid, sometimes, limits, maybe);
+  const plan = (choice: NextPick) => planType(workouts, exercises, pace, choice, focusGoals, avoid, sometimes, limits, maybe, focusPicks);
   if (!avoid.size) return plan(pick);
 
   const planned = (choice: NextPick): PlannedType | null => {
@@ -610,6 +611,7 @@ function planType(
   sometimes: ReadonlySet<string>,
   limits: LimitState,
   maybe: ReadonlySet<string>,
+  focusPicks: boolean,
 ): PlannedType | null {
   const usable = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id))).slice(-WINDOW);
   if (!usable.length) return null;
@@ -785,6 +787,7 @@ function planType(
       setsOf,
       week: share,
       maxSets: hasFocus ? maxWorkoutSets(usable, ofType.filter((w) => !w.combined)) : undefined,
+      picks: focusPicks,
     },
     active,
     week,

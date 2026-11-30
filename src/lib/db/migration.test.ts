@@ -148,6 +148,39 @@ describe('database versions', () => {
     db.close();
   });
 
+  it('reads v1 settings with no plan fields', async () => {
+    await seedV1();
+    const db = await openCurrent();
+    const { DEFAULT_PLAN, loadSettings, settings } = await import('../settings.svelte');
+    await loadSettings();
+    expect(settings.planMode).toBe('history');
+    expect(settings.plan).toEqual(DEFAULT_PLAN);
+    // Loading only reads: the row stays as v1 saved it.
+    expect(await db.settings.get('main')).toEqual(v1Settings);
+    db.close();
+  });
+
+  it('starts a v2 row with a Focus goal in Plan mode', async () => {
+    const d = oldDb(2, V2);
+    await d.table('settings').put({ ...v1Settings, regionGoals: { biceps: 'focus' } });
+    d.close();
+    const db = await openCurrent();
+    const { loadSettings, settings } = await import('../settings.svelte');
+    await loadSettings();
+    expect(settings.planMode).toBe('plan');
+    expect((await db.settings.get('main'))?.planMode).toBeUndefined();
+    db.close();
+  });
+
+  it('restores an old backup with a Focus goal in Plan mode', async () => {
+    const db = await openCurrent();
+    const { restoreBackup } = await import('./backup');
+    const file = { app: 'training', version: 1, exportedAt: '', data: { workouts: [v1Workout], sets: [v1Set], settings: [{ ...v1Settings, regionGoals: { chest: 'focus' } }] } };
+    await restoreBackup(JSON.stringify(file));
+    expect(await db.settings.get('main')).toMatchObject({ planMode: 'plan', regionGoals: { chest: 'focus' } });
+    db.close();
+  });
+
   it('restores a v1 backup with everything in it', async () => {
     await seedV1();
     const db = await openCurrent();

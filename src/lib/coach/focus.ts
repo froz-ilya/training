@@ -326,6 +326,8 @@ export interface FocusPlan {
   week?: FocusWeek;
   /** The most work sets the workout may come to with Focus additions. Without it, no limit. */
   maxSets?: number;
+  /** False: no new exercises, only extra sets (History mode, coachGoals() in mode.ts). Without it, picks. */
+  picks?: boolean;
 }
 
 /**
@@ -522,6 +524,7 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
    * muscle, or else on top, or in the place of a filler.
    */
   const tryPick = (id: string, region: BodyRegion, overlap: string | undefined, otherDay = false): boolean => {
+    if (plan.picks === false) return false;
     const roomOnTop = overlap === undefined && exerciseIds.length < plan.max && withinLimit(id);
     const fitsOnTop = roomOnTop && fitsTime(planned(id));
     const replaced = fitsOnTop && !onTop ? undefined : (overlap ?? fillerToSwap());

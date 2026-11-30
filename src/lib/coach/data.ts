@@ -21,6 +21,7 @@ import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } fro
 import { activeOn, limitEffect, limitState, NO_LIMITS, painHint, unsuggested, type LimitEffect, type LimitState } from './limits';
 import type { PairingReason } from './pairing';
 import { pausedRotation, planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
+import { coachGoals } from './mode';
 import { alternateRange, capOptions, capRange, lighterWeekActive, MAX_WORK_SETS, needsOptions, resolveOutcomes } from './plateau';
 import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
 import { adjustPoints, entryRanks, learnPositionCost } from './position';
@@ -1033,7 +1034,8 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
   const limits = limitsToday(stored, exercises, today, sets, notes);
   const gear = gearAt(stored, exercises, sets, workouts, today);
   const avoided = avoidedIds(stored.settings);
-  const plan = planNextType(toRotation(sets, workouts), exercises, { today, perWeek }, pick, settings.regionGoals, notWanted(stored, gear), sometimesIds(stored.settings), limits, gear.maybe);
+  const coach = coachGoals(settings.planMode, settings.regionGoals);
+  const plan = planNextType(toRotation(sets, workouts), exercises, { today, perWeek }, pick, coach.goals, notWanted(stored, gear), sometimesIds(stored.settings), limits, gear.maybe, coach.picks);
   if (!plan) return null;
   const perExercise = group(sets, (s) => s.exerciseId);
   const body = bodyKg(settings.bodyWeightKg);
@@ -1134,7 +1136,8 @@ export async function loadPausedRotation(): Promise<(TypeName & { joint: Joint; 
   const gear = gearAt(stored, exercises, sets, workouts, today);
   const avoid = notWanted(stored, gear);
   const sometimes = sometimesIds(stored.settings);
-  const plan = (pick: NextPick, state: LimitState) => planNextType(rotation, exercises, pace, pick, settings.regionGoals, avoid, sometimes, state, gear.maybe);
+  const coach = coachGoals(settings.planMode, settings.regionGoals);
+  const plan = (pick: NextPick, state: LimitState) => planNextType(rotation, exercises, pace, pick, coach.goals, avoid, sometimes, state, gear.maybe, coach.picks);
   if (plan({}, limits) || !plan({}, NO_LIMITS)) return [];
   // A type picked by hand is still planned, unless the limitation leaves it nothing at all.
   return pausedRotation(rotation, exercises, avoid, limits).map(({ key, joint, partners }) => ({

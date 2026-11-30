@@ -863,19 +863,20 @@ const DEFAULT_PLAN: PlanSettings = {
 };
 ```
 
-`normalizeSettings()` (src/lib/settings.svelte.ts:44) gets `normalizePlan()`, because its merge is
-shallow (`{ ...defaultSettings, ...saved }`, line 45): a stored `plan` would replace the default
+`normalizeSettings()` (src/lib/settings.svelte.ts) gets `normalizePlan()`, because its merge is
+shallow (`{ ...defaultSettings, ...saved }`): a stored `plan` would replace the default
 object whole, so a plan saved by an older build without, say, `split` would come back
 without it. `normalizePlan()` merges the saved object over `DEFAULT_PLAN` field by field:
 
 - `days.min`/`days.max` whole, 0–6, `max >= min`, else the default range; `more` `isTrue`.
 - `pinned` whole 1–6, else dropped (back to the range).
-- `maxMinutes` a number from 30 to 150, rounded to the nearest 15; anything else 60.
+- `maxMinutes` a number, clamped to 30–150 and rounded to the nearest 15; anything else 60.
 - `split` a known value, else the default.
-- `locks` keep items with a slot letter and a text id.
+- `locks` keep items with a slot letter (one capital, A–Z) and a non-empty text id; anything else in
+  `locks`, or `locks` that isn't a list, is dropped.
 - Unknown fields inside `plan` stay, as they do on the row.
 
-`saveSettings()` writes only the fields that changed (line 79), and `plan` counts as one field, so
+`saveSettings()` writes only the fields that changed, and `plan` counts as one field, so
 a change writes the whole normalized object: no half-written plan. Two tabs editing the plan at once
 keep the later one, as with `regionGoals` today.
 
@@ -887,12 +888,16 @@ mode `perWeek` for pace and breaks is the chosen slot count (`pinned` when set);
 
 - `defaultMode(regionGoals)`: `'plan'` when any value is `'focus'`, else `'history'`.
 - A settings row with no `planMode` (every row saved before this update, and every older backup)
-  gets `defaultMode()` of its own stored `regionGoals`. `loadSettings()` writes that value into the
-  row once, alone, the first time it reads such a row, so the mode is fixed by what the user had on
-  the day of the update; adding or removing a Focus goal later never flips the mode by itself. A
+  gets `defaultMode()` of its own stored `regionGoals`. Loading only reads: nothing is written at
+  startup, so a failed write can't stop the app opening. The first `saveSettings()` writes the whole
+  normalized row, with the mode derived from the goals the row had before that change, so the mode
+  is fixed by what the user had before changing anything; adding or removing a Focus goal later
+  never flips the mode by itself. A
   backup restored without `planMode` gets the same derivation from the backup's goals. A device
   with no row starts in History mode, as a new user has no goals.
-- A stored `planMode` is never re-derived; an unknown value reads as `defaultMode()`.
+- A stored `planMode` is never re-derived; an unknown value reads as `defaultMode()` and stays in the
+  row as it is, for the newer build that wrote it. `defaultMode()` lives in
+  src/lib/settings.svelte.ts, read by `normalizeSettings()`.
 - A row with no `plan` gets `DEFAULT_PLAN`; every field in it has a default, so older builds' rows
   and backups read in full, and a newer field added to `plan` later only needs a default here.
 - No existing value changes meaning. `regionGoals` keeps its meaning in both modes: `'focus'` still
@@ -920,6 +925,16 @@ mode `perWeek` for pace and breaks is the chosen slot count (`pinned` when set);
   their hints (phase 3, "Sets per exercise").
 - Pairing (phase 3, "Which muscles share a day"): Plan mode builds and orders by it. History mode
   only shows its reasons on the card, and Focus's additions wait on `chainLoad()`.
+
+The gate is `coachGoals(mode, goals)` in src/lib/coach/mode.ts: the goals `planNextType()` reads and
+whether Focus may pick (`FocusPlan.picks`, threaded through `planNextType()`'s last argument; false
+means `applyFocus()` adds extra sets only). In Plan mode it drops the Focus goals, so `applyFocus()`
+has nothing to add until the planner replaces the rotation there. It's switched off per mode by
+`MODE_GATING` (`{ history: false, plan: false }` in step 4.1): both modes run today's coach, Focus and all, because until 4.3
+there's no way to switch modes and until phase 5 there's no planner, so freezing Focus would leave a
+goal doing nothing. 4.3 turns History's gate on with the mode chip and the goal picker's line; Plan
+mode's (`applyFocus()` not running) waits for the planner (5.4). Plan mode's `perWeek` from the slot
+count and `days` 0 from `weeklyFrequency()` are read by the planner, so they come with phase 5.
 
 ### One week for the whole app
 
@@ -1013,7 +1028,7 @@ a value redraws Сколько ходить. Seven days a week isn't offered: at
 ### Tests
 
 - settings tests: v1/v2 settings rows with a Focus goal read `planMode: 'plan'`, without one
-  `'history'`, and the derived value is written to the row once; a stored `planMode` is never
+  `'history'`, loading writes nothing, and the first save stores the derived value; a stored `planMode` is never
   re-derived; adding a Focus goal later doesn't flip it; a row without `plan` reads `DEFAULT_PLAN`;
   a partial `plan` keeps its fields and fills the rest; `maxMinutes` 20 → 30, 160 → 150, 70 → 75;
   `days.max` 7 → default; `pinned` 7 → dropped; switching modes leaves `plan` as it was; unknown

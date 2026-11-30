@@ -22,6 +22,37 @@ export interface Settings {
   backupSnoozeUntil: number;
   /** The gym the user trains at now; '' = the latest gym by `since`, or none. */
   gymId: string;
+  /**
+   * Which coach builds the next workout. A row saved without it reads as `defaultMode()` of its own
+   * goals, and the first save stores that (settings.svelte.ts); a stored value is never derived again.
+   */
+  planMode: PlanMode;
+  /** The plan's settings, kept whatever the mode, so switching modes never loses them. */
+  plan: PlanSettings;
+}
+
+/** Stored, so a value never changes meaning. */
+export type PlanMode = 'history' | 'plan';
+/** Stored, so a value never changes meaning. */
+export type PlanSplit = 'auto' | 'fullBody' | 'pushPullLegs';
+
+export interface PlanSettings {
+  /** Days a week the user is willing to go; 0 = from history. Never above 6. `more`: more if the goals need it. */
+  days: { min: number; max: number; more: boolean };
+  /** A fixed number of workouts a week, 1–6; none = the range above, which stays stored. */
+  pinned?: number;
+  /** The longest a workout may be, in minutes: 30–150 in steps of 15. */
+  maxMinutes: number;
+  /** Only read for 3 slots. */
+  split: PlanSplit;
+  /** Items the user locked: they stay in their slot every week until unlocked. */
+  locks: PlanLock[];
+}
+
+export interface PlanLock {
+  /** The slot's letter: A, B, C… */
+  slot: string;
+  exerciseId: string;
 }
 
 export interface CustomTag {

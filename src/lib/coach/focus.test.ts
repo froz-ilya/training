@@ -50,6 +50,13 @@ describe('weekSets', () => {
     expect(sets.get('triceps')).toBe(4);
   });
 
+  it('counts each region at the exercise’s weight, a quarter for one that only steadies it', () => {
+    const sets = week([on(1, ['barbell-row', 'barbell-squat'], { 'barbell-row': 8, 'barbell-squat': 4 })]);
+    expect(sets.get('lats')).toBe(8);
+    expect(sets.get('biceps')).toBe(4);
+    expect(sets.get('lowerBack')).toBe(3);
+  });
+
   it('counts the last 7 days and nothing else', () => {
     const sets = week([on(7, ['pec-deck']), on(6, ['pec-deck']), on(0, ['pec-deck']), on(-1, ['pec-deck'])]);
     expect(sets.get('chest')).toBe(6);

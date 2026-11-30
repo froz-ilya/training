@@ -1,11 +1,10 @@
 import { difficultyOf, difficultyPoints } from '../catalog/difficulty';
 import { dayWork, groupOf, type MuscleGroup } from '../catalog/groups';
-import { BODY_REGIONS, regionsOf } from '../catalog/regions';
+import { BODY_REGIONS, MUSCLE_OF, regionsOf, weightOf } from '../catalog/regions';
 import { daysBetween } from '../dates';
 import type { BodyRegion, Exercise, Muscle, RegionGoal } from '../types';
 import { regionRange } from './balance';
 import { SMALL } from './budget';
-import { HELPER_WEIGHT } from './fatigue';
 import type { FocusExtra, FocusPick, RotationWorkout } from './next';
 import { median } from './position';
 import type { SometimesPick } from './sometimes';
@@ -33,24 +32,6 @@ const ROOM = 1;
 const MAX_EXTRA_SETS = 4;
 /** Muscles that round off any day. Chest, back and legs wait for their own. */
 const ANY_DAY: readonly Muscle[] = ['shoulders', ...SMALL];
-/** The muscle each region is part of, as the catalogue files its exercises. */
-const MUSCLE_OF: Record<BodyRegion, Muscle> = {
-  chest: 'chest',
-  frontDelts: 'shoulders',
-  sideDelts: 'shoulders',
-  rearDelts: 'shoulders',
-  upperBack: 'back',
-  lats: 'back',
-  lowerBack: 'back',
-  biceps: 'biceps',
-  triceps: 'triceps',
-  forearms: 'forearms',
-  abs: 'abs',
-  glutes: 'glutes',
-  quads: 'legs',
-  hamstrings: 'legs',
-  calves: 'calves',
-};
 /**
  * A region of chest, back or legs, which a day's type is built around: chest, upper back, lats, lower
  * back, glutes, quads and hamstrings. The rest can join any day: the delts, arms, abs and calves.
@@ -106,9 +87,8 @@ export function weekSets(workouts: RotationWorkout[], exercises: Map<string, Exe
     for (const [id, sets] of Object.entries(workSets)) {
       const exercise = exercises.get(id);
       if (!exercise) continue;
-      const { main, helpers } = regionsOf(exercise);
-      for (const region of main) add(region, sets);
-      for (const region of helpers) add(region, sets * HELPER_WEIGHT);
+      const work = regionsOf(exercise);
+      for (const region of BODY_REGIONS) if (weightOf(work, region)) add(region, sets * weightOf(work, region));
     }
   }
   return week;
@@ -435,12 +415,11 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
     .map((e) => e.id);
 
   const mainOf = (id: string) => regionsOf(exercises.get(id)!).main;
-  const helpersOf = (id: string) => regionsOf(exercises.get(id)!).helpers;
   const muscleOf = (id: string) => exercises.get(id)!.muscle;
   const pointsOf = (id: string) => difficultyPoints(exercises.get(id)!);
   const isHeavy = (id: string) => difficultyOf(exercises.get(id)!) !== 'light';
-  const worksFor = (ids: string[], region: BodyRegion) =>
-    ids.filter((id) => mainOf(id).includes(region)).length + HELPER_WEIGHT * ids.filter((id) => helpersOf(id).includes(region)).length;
+  /** What these exercises count for in the region, each at its weight, as weekSets() counts it. */
+  const worksFor = (ids: string[], region: BodyRegion) => ids.reduce((sum, id) => sum + weightOf(regionsOf(exercises.get(id)!), region), 0);
   const planned = (id: string) => plan.setsOf?.(id) ?? PLANNED_SETS;
   const workoutSets = () => exerciseIds.reduce((sum, id) => sum + planned(id), 0) + extra.length;
   /** Adding `sets` keeps the workout within its usual length, or no longer than it already was. */

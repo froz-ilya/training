@@ -42,6 +42,13 @@ describe('keptTrainingUntil', () => {
     expect(keptTrainingUntil(triceps, weekly('barbell-bench-press', 4), from, TODAY, exercises)).toBe(TODAY);
   });
 
+  it('counts a region that only steadies the lift for a quarter of a set', () => {
+    // A lower-back exercise holds with a set a week; a bent-over row gives it a quarter of each set.
+    const extension = exercises.get('back-extension')!;
+    expect(keptTrainingUntil(extension, weekly('barbell-row', 3), from, TODAY, exercises)).toBe(undefined);
+    expect(keptTrainingUntil(extension, weekly('barbell-row', 4), from, TODAY, exercises)).toBe(TODAY);
+  });
+
   it('leaves out work before the break began and after today', () => {
     const work = [...sets('pec-deck', 40, from), ...sets('pec-deck', 40, '2026-04-01')];
     expect(keptTrainingUntil(bench, work, from, TODAY, exercises)).toBeUndefined();
@@ -148,10 +155,34 @@ describe('bodyLoad', () => {
     const date = weeksAgo(0);
     const work = [...sets('barbell-bench-press', 6, date), ...sets('cable-pushdown', 4, date)];
     const list = shares(bodyLoad(work, [date], exercises, TODAY), 'triceps');
-    expect(list.map((s) => [s.exercise.id, s.sets, s.helper])).toEqual([
-      ['cable-pushdown', 4, false],
-      ['barbell-bench-press', 6, true],
+    expect(list.map((s) => [s.exercise.id, s.sets, s.weight])).toEqual([
+      ['cable-pushdown', 4, 1],
+      ['barbell-bench-press', 6, 0.5],
     ]);
+  });
+
+  it('counts each region at the exercise’s weight for it', () => {
+    const date = weeksAgo(0);
+    const load = bodyLoad(sets('barbell-row', 8, date), [date], exercises, TODAY);
+    expect(perWeek(load, 'lats')).toBe(8);
+    expect(perWeek(load, 'upperBack')).toBe(8);
+    expect(perWeek(load, 'biceps')).toBe(4);
+    expect(perWeek(load, 'rearDelts')).toBe(4);
+    expect(perWeek(load, 'lowerBack')).toBe(2);
+    expect(shares(load, 'lowerBack').map((s) => s.weight)).toEqual([0.25]);
+  });
+
+  it('counts a barbell squat for the lower back at a quarter, and a leg press not at all', () => {
+    const date = weeksAgo(0);
+    const load = bodyLoad([...sets('barbell-squat', 8, date), ...sets('leg-press', 8, date)], [date], exercises, TODAY);
+    expect(perWeek(load, 'lowerBack')).toBe(2);
+    expect(perWeek(load, 'quads')).toBe(16);
+  });
+
+  it('ranks a region’s parts by weighted sets', () => {
+    const date = weeksAgo(0);
+    const work = [...sets('back-extension', 2, date), ...sets('barbell-row', 6, date)];
+    expect(shares(bodyLoad(work, [date], exercises, TODAY), 'lowerBack').map((s) => s.exercise.id)).toEqual(['back-extension', 'barbell-row']);
   });
 });
 

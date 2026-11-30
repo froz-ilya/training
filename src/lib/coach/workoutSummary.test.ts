@@ -169,12 +169,12 @@ describe('loadWorkoutSummary', () => {
 
   it('adds up what the work sets trained, leaving out warm-ups', async () => {
     await workout('a', '2026-03-01', [bench([60, 8]), { exerciseId: 'rope-pushdown', sets: [[30, 12]] }, { exerciseId: SQUAT, sets: [[40, 8, 'warmup']] }]);
-    expect((await loadWorkoutSummary('a'))!.work).toEqual({ main: ['chest', 'triceps'], helpers: ['frontDelts'] });
+    expect((await loadWorkoutSummary('a'))!.work).toEqual({ main: ['chest', 'triceps'], helpers: ['frontDelts'], weights: { chest: 1, triceps: 1, frontDelts: 0.5 } });
   });
 
   it('has no regions from an exercise that no longer exists', async () => {
     await workout('a', '2026-03-01', [{ exerciseId: 'custom-gone', sets: [[10, 10]] }]);
-    expect((await loadWorkoutSummary('a'))!.work).toEqual({ main: [], helpers: [] });
+    expect((await loadWorkoutSummary('a'))!.work).toEqual({ main: [], helpers: [], weights: {} });
   });
 
   it('reads the whole history once, however many exercises there are', async () => {

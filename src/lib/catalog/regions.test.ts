@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG, catalogExercise } from './exercises';
-import { BODY_REGIONS, CATALOG_REGIONS, combinedWork, regionLevels, regionsOf } from './regions';
+import { BODY_REGIONS, CATALOG_REGIONS, combinedWork, regionLevels, regionsOf, weightOf, type RegionWork } from './regions';
+
+/** The two lists, as callers that don't read weights see them. */
+const lists = ({ main, helpers }: RegionWork) => ({ main, helpers });
 
 describe('body regions', () => {
   it('lists every exercise in the catalogue, and nothing else', () => {
@@ -46,33 +49,79 @@ describe('body regions', () => {
     for (const id of ['chest-supported-row', 'seated-cable-row', 'dumbbell-row']) expect(regionsOf(catalogExercise(id)!).helpers, id).not.toContain('lowerBack');
   });
 
+  describe('weights', () => {
+    it('are 1, 0.5 or 0.25', () => {
+      for (const exercise of CATALOG) {
+        for (const weight of Object.values(regionsOf(exercise).weights)) expect([1, 0.5, 0.25], exercise.id).toContain(weight);
+      }
+    });
+
+    it('give every exercise a main region, except cardio, full-body work and the adductor', () => {
+      // The inner thigh has no region of its own, and a full-body exercise isn't for one part.
+      const without = CATALOG.filter((e) => !regionsOf(e).main.length).map((e) => e.id);
+      for (const id of without) expect(['cardio', 'fullBody'].includes(catalogExercise(id)!.muscle) || id === 'hip-adductor', id).toBe(true);
+    });
+
+    it('make main the regions at 1 and helpers the rest', () => {
+      for (const exercise of CATALOG) {
+        const { weights, main, helpers } = regionsOf(exercise);
+        expect(main.every((region) => weights[region] === 1), exercise.id).toBe(true);
+        expect(helpers.every((region) => weights[region] === 0.5 || weights[region] === 0.25), exercise.id).toBe(true);
+        expect(main.length + helpers.length, exercise.id).toBe(Object.keys(weights).length);
+      }
+    });
+
+    it('read a pulldown and a bent-over row as the spec gives them', () => {
+      expect(regionsOf(catalogExercise('lat-pulldown')!).weights).toEqual({ lats: 1, biceps: 0.5, upperBack: 0.5 });
+      expect(regionsOf(catalogExercise('barbell-row')!).weights).toEqual({ lats: 1, upperBack: 1, biceps: 0.5, rearDelts: 0.5, lowerBack: 0.25 });
+    });
+
+    it('count the lower back for a quarter in a barbell or front squat, and not in a leg press', () => {
+      for (const id of ['barbell-squat', 'front-squat']) expect(weightOf(regionsOf(catalogExercise(id)!), 'lowerBack'), id).toBe(0.25);
+      for (const id of ['leg-press', 'hack-squat', 'goblet-squat']) expect(weightOf(regionsOf(catalogExercise(id)!), 'lowerBack'), id).toBe(0);
+    });
+
+    it('count grip work for a quarter', () => {
+      for (const id of ['pull-up', 'chin-up', 'hanging-leg-raise']) expect(weightOf(regionsOf(catalogExercise(id)!), 'forearms'), id).toBe(0.25);
+      expect(weightOf(regionsOf(catalogExercise('hammer-curl')!), 'forearms')).toBe(0.5);
+    });
+
+    it('give a user’s own exercise its muscle at 1 and its helpers at half', () => {
+      expect(regionsOf({ id: 'custom-1', muscle: 'chest', helpers: ['triceps'] }).weights).toEqual({ chest: 1, triceps: 0.5 });
+    });
+
+    it('read 0 for a region the exercise doesn’t work', () => {
+      expect(weightOf(regionsOf(catalogExercise('pec-deck')!), 'lats')).toBe(0);
+    });
+  });
+
   describe('a user’s own exercise', () => {
     it('goes by its muscle', () => {
-      expect(regionsOf({ id: 'custom-1', muscle: 'back' })).toEqual({ main: ['lats'], helpers: ['upperBack'] });
+      expect(lists(regionsOf({ id: 'custom-1', muscle: 'back' }))).toEqual({ main: ['lats'], helpers: ['upperBack'] });
     });
 
     it('adds the muscles that help', () => {
-      expect(regionsOf({ id: 'custom-1', muscle: 'chest', helpers: ['triceps'] })).toEqual({ main: ['chest'], helpers: ['triceps'] });
+      expect(lists(regionsOf({ id: 'custom-1', muscle: 'chest', helpers: ['triceps'] }))).toEqual({ main: ['chest'], helpers: ['triceps'] });
     });
 
     it('never counts a region as its own helper', () => {
-      expect(regionsOf({ id: 'custom-1', muscle: 'legs', helpers: ['legs', 'glutes'] })).toEqual({ main: ['quads'], helpers: ['hamstrings', 'glutes'] });
+      expect(lists(regionsOf({ id: 'custom-1', muscle: 'legs', helpers: ['legs', 'glutes'] }))).toEqual({ main: ['quads'], helpers: ['hamstrings', 'glutes'] });
     });
 
     it('has no regions for cardio', () => {
-      expect(regionsOf({ id: 'custom-1', muscle: 'cardio' })).toEqual({ main: [], helpers: [] });
+      expect(lists(regionsOf({ id: 'custom-1', muscle: 'cardio' }))).toEqual({ main: [], helpers: [] });
     });
 
     it('skips helpers a damaged backup left unreadable', () => {
       const plain = { main: ['chest'], helpers: [] };
-      expect(regionsOf({ id: 'custom-1', muscle: 'chest', helpers: ['tail' as never] })).toEqual(plain);
-      expect(regionsOf({ id: 'custom-1', muscle: 'chest', helpers: 'legs' as never })).toEqual(plain);
+      expect(lists(regionsOf({ id: 'custom-1', muscle: 'chest', helpers: ['tail' as never] }))).toEqual(plain);
+      expect(lists(regionsOf({ id: 'custom-1', muscle: 'chest', helpers: 'legs' as never }))).toEqual(plain);
     });
   });
 });
 
 describe('combinedWork', () => {
-  const work = (...ids: string[]) => combinedWork(ids.map((id) => regionsOf(catalogExercise(id)!)));
+  const work = (...ids: string[]) => lists(combinedWork(ids.map((id) => regionsOf(catalogExercise(id)!))));
 
   it('keeps a region main when another exercise only helps with it', () => {
     expect(work('barbell-bench-press', 'rope-pushdown')).toEqual({ main: ['chest', 'triceps'], helpers: ['frontDelts'] });
@@ -80,6 +129,13 @@ describe('combinedWork', () => {
 
   it('lists each region once, in the order of the map', () => {
     expect(work('rope-pushdown', 'barbell-bench-press', 'dumbbell-bench-press')).toEqual({ main: ['chest', 'triceps'], helpers: ['frontDelts'] });
+  });
+
+  it('keeps the most any of them gives a region', () => {
+    const both = combinedWork([regionsOf(catalogExercise('barbell-row')!), regionsOf(catalogExercise('back-extension')!)]);
+    expect(weightOf(both, 'lowerBack')).toBe(1);
+    expect(weightOf(both, 'biceps')).toBe(0.5);
+    expect(weightOf(combinedWork([regionsOf(catalogExercise('barbell-row')!)]), 'lowerBack')).toBe(0.25);
   });
 
   it('is empty with nothing that trains a region', () => {

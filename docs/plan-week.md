@@ -538,14 +538,28 @@ needs no migration. The two places a user's choice is saved use fields that phas
   `main` stays as the regions at 1 and `helpers` as the rest, derived from `weights`, so callers
   that read `main` (stand-ins, Focus, titles) don't change.
 - Counting sets per region reads the weight: `bodyLoad()` and `keptTrainingUntil()` in
-  src/lib/coach/balance.ts, `priorWork` and fatigue in src/lib/coach/fatigue.ts (`HELPER_WEIGHT`,
-  line 16, goes), `weekSets()` in src/lib/coach/focus.ts, and the planner.
+  src/lib/coach/balance.ts, `priorWork` and fatigue in src/lib/coach/fatigue.ts (`HELPER_WEIGHT`
+  goes), `weekSets()` in src/lib/coach/focus.ts, and the planner.
 - Example: a pulldown is lats 1, biceps 0.5, upper back 0.5; a barbell row is lats 1, upper back
   1, biceps 0.5, rear delts 0.5, lower back 0.25. A barbell or front squat gains lower back 0.25.
   Today `HIP_SQUAT` and `SQUAT` (src/lib/catalog/regions.ts:43–45) list no lower back, so the lower-back
   rule under "Which muscles share a day" could not see squats without this.
-- regions.test.ts: every weight is 1, 0.5 or 0.25; every exercise but cardio has a region at 1;
-  `main`/`helpers` derived as before for exercises whose weights didn't change.
+- Built (3.1): `weightOf()` reads a region's weight, and `combinedWork()` keeps the most any exercise
+  gives. Helpers default to 0.5; 0.25 is for a region that only steadies the lift or grips: the lower
+  back in bent-over rows and in barbell and front squats, the forearms in pull-ups, chin-ups and the
+  hanging leg raise. A user's own exercise has its muscle at 1 and its helpers at 0.5. `MUSCLE_OF`
+  moved from focus.ts to regions.ts.
+- Fatigue reads regions too: a set of an earlier exercise counts at the lesser of the two weights in
+  the region both work hardest, and names that region's muscle (on a tie, the one the earlier exercise
+  worked harder). A user's own exercise has only its muscle, so the same muscle still counts in full. So a lateral raise no longer tires a
+  face pull, nor a leg curl a leg extension. The rotation's reading of a day (`workoutGroups()` in
+  src/lib/coach/next.ts) stays on `Exercise.helpers` by muscle at half a set, so weights never move a
+  day's type or its title.
+- The body map's list of what a region's sets came from says "counts as half" or "counts as a
+  quarter".
+- regions.test.ts: every weight is 1, 0.5 or 0.25; every exercise has a region at 1 except cardio,
+  full-body exercises (burpee, clean and press) and the hip adductor, which have none today;
+  `main`/`helpers` are the regions at 1 and the rest.
 
 ### Joint stress for grips
 
@@ -1250,7 +1264,6 @@ committed and pushed to `main`.
     suggestions for every user, so it's left out.
 15. **The failure mark is optional.** `'easySets'` needs failure marks in use. Users who never tap
     them get no effort hint, and that's by design, since equal sets alone don't show low effort.
-16. **Helper load across days is new.** `priorWork()` (src/lib/coach/fatigue.ts:39) only counts
-    earlier cards in the same workout, and `HELPER_WEIGHT` (fatigue.ts:16) is replaced by phase 3
-    weights. `chainLoad()` is a new reading across workouts. If phase 3's weights are late, it falls
+16. **Helper load across days is new.** `priorWork()` (src/lib/coach/fatigue.ts) only counts
+    earlier cards in the same workout, and reads phase 3's weights (`HELPER_WEIGHT` is gone). `chainLoad()` is a new reading across workouts. If phase 3's weights are late, it falls
     back to main 1 and helpers 0.5.

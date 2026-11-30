@@ -110,7 +110,7 @@
               <a class="list-item" href="#/exercise/{share.exercise.id}">
                 <span class="share">
                   <span class="title">{nameOf(share.exercise)}</span>
-                  <span class="sub">{tn('common.sets', share.sets)}{share.helper ? ` · ${t('progress.body.helper')}` : ''}</span>
+                  <span class="sub">{tn('common.sets', share.sets)}{share.weight === 0.5 ? ` · ${t('progress.body.helper')}` : share.weight === 0.25 ? ` · ${t('progress.body.quarter')}` : ''}</span>
                 </span>
               </a>
             {/each}

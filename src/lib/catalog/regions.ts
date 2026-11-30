@@ -24,25 +24,74 @@ export const BODY_REGIONS: BodyRegion[] = [
   'calves',
 ];
 
+/** The muscle each region is part of, as the catalogue files its exercises. */
+export const MUSCLE_OF: Record<BodyRegion, Muscle> = {
+  chest: 'chest',
+  frontDelts: 'shoulders',
+  sideDelts: 'shoulders',
+  rearDelts: 'shoulders',
+  upperBack: 'back',
+  lats: 'back',
+  lowerBack: 'back',
+  biceps: 'biceps',
+  triceps: 'triceps',
+  forearms: 'forearms',
+  abs: 'abs',
+  glutes: 'glutes',
+  quads: 'legs',
+  hamstrings: 'legs',
+  calves: 'calves',
+};
+
+/**
+ * How much of a set counts for a region. 1: what the exercise is for. 0.5: a helper that does real
+ * work. 0.25: a region that holds the body steady or grips, and tires a little. Starting values.
+ */
+export type RegionWeight = 1 | 0.5 | 0.25;
+export type RegionWeights = Partial<Record<BodyRegion, RegionWeight>>;
+
 export interface RegionWork {
+  /** Every count of sets per region reads these, through weightOf(). */
+  weights: RegionWeights;
+  /** The regions at 1. */
   main: BodyRegion[];
-  /** Regions that do real work but aren't what the exercise is for. */
+  /** Regions that do real work but aren't what the exercise is for: the rest. */
   helpers: BodyRegion[];
 }
 
-const work = (main: BodyRegion[], helpers: BodyRegion[] = []): RegionWork => ({ main, helpers });
+/** `main` and `helpers` come from the weights, in the order they're listed, so the two can never disagree. */
+export function fromWeights(weights: RegionWeights): RegionWork {
+  const listed = Object.keys(weights) as BodyRegion[];
+  return { weights, main: listed.filter((region) => weights[region] === 1), helpers: listed.filter((region) => weights[region] !== 1) };
+}
+
+/** What a set of an exercise counts for in a region: 0 when it doesn't work it. */
+export const weightOf = (work: RegionWork, region: BodyRegion): number => work.weights[region] ?? 0;
+
+/** Main regions at 1, helpers at 0.5, and `light` ones at 0.25. */
+function work(main: BodyRegion[], helpers: BodyRegion[] = [], light: BodyRegion[] = []): RegionWork {
+  const weights: RegionWeights = {};
+  for (const [regions, weight] of [[main, 1], [helpers, 0.5], [light, 0.25]] as const) {
+    for (const region of regions) weights[region] ??= weight;
+  }
+  return fromWeights(weights);
+}
 
 const NONE = work([]);
 const CHEST_PRESS = work(['chest'], ['triceps', 'frontDelts']);
 const NARROW_PRESS = work(['triceps'], ['chest', 'frontDelts']);
 const PULLDOWN = work(['lats'], ['biceps', 'upperBack']);
-const PULL_UP = work(['lats'], ['biceps', 'upperBack', 'forearms']);
+/** The grip holds the body, so the forearms tire a little. */
+const PULL_UP = work(['lats'], ['biceps', 'upperBack'], ['forearms']);
 const ROW = work(['lats', 'upperBack'], ['biceps', 'rearDelts']);
 /** With nothing under the chest, the lower back holds the torso up through the whole set. */
-const BENT_ROW = work(ROW.main, [...ROW.helpers, 'lowerBack']);
+const BENT_ROW = work(ROW.main, ROW.helpers, ['lowerBack']);
 const SQUAT = work(['quads'], ['glutes']);
+/** A bar on the back or the front: the lower back holds the torso upright. */
+const BAR_SQUAT = work(SQUAT.main, SQUAT.helpers, ['lowerBack']);
 /** A deep or wide squat, one leg, a split stance or a step-up: the hip does as much as the knee. */
 const HIP_SQUAT = work(['quads', 'glutes']);
+const HIP_BAR_SQUAT = work(HIP_SQUAT.main, [], ['lowerBack']);
 const SHOULDER_PRESS = work(['frontDelts'], ['sideDelts', 'triceps']);
 const UPRIGHT_ROW = work(['sideDelts'], ['upperBack', 'biceps']);
 const REAR_DELTS = work(['rearDelts'], ['upperBack']);
@@ -94,7 +143,6 @@ const EXERCISES: [RegionWork, string[]][] = [
     SQUAT,
     [
       'smith-squat',
-      'front-squat',
       'bodyweight-squat',
       'goblet-squat',
       'hack-squat',
@@ -104,7 +152,9 @@ const EXERCISES: [RegionWork, string[]][] = [
       'single-leg-press',
     ],
   ],
-  [HIP_SQUAT, ['barbell-squat', 'plie-squat', 'bulgarian-split-squat', 'lunge', 'smith-lunge', 'pistol-squat', 'step-up']],
+  [BAR_SQUAT, ['front-squat']],
+  [HIP_BAR_SQUAT, ['barbell-squat']],
+  [HIP_SQUAT, ['plie-squat', 'bulgarian-split-squat', 'lunge', 'smith-lunge', 'pistol-squat', 'step-up']],
   [work(['quads']), ['leg-extension', 'single-leg-extension', 'wall-sit']],
   [work(['hamstrings']), ['lying-leg-curl', 'seated-leg-curl', 'single-leg-lying-curl', 'single-leg-seated-curl']],
   [work(['glutes'], ['hamstrings']), ['hip-thrust']],
@@ -144,7 +194,7 @@ const EXERCISES: [RegionWork, string[]][] = [
       'high-plank',
     ],
   ],
-  [work(['abs'], ['forearms']), ['hanging-leg-raise']],
+  [work(['abs'], [], ['forearms']), ['hanging-leg-raise']],
   [NONE, ['treadmill', 'elliptical', 'exercise-bike', 'rowing-machine', 'jumping-jack']],
   [work([], ['chest', 'quads', 'abs']), ['burpee']],
   [work(['glutes'], ['hamstrings', 'lowerBack']), ['kettlebell-swing']],
@@ -176,21 +226,24 @@ export function regionsOf(exercise: Pick<Exercise, 'id' | 'muscle' | 'helpers'>)
   // This runs while a page draws, and a damaged backup can put anything in `helpers`.
   const own = Array.isArray(exercise.helpers) ? exercise.helpers : [];
   const extra = own.flatMap((muscle) => BY_MUSCLE[muscle]?.main ?? []);
-  return { main, helpers: [...new Set([...helpers, ...extra])].filter((region) => !main.includes(region)) };
+  return work(main, [...helpers, ...extra].filter((region) => !main.includes(region)));
 }
 
-/** What several exercises come to together: a region is main if any of them is mainly for it. */
+/** What several exercises come to together: each region at the most any of them gives it, so it's main if any is mainly for it. */
 export function combinedWork(list: RegionWork[]): RegionWork {
-  const main = BODY_REGIONS.filter((region) => list.some((work) => work.main.includes(region)));
-  const helpers = BODY_REGIONS.filter((region) => !main.includes(region) && list.some((work) => work.helpers.includes(region)));
-  return { main, helpers };
+  const weights: RegionWeights = {};
+  for (const region of BODY_REGIONS) {
+    const most = Math.max(0, ...list.map((one) => weightOf(one, region)));
+    if (most) weights[region] = most as RegionWeight;
+  }
+  return fromWeights(weights);
 }
 
 /** How hard an exercise works a region. A region with no level isn't worked. */
 export type RegionLevel = 'main' | 'helper';
 export type RegionLevels = Partial<Record<BodyRegion, RegionLevel>>;
 
-export function regionLevels({ main, helpers }: RegionWork): RegionLevels {
+export function regionLevels({ main, helpers }: Pick<RegionWork, 'main' | 'helpers'>): RegionLevels {
   const levels: RegionLevels = {};
   for (const region of helpers) levels[region] = 'helper';
   for (const region of main) levels[region] = 'main';

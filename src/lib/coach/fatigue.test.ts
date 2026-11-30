@@ -3,10 +3,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { toISODate } from '../dates';
 import { db } from '../db/schema';
 import { setUiLang } from '../i18n.svelte';
+import { CATALOG } from '../catalog/exercises';
 import type { CustomExercise, Exercise, Muscle, WorkoutSet } from '../types';
 import { compareExercise } from './compare';
 import { loadExerciseView, loadPriorWork } from './data';
-import { HELPER_WEIGHT, priorWork, type WorkoutRow } from './fatigue';
+import { priorWork, type WorkoutRow } from './fatigue';
+
+const HELPER_WEIGHT = 0.5;
 import { adjustPoints, expectedLoss, fatigueLoss, FATIGUE_PER_SET, MAX_FATIGUE } from './position';
 import { exerciseStatus } from './status';
 import type { PriorWork, Session, SessionSet, StrengthPoint } from './strength';
@@ -78,6 +81,36 @@ describe('counting earlier work', () => {
 
   it('skips an exercise that no longer exists', () => {
     expect(priorWork(pushdown, rows('gone', 1, work(20, 10)), 2, all, BODY)).toBeNull();
+  });
+
+  describe('catalogue exercises, by body region', () => {
+    const catalogue = new Map(CATALOG.map((e) => [e.id, e]));
+    const after = (target: string, earlier: string) => priorWork(catalogue.get(target)!, rows(earlier, 1, work(20, 10), work(20, 10)), 2, catalogue, BODY);
+
+    it('counts nothing between parts of a muscle that don’t share a region', () => {
+      expect(after('lateral-raise', 'face-pull')).toBeNull();
+      expect(after('leg-extension', 'lying-leg-curl')).toBeNull();
+    });
+
+    it('counts a region one exercise only helps in part, and names its muscle', () => {
+      expect(after('overhead-press', 'lateral-raise')).toEqual({ sets: 1, muscle: 'shoulders' });
+      expect(after('lat-pulldown', 'barbell-row')).toEqual({ sets: 2, muscle: 'back' });
+    });
+
+    it('on a tie, names the muscle the earlier exercise worked hardest', () => {
+      expect(after('barbell-bench-press', 'bench-dip')).toEqual({ sets: 1, muscle: 'triceps' });
+    });
+
+    it('counts the same muscle in full when one is a user’s own, which has only its muscle to go by', () => {
+      const mine = exercise('custom-shoulder-press', 'shoulders');
+      const known = new Map([...catalogue, [mine.id, mine]]);
+      expect(priorWork(mine, rows('overhead-press', 1, work(40, 8)), 2, known, BODY)).toEqual({ sets: 1, muscle: 'shoulders' });
+      expect(priorWork(catalogue.get('lying-leg-curl')!, rows('custom-legs', 1, work(40, 8)), 2, new Map([...catalogue, ['custom-legs', exercise('custom-legs', 'legs')]]), BODY)?.sets).toBe(1);
+    });
+
+    it('counts a region that only steadies the lift for a quarter', () => {
+      expect(after('back-extension', 'barbell-row')).toEqual({ sets: 0.5, muscle: 'back' });
+    });
   });
 
   describe('custom exercises', () => {

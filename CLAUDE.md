@@ -89,7 +89,9 @@ migration that is tested.
   Technogym's terms forbid copying them without written permission. A machine with no fitting
   picture has none, which is better than showing the wrong machine.
 - The body map on Progress shows training, never muscle size: work sets a week per region against a
-  general range (src/lib/coach/balance.ts). Goals per region are in `settings.regionGoals`. A goal also
+  general range (src/lib/coach/balance.ts). Every count of sets per region (the map, Focus, fatigue)
+  reads the exercise's weight for it, 1, 0.5 or 0.25, through `weightOf()` (src/lib/catalog/regions.ts);
+  `main` is the regions at 1. Goals per region are in `settings.regionGoals`. A goal also
   steers the next workout (src/lib/coach/focus.ts): Focus adds one exercise per region while it's short
   for the week, at most two a workout, and only if the workout stays within a point of its usual
   difficulty. A pick swaps a filler that trains its other main muscle; otherwise the first goes on top

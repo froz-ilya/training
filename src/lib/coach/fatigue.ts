@@ -1,4 +1,5 @@
-import type { Exercise, Muscle } from '../types';
+import { BODY_REGIONS, CATALOG_REGIONS, MUSCLE_OF, regionsOf, weightOf } from '../catalog/regions';
+import type { BodyRegion, Exercise, Muscle } from '../types';
 import { effectiveSets, isMeasured, type PriorWork, type SessionSet } from './strength';
 
 /**
@@ -7,14 +8,6 @@ import { effectiveSets, isMeasured, type PriorWork, type SessionSet } from './st
  * into an expected loss. Worked out from the stored sets on reading, and never stored.
  */
 
-/**
- * What a set counts for when it hits the muscle only as a helper. A starting value: helpers do real
- * work but aren't taken near their limit, so half a set. It also covers the other way round, a muscle
- * trained directly before an exercise that uses it only to help: triceps work tires a chest press
- * partly, and only when `helpers` says the press needs them.
- */
-export const HELPER_WEIGHT = 0.5;
-
 /** A set in a workout, from the logger, from history or from a plan. `entry` is its exercise card. */
 export interface WorkoutRow extends SessionSet {
   exerciseId: string;
@@ -22,14 +15,28 @@ export interface WorkoutRow extends SessionSet {
   order?: number;
 }
 
-type Worked = Pick<Exercise, 'muscle' | 'helpers'>;
+type Worked = Pick<Exercise, 'id' | 'muscle' | 'helpers'>;
 
-/** What a set of `earlier` counts for against `target`, and the muscle it tired. */
+/**
+ * What a set of `earlier` counts for against `target`, and the muscle it tired: the region both work
+ * hardest, at the lesser of their two weights (src/lib/catalog/regions.ts). So the same main region
+ * counts in full, and a helper on either side in part: triceps work tires a chest press partly, and
+ * only when the press needs the triceps. A shared region counts once, at the most it gives, and on a
+ * tie the one `earlier` worked harder names the muscle. A user's own exercise has only its muscle to
+ * go by, so the same muscle counts in full, as it always has.
+ */
 function overlap(target: Worked, earlier: Worked): { weight: number; muscle: Muscle } | null {
-  if (earlier.muscle === target.muscle) return { weight: 1, muscle: target.muscle };
-  if (earlier.helpers?.includes(target.muscle)) return { weight: HELPER_WEIGHT, muscle: target.muscle };
-  if (target.helpers?.includes(earlier.muscle)) return { weight: HELPER_WEIGHT, muscle: earlier.muscle };
-  return null;
+  const mine = regionsOf(target);
+  const theirs = regionsOf(earlier);
+  const guessed = !CATALOG_REGIONS.has(target.id) || !CATALOG_REGIONS.has(earlier.id);
+  if (guessed && target.muscle === earlier.muscle && mine.main.length && theirs.main.length) return { weight: 1, muscle: target.muscle };
+  let best: { weight: number; region: BodyRegion } | null = null;
+  for (const region of BODY_REGIONS) {
+    const weight = Math.min(weightOf(mine, region), weightOf(theirs, region));
+    if (!weight) continue;
+    if (!best || weight > best.weight || (weight === best.weight && weightOf(theirs, region) > weightOf(theirs, best.region))) best = { weight, region };
+  }
+  return best && { weight: best.weight, muscle: MUSCLE_OF[best.region] };
 }
 
 /**

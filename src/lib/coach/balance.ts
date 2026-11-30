@@ -1,7 +1,6 @@
-import { BODY_REGIONS, regionsOf } from '../catalog/regions';
+import { BODY_REGIONS, regionsOf, weightOf, type RegionWeight } from '../catalog/regions';
 import { daysBetween } from '../dates';
 import type { BodyRegion, Equipment, Exercise, RegionGoal } from '../types';
-import { HELPER_WEIGHT } from './fatigue';
 
 /**
  * How much each part of the body gets trained, held against a general range. It says what the
@@ -62,8 +61,8 @@ export interface RegionShare {
   exercise: Exercise;
   /** Work sets, as logged. */
   sets: number;
-  /** The region only helps here, so each set counts for part of one. */
-  helper: boolean;
+  /** What each set counts for in the region: 1 when the exercise is for it, less when it only helps. */
+  weight: RegionWeight;
 }
 
 export interface RegionLoad {
@@ -84,7 +83,7 @@ export interface BodyLoad {
   regions: RegionLoad[];
 }
 
-const shareWeight = (share: RegionShare) => share.sets * (share.helper ? HELPER_WEIGHT : 1);
+const shareWeight = (share: RegionShare) => share.sets * share.weight;
 
 /**
  * One of each equipment, then a second of each, and so on: the catalogue keeps similar exercises side
@@ -111,14 +110,12 @@ export function bodyLoad(work: { date: string; exerciseId: string }[], workoutDa
   for (const { date, exerciseId } of work) {
     const exercise = exercises.get(exerciseId);
     if (!exercise || !isRecent(date)) continue;
-    const { main, helpers } = regionsOf(exercise);
-    for (const [regions, helper] of [[main, false], [helpers, true]] as const) {
-      for (const region of regions) {
-        const own = shares.get(region)!;
-        const share = own.get(exerciseId) ?? { exercise, sets: 0, helper };
-        share.sets++;
-        own.set(exerciseId, share);
-      }
+    const { weights } = regionsOf(exercise);
+    for (const [region, weight] of Object.entries(weights) as [BodyRegion, RegionWeight][]) {
+      const own = shares.get(region)!;
+      const share = own.get(exerciseId) ?? { exercise, sets: 0, weight };
+      share.sets++;
+      own.set(exerciseId, share);
     }
   }
   return {
@@ -134,8 +131,8 @@ export function bodyLoad(work: { date: string; exerciseId: string }[], workoutDa
 
 /**
  * The last day other exercises worked what `target` trains, when they did enough since `from` to keep
- * it trained: what the range calls holding a muscle, per week of that time. A helper counts for part
- * of a set, as it does on the map.
+ * it trained: what the range calls holding a muscle, per week of that time. A set counts at its
+ * exercise's weight for the region, as it does on the map.
  */
 export function keptTrainingUntil(
   target: Pick<Exercise, 'id' | 'muscle' | 'helpers'>,
@@ -147,14 +144,13 @@ export function keptTrainingUntil(
   const { main } = regionsOf(target);
   const days = daysBetween(from, today);
   if (!main.length || days <= 0) return undefined;
-  const hits = (regions: BodyRegion[]) => regions.some((region) => main.includes(region));
   let sets = 0;
   let latest: string | undefined;
   for (const { date, exerciseId } of work) {
     const exercise = exercises.get(exerciseId);
     if (!exercise || exerciseId === target.id || date <= from || date > today) continue;
     const regions = regionsOf(exercise);
-    const weight = hits(regions.main) ? 1 : hits(regions.helpers) ? HELPER_WEIGHT : 0;
+    const weight = Math.max(0, ...main.map((region) => weightOf(regions, region)));
     if (!weight) continue;
     sets += weight;
     if (!latest || date > latest) latest = date;

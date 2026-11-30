@@ -3,7 +3,6 @@ import { dayWork, groupOf, leadingGroup, lightDayWork, ROTATION_GROUPS, type Mus
 import { daysBetween } from '../dates';
 import type { BodyRegion, Exercise, Joint, Muscle, RegionGoal } from '../types';
 import { fitWeek, muscleBudgets, SMALL, workedExercises } from './budget';
-import { HELPER_WEIGHT } from './fatigue';
 import { applyFocus, FOCUS_HISTORY_DAYS, focusWeek, heldEnough, lastMainWork, maxWorkoutSets, PLANNED_SETS, trainsShortFocus, weekSets, type FocusHeld } from './focus';
 import { expectedGapDays } from './frequency';
 import { goalsWithPauses, NO_LIMITS, unsuggested, type LimitState } from './limits';
@@ -141,6 +140,12 @@ function exerciseGroup(id: string, exercises: Map<string, Exercise>): MuscleGrou
 }
 
 /**
+ * What a set counts for in a group its exercise only helps. The rotation reads muscles as the catalogue
+ * files them (`Exercise.helpers`), not body regions, so region weights never move a day's type.
+ */
+const HELPER_SHARE = 0.5;
+
+/**
  * The groups a workout trained, in the order they first appear in it. Helpers count, so a deadlift
  * also trains legs. With none of chest, back and legs: the group it trained most.
  */
@@ -159,7 +164,7 @@ function workoutGroups(workout: RotationWorkout, exercises: Map<string, Exercise
   };
   for (const { exercise, sets } of done) {
     add(exercise.muscle, sets);
-    for (const helper of exercise.helpers ?? []) add(helper, sets * HELPER_WEIGHT);
+    for (const helper of exercise.helpers ?? []) add(helper, sets * HELPER_SHARE);
   }
   const all = [...totals.values()].reduce((sum, sets) => sum + sets, 0);
   // Help alone doesn't make a type: dips on an arms day aren't a chest day.

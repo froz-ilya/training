@@ -128,6 +128,15 @@ describe('the mode', () => {
     expect(await db.settings.get('main')).toMatchObject({ planMode: 'history', regionGoals: { chest: 'focus' } });
   });
 
+  it('keeps a Rare goal, and drops a goal this build doesn’t know, as builds before Rare drop it', () => {
+    expect(normalizeSettings({ ...defaultSettings, regionGoals: { calves: 'rare', chest: 'focus' } }).regionGoals).toEqual({ calves: 'rare', chest: 'focus' });
+    // An older cached build meeting 'rare' is this build meeting a goal from a newer one: no goal, nothing else lost.
+    const newer = normalizeSettings({ ...defaultSettings, regionGoals: { calves: 'someday', chest: 'focus' } } as unknown as Partial<Settings>);
+    expect(newer.regionGoals).toEqual({ chest: 'focus' });
+    expect(newer.planMode).toBe('history');
+    expect(defaultMode({ calves: 'rare' })).toBe('history');
+  });
+
   it('keeps Plan mode when the last Focus goal goes', async () => {
     await db.settings.put(oldRow({ chest: 'focus' }) as never);
     await loadSettings();

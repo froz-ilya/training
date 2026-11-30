@@ -19,7 +19,7 @@
    * until the user picks one: the app never adds a day, lengthens workouts or trims a goal itself.
    * Picking stores the week's option (`PlanWeek`) and opens План недели.
    */
-  const GOALS = ['usual', 'focus', 'maintain', 'ignore'] as const;
+  const GOALS = ['usual', 'focus', 'maintain', 'rare', 'ignore'] as const;
 
   // The plan is rebuilt from settings, which aren't in the database's tables the query follows.
   const data = live(() => loadWeekPlan(), () => [settings.plan, settings.regionGoals, settings.planMode]);

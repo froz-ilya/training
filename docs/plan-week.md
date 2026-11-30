@@ -958,12 +958,21 @@ mode `perWeek` for pace and breaks is the chosen slot count (`pinned` when set);
   exercise), with a «Перейти на «План недели»» button that switches in place and a link to Настройка
   плана: a goal set while the stored mode is History (any row saved before its first Focus goal) would
   otherwise do nothing. A small muscle on Focus in History mode gets a hint that promises a set only.
+- `'rare'` (Редко) is a goal added later, for a muscle trained now and then on purpose (calves every
+  month or two, say). Older saved settings never contain it, so nothing changes meaning. An older
+  cached build reading it drops it as an unknown value (`normalizeRegionGoals()` keeps only goals it
+  knows), so there the region reads as having no goal, and nothing else in the row is lost (tested
+  in src/lib/settings.test.ts). The body map shows it neutral with its label («Редко»), never
+  «Меньше»; the Week screen shows its sets with the label instead of a range; the goal pickers (Progress,
+  the trim sheet on Сколько ходить) and Настройка плана's summary list it.
 
 ### Mode gating
 
 - History: `planNextType()` runs as now with the Focus goals narrowed to regions of small muscles
   (`SMALL` in src/lib/coach/budget.ts); Maintain and Ignore goals pass through unchanged.
   `applyFocus()` allows extra sets only, no picks.
+- Both: `coachGoals()` drops a `'rare'` goal, so the rotation and Focus read the region as having no
+  goal. Rare is the planner's alone (Step 3, 4b).
 - Plan: the next workout comes from the planner (phase 5); `applyFocus()` doesn't run.
 - Both: limitations, gym availability, avoided and Sometimes rules, progression, set counts and
   their hints (phase 3, "Sets per exercise").
@@ -1211,7 +1220,7 @@ everything that needs the database; the planner only reads it:
 
 For each region: `need = regionRange(region, goal).low`, `cap = .high` (`weeklyTargets()`). A
 Focus goal's low is already 1.5 × the usual low and a Maintain goal's a third of it, so Focus plans
-more and Maintain less. A region with goal `'ignore'` or paused gets `need = 0`. Paused here is
+more and Maintain less. A region with goal `'ignore'` or `'rare'`, or paused, gets `need = 0`. Paused here is
 phase 1's `regions` and also any region whose every exercise is kept out by a limitation (paused,
 waiting, or medium stress a pause doesn't offer), since the planner never brings those in. Work already done this week counts by region
 weight and comes off `need`. Example (invented): chest focus `low 12`, lats normal `8`,
@@ -1276,7 +1285,11 @@ into a smaller one is shown once. "More days" counts every one of its days as co
 ### Step 3. Fill (greedy, per option)
 
 Per slot limits: `maxSets = floor(maxMinutes / minutesPerSet)`; at most 6 exercises; difficulty points
-at most `usualPoints + 1` (as Focus). Per region, at most `SESSION_REGION_SETS.high` (8) weighted
+at most `usualPoints + 1` (as Focus), where light isolation mainly for small muscles
+(`smallIsolation()`: every main region in `SMALL_REGIONS`, the `SMALL` muscles plus side and rear delts)
+counts no points (`cappedPoints()`): it costs a workout time, not effort, so only `maxSets` and the
+exercise count hold it. A calf raise then fits a week whose days already sit at the usual difficulty.
+Medium and hard work keeps the cap, and Replace's "harder than the day allows" reads it the same way. Per region, at most `SESSION_REGION_SETS.high` (8) weighted
 sets in one slot, a starting value from phase 3: past that, more in one session adds little. At most
 `MAX_SPINE_LIFTS` high-lower-back lifts.
 
@@ -1291,7 +1304,8 @@ sets in one slot, a starting value from phase 3: past that, more in one session 
 2. **Deficits.** Repeat: take the region with the biggest remaining `need`, Focus regions first,
    then normal, then maintain; within a tier the furthest short. Find a slot, core before reserve, then
    one with nothing mainly for the region yet (so the work spreads over the week), then the one with
-   the fewest sets (so the workouts come out about as long as each other), that trains it, has room in sets, exercises, points and the region's per-slot cap, and
+   the fewest sets (so the workouts come out about as long as each other, and a small muscle's top-up
+   goes to the day with the most time to spare: the 60-minute day of a 90 / 90 / 60 week), that trains it, has room in sets, exercises, points and the region's per-slot cap, and
    respects recovery and pairing (below). Add an isolation exercise mainly for it, using the same
    pick order and light before medium, the least recently done first (step 6), with `derivedSets()` sets. With 6 exercises already, add a set
    more on an exercise mainly for it instead. When no slot has room in sets for `MIN_EXERCISE_SETS`,
@@ -1307,6 +1321,14 @@ sets in one slot, a starting value from phase 3: past that, more in one session 
 4. **Sometimes.** A due Sometimes exercise (src/lib/coach/sometimes.ts) goes into the first slot whose
    template trains its muscle, in place of a filler mainly for one of its regions, else the last
    filler of its group, else on top when there's room; one a week.
+4b. **Rare.** A region on goal `'rare'` (Редко) has no weekly need (Step 1 reads it as none) and is
+   never short. Once nothing mainly for it has been done in `RARE_DAYS` (35), this week included,
+   `placeRare()` brings in one exercise for it, by the deficit pick order, into the slot that trains
+   it with the most time to spare, within `maxMinutes` and the slot's other limits (pairing, the
+   exercise count, points as above). With no such room it waits: it never lengthens a workout, drops
+   an exercise or adds a day. Its sets don't count towards `minutesNeeded`. Reason `'rare'`. A reserve
+   slot keeps it through the week while the region still has no work (`weekState()`), but it never
+   makes a reserve day worth the trip by itself.
 5. **Headroom.** For an exercise with goal `'progress'` at its machine's cap, the planner picks a
    machine or family sibling with headroom when the gym has one, ahead of the fixed cap order
    (phase 2), so the exercise keeps getting heavier. Its single-limb version is the same machine
@@ -1460,7 +1482,7 @@ exercise every time, so its own workouts kept it on the same lifts week after we
 Each item has `reason: { code, ...params }`, turned into text by `planner.reason.*` keys in
 src/lib/i18n/messages/planner.ts. Step 5.1 gives `'mainLift' { region }`, `'focus' { region }`,
 `'short' { region, sets }` ("back is 4 sets short this week"), `'topUp' { region }` (reserve),
-`'headroom' { instead }`, `'sometimes' { last? }` and `'locked'`. Step 5.2 adds `'added'`,
+`'headroom' { instead }`, `'sometimes' { last? }`, `'rare' { region }` and `'locked'`. Step 5.2 adds `'added'`,
 `'swapped' { instead }` (the user's edits), `'moved' { region, from }` (a missed slot's main lift,
 `from` its letter) and `'recovering' { region, days }` ("quads worked hard 1 day ago", plural keys).
 `careful` (joint) and `maybe` are flags on the item, not reasons; the set source is `setSource`

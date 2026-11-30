@@ -7,7 +7,7 @@ import type { BodyRegion, Exercise } from '../types';
 import { NO_GEAR } from './gym';
 import { NO_LIMITS } from './limits';
 import type { RotationWorkout } from './next';
-import { planWeek, rankForSlot, regionLeads, ROTATE_DAYS, type PlannerInput, type PlanOption, type PlanSlot } from './planner';
+import { planWeek, pointsRoomFor, rankForSlot, regionLeads, ROTATE_DAYS, type PlannerInput, type PlanOption, type PlanSlot } from './planner';
 import { weekState, type DoneWorkout } from './weekPlan';
 
 /** All data here is invented. */
@@ -206,6 +206,20 @@ describe('Replace ranked by what the slot was meant to cover this week', () => {
     expect(ranked[2].fit.code).toBe('harder');
     // With room for it, the incoming order stands.
     expect(rankForSlot([option('front-squat'), option('leg-press')], item, needs, 20).map((o) => o.exercise.id)).toEqual(['front-squat', 'leg-press']);
+  });
+
+  it('reads the room as the planner does: small-muscle isolation costs none of it', () => {
+    // Invented: a slot of two main lifts and three isolation exercises for small muscles, at a usual 4.
+    const items = ['barbell-bench-press', 'lat-pulldown', 'lateral-raise', 'dumbbell-curl', 'crunch'].map((exerciseId) => ({ exerciseId }));
+    // Replacing the curl leaves the bench and pulldown's 4 points against 5: room for 1.
+    expect(pointsRoomFor({ items }, get('dumbbell-curl'), 4, exercises)).toBe(1);
+    // Replacing the pulldown frees its 2.
+    expect(pointsRoomFor({ items }, get('lat-pulldown'), 4, exercises)).toBe(3);
+    // With no room left, a curl still fits and a light compound doesn't.
+    const item = { exercise: get('dumbbell-curl'), sets: 3 };
+    const ranked = rankForSlot([option('hammer-curl'), option('cable-curl')], item, needs, 0);
+    expect(ranked.map((o) => o.fit.code)).toEqual(['covers', 'covers']);
+    expect(rankForSlot([option('leg-extension')], { exercise: get('leg-press'), sets: 3 }, needs, 0)[0].fit.code).not.toBe('covers');
   });
 
   it('has its lines in all three languages', () => {

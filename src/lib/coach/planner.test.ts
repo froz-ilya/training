@@ -26,6 +26,10 @@ import {
   neighbours,
   planWeek,
   POINTS_ROOM,
+  RARE_DAYS,
+  slotCappedPoints,
+  SMALL_REGIONS,
+  smallIsolation,
   splitFor,
   TEMPLATES,
   usualPoints,
@@ -254,10 +258,12 @@ describe('splits', () => {
 
 describe('days worth the trip', () => {
   it('keeps the count asked for when no count can make every day worth the trip, never one light day', () => {
-    // Invented: days of two exercises, so the usual difficulty holds a day to two; no split passes.
+    // Invented: days of two exercises, so the usual difficulty holds a day to two; no split passes. Small
+    // muscles are left out: their light isolation costs no points, so it would make the days.
     const two = [['barbell-bench-press', 'cable-pushdown'], ['lat-pulldown', 'dumbbell-curl'], ['barbell-squat', 'lying-leg-curl']];
     const workouts: RotationWorkout[] = Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, date: `2026-02-${String(3 + i * 2).padStart(2, '0')}`, exerciseIds: two[i % 3], workSets: Object.fromEntries(two[i % 3].map((id) => [id, 3])), minutes: 20 }));
-    const week = planWeek(input({ workouts, sessions: new Map(), days: { min: 3, max: 3, more: false }, usualPoints: usualPoints(workouts, exercises) }));
+    const goals = Object.fromEntries(SMALL_REGIONS.map((region) => [region, 'ignore'])) as PlannerInput['goals'];
+    const week = planWeek(input({ workouts, sessions: new Map(), goals, days: { min: 3, max: 3, more: false }, usualPoints: usualPoints(workouts, exercises) }));
     expect(week.daySets).toBe(6);
     expect(week.options.map((o) => o.slots)).toEqual([3]);
   });
@@ -430,7 +436,7 @@ describe("goals that don't fit", () => {
 
   it('when even 6 days of 150 min leave a shortfall, only trimming is offered', () => {
     // Workouts held to a few points: six days can't all be worth the trip, so five stand in.
-    const week = planWeek(input({ days: { min: 6, max: 6, more: true }, maxMinutes: 150, usualPoints: 6, goals: { ...focusAll } }));
+    const week = planWeek(input({ days: { min: 6, max: 6, more: true }, maxMinutes: 150, usualPoints: 5, goals: { ...focusAll } }));
     expect(week.options.map((o) => o.slots)).toEqual([5]);
     expect(week.doesntFit).toEqual({ needs: expect.any(Object), trim: expect.arrayContaining(['hamstrings']) });
   });
@@ -490,7 +496,8 @@ describe('fill', () => {
         expect(slot.sets * 3).toBeLessThanOrEqual(75);
         expect(slot.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
         expect(slot.points).toBe(slot.items.reduce((sum, item) => sum + difficultyPoints(get(item.exerciseId)), 0));
-        expect(slot.points).toBeLessThanOrEqual(10 + POINTS_ROOM);
+        // Small-muscle isolation counts nothing towards the cap: time and the exercise count hold it.
+        expect(slotCappedPoints(slot.items, exercises)).toBeLessThanOrEqual(10 + POINTS_ROOM);
         expect(slot.sets).toBe(slot.items.reduce((sum, item) => sum + item.sets, 0));
         for (const region of BODY_REGIONS) {
           const sets = slot.items.reduce((sum, item) => sum + item.sets * weightOf(regionsOf(get(item.exerciseId)), region), 0);
@@ -684,6 +691,102 @@ describe('what may be planned', () => {
     const a = option.plan.find((slot: PlanSlot) => slot.letter === 'A')!;
     expect(a.held).toEqual([{ exerciseId: 'overhead-press', why: 'paused' }]);
     expect(ids(option)).not.toContain('overhead-press');
+  });
+});
+
+describe('small muscles and the points cap', () => {
+  it('light isolation for small muscles counts no points; everything else does', () => {
+    for (const id of ['standing-calf-raise', 'lateral-raise', 'dumbbell-curl', 'cable-pushdown', 'crunch']) expect(smallIsolation(get(id))).toBe(true);
+    for (const id of ['lying-leg-curl', 'leg-press', 'barbell-bench-press', 'lat-pulldown']) expect(smallIsolation(get(id))).toBe(false);
+    expect(SMALL_REGIONS).not.toContain('frontDelts');
+  });
+
+  it('the calf raise goes on the day with the most time to spare, past the usual points', () => {
+    // Invented: workouts already at the usual difficulty, so a calf raise would have gone over it.
+    const others = { sideDelts: 'ignore', rearDelts: 'ignore', abs: 'ignore', forearms: 'ignore', biceps: 'ignore', triceps: 'ignore' } as const;
+    const week = planWeek(input({ usualPoints: 5, goals: { ...others, calves: 'maintain' } }));
+    for (const option of week.options) {
+      expect(option.short.map((s) => s.region)).not.toContain('calves');
+      const at = option.plan.findIndex((slot) => slot.items.some((item) => regionsOf(get(item.exerciseId)).main.includes('calves')));
+      expect(at).toBeGreaterThanOrEqual(0);
+      const slot = option.plan[at];
+      const calf = slot.items.find((item) => regionsOf(get(item.exerciseId)).main.includes('calves'))!;
+      expect(smallIsolation(get(calf.exerciseId))).toBe(true);
+      expect(slot.points).toBeGreaterThan(5 + POINTS_ROOM);
+      // The day with the most time to spare: without it, no other day is shorter.
+      for (const other of option.plan) if (other !== slot) expect(slot.sets - calf.sets).toBeLessThanOrEqual(other.sets);
+    }
+  });
+
+  it('the points cap still holds for medium and hard work, and time and the exercise count hold the rest', () => {
+    const week = planWeek(input({ usualPoints: 7, maxMinutes: 60, goals: { calves: 'focus', abs: 'focus', sideDelts: 'focus', chest: 'focus' } }));
+    for (const option of week.options) {
+      for (const slot of option.plan) {
+        expect(slotCappedPoints(slot.items, exercises)).toBeLessThanOrEqual(7 + POINTS_ROOM);
+        expect(slot.sets * 3).toBeLessThanOrEqual(60);
+        expect(slot.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
+      }
+    }
+  });
+});
+
+describe('a rare region', () => {
+  // Invented: legs days with no calf work, the last calf raise long ago.
+  const LEGS_NO_CALVES = ['barbell-squat', 'leg-press', 'lying-leg-curl', 'leg-extension'];
+  const base = history([PUSH, PULL, LEGS_NO_CALVES]);
+  const calvesAgo = (days: number) => {
+    const date = new Date(`${TODAY}T12:00:00`);
+    date.setDate(date.getDate() - days);
+    const day = date.toISOString().slice(0, 10);
+    const workouts: RotationWorkout[] = [{ id: 'old', date: day, exerciseIds: ['standing-calf-raise'], workSets: { 'standing-calf-raise': 3 } }, ...base.workouts];
+    const sessions = new Map(base.sessions);
+    sessions.set('standing-calf-raise', [{ workoutId: 'old', date: day, position: 1, sets: [1, 2, 3].map(() => ({ kind: 'work' as const, weightKg: 40, reps: 12 })) }]);
+    return { workouts, sessions };
+  };
+  // Other small muscles left out, so the days have room in exercises (MAX_SLOT_EXERCISES).
+  const others = { sideDelts: 'ignore', rearDelts: 'ignore', abs: 'ignore', forearms: 'ignore' } as const;
+  const calfItems = (option: PlanOption) => items(option).filter((item) => regionsOf(get(item.exerciseId)).main.includes('calves'));
+
+  it('needs nothing a week and is never short', () => {
+    expect(weeklyTargets({ calves: 'rare' }, new Set()).find((t) => t.region === 'calves')).toEqual({ region: 'calves', need: 0, cap: 16 });
+    const week = planWeek(input({ goals: { calves: 'rare' }, ...calvesAgo(10) }));
+    for (const option of week.options) {
+      expect(calfItems(option)).toEqual([]);
+      expect(option.short.map((s) => s.region)).not.toContain('calves');
+    }
+    expect(week.doesntFit?.trim ?? []).not.toContain('calves');
+  });
+
+  it(`brings in one exercise for it once it has had RARE_DAYS without, on the day with the most time to spare`, () => {
+    const week = planWeek(input({ goals: { ...others, calves: 'rare' }, ...calvesAgo(RARE_DAYS) }));
+    for (const option of week.options) {
+      const calf = calfItems(option);
+      expect(calf).toHaveLength(1);
+      expect(calf[0].reason).toEqual({ code: 'rare', region: 'calves' });
+      expect(calf[0].exerciseId).toBe('standing-calf-raise');
+      const slot = option.plan.find((s) => s.items.includes(calf[0]))!;
+      for (const other of option.plan) if (other !== slot) expect(slot.sets - calf[0].sets).toBeLessThanOrEqual(other.sets);
+      expect(slot.sets * 3).toBeLessThanOrEqual(90);
+    }
+    expect(catalogs.ru['planner.reason.rare']).toBeTruthy();
+    // One day earlier it still waits.
+    expect(planWeek(input({ goals: { ...others, calves: 'rare' }, ...calvesAgo(RARE_DAYS - 1) })).options.flatMap(calfItems)).toEqual([]);
+  });
+
+  it('only takes time to spare: with none it waits, and it never makes the goals need longer workouts', () => {
+    const due = calvesAgo(RARE_DAYS + 10);
+    const goals = { chest: 'focus', lats: 'focus', quads: 'focus', hamstrings: 'focus', calves: 'rare' } as const;
+    const full = planWeek(input({ ...due, goals, maxMinutes: 30 }));
+    for (const option of full.options) expect(calfItems(option)).toEqual([]);
+    const roomy = planWeek(input({ ...due, goals: { ...others, calves: 'rare' }, maxMinutes: 150 }));
+    const without = planWeek(input({ ...due, goals: { ...others, calves: 'ignore' }, maxMinutes: 150 }));
+    expect(roomy.options.map((o) => o.minutesNeeded)).toEqual(without.options.map((o) => o.minutesNeeded));
+    expect(roomy.options.flatMap(calfItems)).not.toEqual([]);
+  });
+
+  it('this week’s calf work counts as trained', () => {
+    const week = planWeek(input({ goals: { calves: 'rare' }, ...calvesAgo(RARE_DAYS + 10), week: new Map([['calves', 3]]) }));
+    expect(week.options.flatMap(calfItems)).toEqual([]);
   });
 });
 

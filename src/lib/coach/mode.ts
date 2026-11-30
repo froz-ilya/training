@@ -21,11 +21,13 @@ export interface CoachGoals {
 /**
  * History mode freezes Focus: its goals narrow to regions of small muscles (`SMALL`), which get at
  * most a set more. Plan mode builds the week in the planner, so Focus doesn't run there. Maintain
- * and Ignore pass through unchanged in both. The stored goals never change.
+ * and Ignore pass through unchanged in both. Rare is the planner's alone (RARE_DAYS): the rotation and
+ * Focus read it as no goal. The stored goals never change.
  */
 export function coachGoals(mode: PlanMode, goals: RegionGoals, gating = MODE_GATING[mode]): CoachGoals {
-  if (!gating) return { goals, picks: true };
+  const known = Object.fromEntries(Object.entries(goals).filter(([, goal]) => goal !== 'rare')) as RegionGoals;
+  if (!gating) return { goals: known, picks: true };
   const keep = (region: BodyRegion, goal: RegionGoal) => goal !== 'focus' || (mode === 'history' && SMALL.includes(MUSCLE_OF[region]));
-  const narrowed = Object.fromEntries(Object.entries(goals).filter(([region, goal]) => keep(region as BodyRegion, goal))) as RegionGoals;
+  const narrowed = Object.fromEntries(Object.entries(known).filter(([region, goal]) => keep(region as BodyRegion, goal))) as RegionGoals;
   return { goals: narrowed, picks: false };
 }

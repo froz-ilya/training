@@ -21,6 +21,13 @@ describe('coachGoals', () => {
     expect(coachGoals('plan', goals, false)).toEqual({ goals, picks: true });
   });
 
+  it('reads Rare as no goal in both modes: it is the planner’s alone', () => {
+    const withRare = { ...goals, hamstrings: 'rare' } as const;
+    expect(coachGoals('history', withRare).goals).not.toHaveProperty('hamstrings');
+    expect(coachGoals('plan', withRare).goals).not.toHaveProperty('hamstrings');
+    expect(coachGoals('plan', withRare, false).goals).not.toHaveProperty('hamstrings');
+  });
+
   it('passes no goals through as none', () => {
     expect(coachGoals('history', {})).toEqual({ goals: {}, picks: false });
   });

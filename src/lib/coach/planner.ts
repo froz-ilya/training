@@ -33,6 +33,34 @@ export const MAX_SLOT_EXERCISES = 6;
 /** A workout may be this many difficulty points harder than the user's usual one, as with Focus. */
 export const POINTS_ROOM = 1;
 /**
+ * Regions of small muscles (`SMALL` in budget.ts, with the side and rear delts that join any day): light
+ * isolation work for them costs a workout little, so it never counts towards the points cap.
+ */
+export const SMALL_REGIONS: readonly BodyRegion[] = ['sideDelts', 'rearDelts', 'biceps', 'triceps', 'forearms', 'abs', 'calves'];
+
+/** Light isolation work mainly for small muscles (SMALL_REGIONS): limited by time and the exercise count only. */
+export function smallIsolation(exercise: Exercise): boolean {
+  const { main } = regionsOf(exercise);
+  return !exercise.compound && difficultyOf(exercise) === 'light' && main.length > 0 && main.every((region) => SMALL_REGIONS.includes(region));
+}
+
+/** The points an exercise counts towards the cap: none for small-muscle isolation (`smallIsolation()`). */
+export const cappedPoints = (exercise: Exercise) => (smallIsolation(exercise) ? 0 : difficultyPoints(exercise));
+
+/** A slot's points that count towards the cap. */
+export function slotCappedPoints(items: readonly Pick<PlanItem, 'exerciseId'>[], exercises: ReadonlyMap<string, Exercise>): number {
+  return items.reduce((sum, item) => {
+    const exercise = exercises.get(item.exerciseId);
+    return sum + (exercise ? cappedPoints(exercise) : 0);
+  }, 0);
+}
+
+/**
+ * Days without work for a region on goal 'rare' before the plan brings in one exercise for it, and
+ * then only into a slot with time to spare: until then it waits, and it's never counted short.
+ */
+export const RARE_DAYS = 35;
+/**
  * The fixed splits worth trying for a slot count, the usual one (`splitFor()`) first. With 3 slots a
  * `split` other than 'auto' is the only one.
  */
@@ -322,6 +350,8 @@ export type PlanReason =
   | { code: 'swapped'; instead: string }
   /** A main lift from slot `from`, which the week has no day left for (weekPlan.ts). */
   | { code: 'moved'; region: BodyRegion; from: string }
+  /** A region on goal 'rare', not trained in RARE_DAYS: its now-and-then exercise. */
+  | { code: 'rare'; region: BodyRegion }
   /** Last in the workout: `region` was worked hard `days` ago (weekPlan.ts). */
   | { code: 'recovering'; region: BodyRegion; days: number };
 
@@ -447,7 +477,8 @@ export function weeklyTargets(goals: RegionGoals, paused: ReadonlySet<BodyRegion
   return BODY_REGIONS.map((region) => {
     const goal = goals[region];
     const { low, high } = regionRange(region, goal);
-    const none = goal === 'ignore' || paused.has(region);
+    // Rare: no weekly need; `placeRare()` brings it in now and then.
+    const none = goal === 'ignore' || goal === 'rare' || paused.has(region);
     return { region, need: none ? 0 : Math.max(0, low - (week.get(region) ?? 0)), cap: high };
   });
 }
@@ -575,7 +606,9 @@ function roomFor(slot: WorkSlot, exercise: Exercise): number {
 /** The user took it out of this slot for the week. */
 const removedFrom = (ctx: Context, slot: PlanSlot, id: string) => !!ctx.removed.get(slot.letter)?.has(id);
 
-const pointsAllow = (ctx: Context, slot: WorkSlot, exercise: Exercise) => slot.points + difficultyPoints(exercise) <= ctx.input.usualPoints + POINTS_ROOM;
+/** Within the usual difficulty plus POINTS_ROOM; small-muscle isolation counts nothing (`cappedPoints()`). */
+const pointsAllow = (ctx: Context, slot: WorkSlot, exercise: Exercise) =>
+  !cappedPoints(exercise) || slotCappedPoints(slot.items, ctx.input.exercises) + cappedPoints(exercise) <= ctx.input.usualPoints + POINTS_ROOM;
 
 function addSets(slot: WorkSlot, exercise: Exercise, sets: number, remaining: Map<BodyRegion, number>): void {
   const work = regionsOf(exercise);
@@ -912,6 +945,8 @@ function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion
     // Core slots first, the lightest first, so the week's workouts come out about as long as each other.
     // A slot with something for it already comes after the rest, so the work spreads over the week.
     const hasOwn = (at: number) => slots[at].items.some((item) => !item.main && regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region));
+    // Then the most time to spare (the fewest sets): the short day of a week of long ones takes the calf
+    // raise, say, whose light isolation costs no points (`cappedPoints()`), only time.
     const order = [...slots.keys()].sort(
       (a, b) => Number(slots[b].core) - Number(slots[a].core) || Number(hasOwn(a)) - Number(hasOwn(b)) || slots[a].sets - slots[b].sets || a - b,
     );
@@ -1024,6 +1059,52 @@ function placeSometimes(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegi
   }
 }
 
+/** The last day `region` had work from an exercise mainly for it, or none. */
+function lastTrained(ctx: Context, region: BodyRegion): string | undefined {
+  let last: string | undefined;
+  for (const [id, date] of ctx.lastDone) {
+    const exercise = ctx.input.exercises.get(id);
+    if (exercise && regionsOf(exercise).main.includes(region) && (!last || date > last)) last = date;
+  }
+  return last;
+}
+
+/** Regions on goal 'rare' due for their now-and-then exercise: nothing for them in RARE_DAYS, this week included. */
+export function rareDue(ctx: Pick<Context, 'input' | 'lastDone' | 'paused'>, region: BodyRegion): boolean {
+  if (ctx.input.goals[region] !== 'rare' || ctx.paused.has(region) || (ctx.input.week?.get(region) ?? 0) >= SHORT_MIN) return false;
+  const last = lastTrained(ctx as Context, region);
+  return !last || daysBetween(last, ctx.input.today) >= RARE_DAYS;
+}
+
+/**
+ * Rare regions: one exercise each once it's due (`rareDue()`), mainly for it, in a slot that trains it
+ * and has time to spare within the longest workout (`maxMinutes`), the most spare first. With no room,
+ * it waits: never a longer workout or a dropped exercise for it. Its sets don't count towards what the
+ * goals need (`needed()`), so it never makes a week's workouts longer than they'd be without it.
+ */
+function placeRare(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  const limit = maxSetsIn(Math.max(MIN_LENGTH, Math.min(MAX_LENGTH, ctx.input.maxMinutes)), ctx.input.minutesPerSet);
+  for (const region of BODY_REGIONS) {
+    if (!rareDue(ctx, region)) continue;
+    if (slots.some((slot) => slot.items.some((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region)))) continue;
+    const pool = ranked(
+      ctx,
+      ctx.candidates.filter((e) => usable(ctx, e) && regionsOf(e).main.includes(region)),
+      (a, b) => byDifficulty(a, b) || byRecent(ctx)(a, b),
+    );
+    const derived = derivedSets(regionRange(region).low, 1, 1);
+    const order = [...slots.keys()].filter((at) => allows(slots[at], region)).sort((a, b) => slots[a].sets - slots[b].sets || a - b);
+    for (const at of order) {
+      const slot = slots[at];
+      const own = slot.maxSets;
+      slot.maxSets = Math.min(own, limit);
+      const placed = tryPlace(ctx, slots, at, pool, derived, remaining, () => ({ code: 'rare', region }), false);
+      slot.maxSets = own;
+      if (placed) break;
+    }
+  }
+}
+
 /** Order in a slot: main lifts as the template leads, then compounds, then isolation; then pairing's rule 4. */
 function orderSlot(ctx: Context, slot: WorkSlot): void {
   const exercises = ctx.input.exercises;
@@ -1095,6 +1176,7 @@ function fillOnce(ctx: Context, templates: SlotTemplate[], core: number, maxSets
   placeMainLifts(ctx, slots, remaining, rotate);
   fillDeficits(ctx, slots, remaining, rotate);
   placeSometimes(ctx, slots, remaining);
+  placeRare(ctx, slots, remaining);
   applySwaps(ctx, slots, remaining);
   for (const slot of slots) {
     orderSlot(ctx, slot);
@@ -1186,7 +1268,8 @@ function candidates(ctx: Context, n: number): { templates: SlotTemplate[]; unlik
 /** The fill with no time limit, and how long its longest workout is. */
 function needed(ctx: Context, templates: SlotTemplate[], core: number): { fill: Fill; minutes: number } {
   const fill = fillWeek(ctx, templates, core, Infinity);
-  const sets = Math.max(0, ...fill.slots.map((slot) => slot.sets));
+  // A rare region's exercise only takes time to spare: it never sets how long the goals need.
+  const sets = Math.max(0, ...fill.slots.map((slot) => slot.sets - slot.items.reduce((sum, item) => sum + (item.reason.code === 'rare' ? item.sets : 0), 0)));
   return { fill, minutes: roundUp(sets * ctx.input.minutesPerSet, MINUTES_ROUND) };
 }
 
@@ -1512,7 +1595,7 @@ export function rankForSlot<T extends { exercise: Exercise }>(
       if (gap + 1e-9 >= SHORT_MIN && further) lack = { region, sets: gap };
     }
     if (lack) lack.sets = Math.floor(lack.sets + 1e-9);
-    const fits = difficultyPoints(option.exercise) <= pointsRoom;
+    const fits = cappedPoints(option.exercise) <= pointsRoom;
     const gives = Math.round(item.sets * weightOf(work, mainRegion) * 2) / 2;
     const fit: ReplaceFit = lack ? { code: 'short', ...lack } : fits ? { code: 'covers', region: mainRegion, sets: gives } : { code: 'harder', region: mainRegion, sets: gives };
     return { option: { ...option, fit }, covered: Math.round(covered * 4) / 4, fits, i };
@@ -1521,7 +1604,10 @@ export function rankForSlot<T extends { exercise: Exercise }>(
   return scored.map((s) => s.option);
 }
 
-/** The difficulty points a slot has left for one exercise in `exerciseId`'s place, as the planner allows a slot (`POINTS_ROOM`). */
-export function pointsRoomFor(slot: Pick<PlanSlot, 'points'>, exercise: Exercise, usual: number): number {
-  return usual + POINTS_ROOM - (slot.points - difficultyPoints(exercise));
+/**
+ * The difficulty points a slot has left for one exercise in `exercise`'s place, as the planner allows a
+ * slot (`POINTS_ROOM`): small-muscle isolation counts nothing (`cappedPoints()`).
+ */
+export function pointsRoomFor(slot: { items: readonly Pick<PlanItem, 'exerciseId'>[] }, exercise: Exercise, usual: number, exercises: ReadonlyMap<string, Exercise>): number {
+  return usual + POINTS_ROOM - (slotCappedPoints(slot.items, exercises) - cappedPoints(exercise));
 }

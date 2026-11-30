@@ -49,6 +49,7 @@ const FOCUS_SCALE = 1.5;
 const MAINTAIN_LOW_SCALE = 1 / 3;
 const MAINTAIN_HIGH_SCALE = 1 / 2;
 
+/** A region on goal 'rare' keeps the usual range for a session's sets, but no week holds it to it. */
 export function regionRange(region: BodyRegion, goal?: RegionGoal): SetRange {
   const { low, high } = RANGES[region];
   if (goal === 'focus') return { low: Math.round(low * FOCUS_SCALE), high: Math.round(high * FOCUS_SCALE) };
@@ -163,7 +164,8 @@ export function hasEnoughHistory(load: BodyLoad): boolean {
   return load.weeks >= MIN_WEEKS;
 }
 
-export type RegionStatus = 'less' | 'normal' | 'more' | 'ignored' | 'paused';
+/** `rare`: trained now and then on purpose, so never held against a weekly range. */
+export type RegionStatus = 'less' | 'normal' | 'more' | 'rare' | 'ignored' | 'paused';
 
 /**
  * Where a region stands against its range. One a limitation leaves nothing to train (`paused`, from
@@ -172,6 +174,7 @@ export type RegionStatus = 'less' | 'normal' | 'more' | 'ignored' | 'paused';
 export function regionStatus({ region, perWeek, paused }: Pick<RegionLoad, 'region' | 'perWeek' | 'paused'>, goal?: RegionGoal): RegionStatus {
   if (paused) return 'paused';
   if (goal === 'ignore') return 'ignored';
+  if (goal === 'rare') return 'rare';
   const { low, high } = regionRange(region, goal);
   if (perWeek < low) return 'less';
   return perWeek > high ? 'more' : 'normal';

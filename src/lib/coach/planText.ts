@@ -53,6 +53,8 @@ export function reasonText(reason: PlanReason, exercises: ReadonlyMap<string, Ex
       return t('planner.reason.swapped', { exercise: exerciseName(reason.instead) });
     case 'moved':
       return t('planner.reason.moved', { letter: reason.from, region: regionName(reason.region) });
+    case 'rare':
+      return t('planner.reason.rare', { region: regionName(reason.region) });
     case 'recovering':
       return tn('planner.reason.recovering', reason.days, { region: regionName(reason.region) });
   }

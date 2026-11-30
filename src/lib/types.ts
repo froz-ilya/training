@@ -94,7 +94,8 @@ export type BodyRegion =
   | 'hamstrings'
   | 'calves';
 
-export type RegionGoal = 'focus' | 'maintain' | 'ignore';
+/** `rare`: trained now and then on purpose, with no weekly range (planner.ts, RARE_DAYS). */
+export type RegionGoal = 'focus' | 'maintain' | 'rare' | 'ignore';
 
 /** A joint a limitation can be set on. Stored in limitations, so a value never changes meaning. */
 export type Joint = 'shoulder' | 'elbow' | 'wrist' | 'knee' | 'lowerBack' | 'hip' | 'neck';

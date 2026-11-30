@@ -51,6 +51,11 @@ describe('regionWeek', () => {
     expect(chest).toMatchObject({ region: 'chest', state: 'paused', short: 0 });
   });
 
+  it('reads a rare region as rare, never short or over', () => {
+    expect(regionWeek(new Map([['calves', 0]]), { calves: 'rare' }, new Set()).find((r) => r.region === 'calves')).toMatchObject({ goal: 'rare', state: 'rare', short: 0 });
+    expect(regionWeek(new Map([['calves', 40]]), { calves: 'rare' }, new Set()).find((r) => r.region === 'calves')).toMatchObject({ state: 'rare', short: 0 });
+  });
+
   it('uses Maintain’s lower range', () => {
     expect(regionWeek(new Map([['lats', 3]]), { lats: 'maintain' }, new Set()).find((r) => r.region === 'lats')).toMatchObject({ range: { low: 3, high: 10 }, state: 'within' });
   });

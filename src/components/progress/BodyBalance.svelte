@@ -3,6 +3,7 @@
   import BodyMap from './BodyMap.svelte';
   import { hasEnoughHistory, regionRange, regionStatus, type BodyLoad, type RegionStatus } from '../../lib/coach/balance';
   import { MANY_FOCUS } from '../../lib/coach/focus';
+  import { RARE_DAYS } from '../../lib/coach/planner';
   import { SMALL } from '../../lib/coach/budget';
   import { MUSCLE_OF } from '../../lib/catalog/regions';
   import { go } from '../../lib/router.svelte';
@@ -15,9 +16,9 @@
   let { load }: { load: BodyLoad } = $props();
 
   /** Rows of the summary, in the order they read. */
-  const STATUSES: RegionStatus[] = ['less', 'normal', 'more', 'paused'];
+  const STATUSES: RegionStatus[] = ['less', 'normal', 'more', 'rare', 'paused'];
   /** Choices in the sheet; the first means no goal is stored. */
-  const GOALS = ['usual', 'focus', 'maintain', 'ignore'] as const;
+  const GOALS = ['usual', 'focus', 'maintain', 'rare', 'ignore'] as const;
   const SHARES_SHOWN = 6;
   /** Rows of other exercises before "Show all": a big muscle has twenty. */
   const OTHERS_SHOWN = 6;
@@ -79,7 +80,7 @@
     <div class="summary">
       {#each STATUSES as status (status)}
         {@const list = rows.filter((r) => r.status === status)}
-        {#if status !== 'paused' || list.length}
+        {#if (status !== 'paused' && status !== 'rare') || list.length}
         <div class="line">
           <span class="status"><i class="dot {status}"></i>{t(`progress.body.status.${status}`)} <span class="muted">{fmtNumber(list.length)}</span></span>
           {#if status !== 'normal' && list.length}
@@ -104,8 +105,10 @@
     <div class="stack">
       {#if row.status}
         <div>
-          <div class="verdict"><i class="dot {row.status}"></i>{row.status === 'ignored' || row.status === 'paused' ? t(`progress.body.status.${row.status}`) : row.sets}</div>
-          {#if row.status !== 'ignored'}
+          <div class="verdict"><i class="dot {row.status}"></i>{row.status === 'ignored' || row.status === 'paused' || row.status === 'rare' ? t(`progress.body.status.${row.status}`) : row.sets}</div>
+          {#if row.status === 'rare'}
+            <p class="muted small reason">{t('progress.body.reason.rare', { sets: row.sets })}</p>
+          {:else if row.status !== 'ignored'}
             <p class="muted small reason">{t(`progress.body.reason.${row.status}`, { low: fmtNumber(range.low), high: fmtNumber(range.high) })}</p>
           {/if}
         </div>
@@ -127,7 +130,13 @@
           </div>
         {:else}
           <p class="muted small reason">
-            {setOnly ? t('week.goalHintSmall') : planHint ? t(`week.goalHintPlan.${planHint}`) : t(`progress.body.goalHint.${row.goal ?? 'usual'}`)}
+            {setOnly
+              ? t('week.goalHintSmall')
+              : planHint
+                ? t(`week.goalHintPlan.${planHint}`)
+                : row.goal === 'rare'
+                  ? t('progress.body.goalHint.rare', { days: fmtNumber(RARE_DAYS) })
+                  : t(`progress.body.goalHint.${row.goal ?? 'usual'}`)}
           </p>
         {/if}
         {#if row.goal === 'focus' && focusCount > MANY_FOCUS && settings.planMode === 'history'}
@@ -179,6 +188,7 @@
   .balance {
     /* Grey, and not the grey of a region with nothing to say yet. */
     --paused: color-mix(in srgb, var(--muted) 55%, var(--surface-3));
+    --rare: color-mix(in srgb, var(--muted) 30%, var(--surface-3));
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -221,6 +231,10 @@
   .dot.paused {
     background: var(--paused);
   }
+  /* Rare on purpose: neutral, never the colour for short. */
+  .dot.rare {
+    background: var(--rare);
+  }
   .chips {
     display: flex;
     flex-wrap: wrap;
@@ -246,7 +260,7 @@
   .reason {
     margin: 4px 0 0;
   }
-  /* Four choices share a phone's width, and German and Russian run long: each takes what its word needs. */
+  /* Five choices share a phone's width, and German and Russian run long: each takes what its word needs. */
   .goals button {
     flex: 1 1 auto;
     padding: 0 2px;

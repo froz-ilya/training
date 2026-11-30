@@ -15,7 +15,7 @@
    * edited on Progress, where the body map is.
    */
   const MODES: PlanMode[] = ['plan', 'history'];
-  const GOALS: RegionGoal[] = ['focus', 'maintain', 'ignore'];
+  const GOALS: RegionGoal[] = ['focus', 'maintain', 'rare', 'ignore'];
 
   const perWeek = live(() => loadPerWeek());
   const paused = live(() => loadPausedRegions());
@@ -165,14 +165,14 @@
             <span class="goal-name">{t(`progress.body.goal.${row.goal}`)}</span>
             <span class="goal-regions">
               <!-- Separators come from Intl.ListFormat, and no whitespace sits between the parts. -->
-              {#each listParts(row.regions) as part, i (i)}{#if 'region' in part}{@const region = part.region}{@const isPaused = paused.value?.has(region) && row.goal !== 'ignore'}<span class:paused-region={isPaused}>{t(`exercises.region.${region}`)}{#if isPaused}&nbsp;<span class="tag">{t('setup.goals.paused')}</span>{/if}</span>{:else}{part.text}{/if}{/each}
+              {#each listParts(row.regions) as part, i (i)}{#if 'region' in part}{@const region = part.region}{@const isPaused = paused.value?.has(region) && row.goal !== 'ignore' && row.goal !== 'rare'}<span class:paused-region={isPaused}>{t(`exercises.region.${region}`)}{#if isPaused}&nbsp;<span class="tag">{t('setup.goals.paused')}</span>{/if}</span>{:else}{part.text}{/if}{/each}
             </span>
           </div>
         {:else}
           <p class="muted small none">{t('setup.goals.none')}</p>
         {/each}
       </div>
-      {#if goalRows.some((row) => row.goal !== 'ignore' && row.regions.some((region) => paused.value?.has(region)))}
+      {#if goalRows.some((row) => row.goal !== 'ignore' && row.goal !== 'rare' && row.regions.some((region) => paused.value?.has(region)))}
         <p class="muted small note">{t('setup.goals.pausedHint')}</p>
       {/if}
     </section>

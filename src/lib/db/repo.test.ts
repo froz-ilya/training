@@ -964,7 +964,12 @@ describe('the week plan in Plan mode', () => {
       const draft = await loadSlotDraft(a.letter);
       expect(draft!.slot).toBe(a.letter);
       expect(draft!.exercises.map((e) => e.exerciseId)).toEqual(a.items.map((item) => item.exerciseId));
-      for (const [i, e] of draft!.exercises.entries()) expect(e.sets.filter((set) => set.kind === 'work')).toHaveLength(a.items[i].sets);
+      // A set more the plan gave stays only where the card would add one today.
+      for (const [i, e] of draft!.exercises.entries()) {
+        const work = e.sets.filter((set) => set.kind === 'work').length;
+        expect(work).toBeLessThanOrEqual(a.items[i].sets);
+        expect(work).toBeGreaterThanOrEqual(a.items[i].sets - (a.items[i].extraSets ?? 0));
+      }
       expect(await loadSlotDraft('Z')).toBeNull();
       const id = await createFromPlan(draft!, 'active');
       expect((await db.workouts.get(id))!.slot).toBe(a.letter);

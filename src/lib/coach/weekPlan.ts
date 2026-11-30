@@ -5,7 +5,7 @@ import type { BodyRegion, Exercise, PlanWeek } from '../types';
 import { lastMainWork } from './focus';
 import type { RotationWorkout } from './next';
 import { chainLoad, isSpineLift, MAX_SPINE_LIFTS, PAIR_REST_DAYS, recoveringRegions } from './pairing';
-import { firstTimeCredit, MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, replanSlots, SHORT_MIN, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
+import { firstTimeCredit, MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, replanSlots, SHORT_MIN, slotCappedPoints, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
 import { weekStart } from './summary';
 import { SESSION_REGION_SETS } from './volume';
 
@@ -202,7 +202,8 @@ function takeMissed(next: SlotState, missed: SlotState[], input: WeekPlanInput):
   const fits = (items: PlanItem[]) => {
     if (items.length > MAX_SLOT_EXERCISES) return false;
     const sets = items.reduce((sum, item) => sum + item.sets, 0);
-    const points = items.reduce((sum, item) => sum + difficultyPoints(exercises.get(item.exerciseId)!), 0);
+    // As the planner caps a slot: small-muscle isolation counts no points (`cappedPoints()`).
+    const points = slotCappedPoints(items, exercises);
     const spine = items.filter((item) => isSpineLift(exercises.get(item.exerciseId)!)).length;
     const perRegion = [...itemSets(items, exercises).values()].every((n) => n <= SESSION_REGION_SETS.high + 1e-9);
     return sets <= maxSets && points <= maxPoints && spine <= MAX_SPINE_LIFTS && perRegion;
@@ -400,6 +401,8 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
       const short = exercise && regionsOf(exercise).main.find((region) => need.get(region)! > 0 && left(region) + 1e-9 >= SHORT_MIN);
       if (USERS.includes(item.reason.code)) kept.push(item);
       else if (short) kept.push({ ...item, reason: { code: 'topUp', region: short } });
+      // A rare region's now-and-then exercise stays while the week hasn't trained it: it never makes the trip by itself.
+      else if (item.reason.code === 'rare' && (doneWork.get(item.reason.region) ?? 0) < SHORT_MIN) kept.push(item);
       else continue;
       count([kept[kept.length - 1]]);
     }

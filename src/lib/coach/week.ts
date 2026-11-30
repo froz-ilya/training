@@ -35,7 +35,8 @@ export function weekStrip(today: string, trainedDates: Iterable<string>): StripD
 }
 
 /** `paused`: a limitation leaves nothing to train it, so it's never short. */
-export type RegionWeekState = 'paused' | 'short' | 'within' | 'over';
+/** `rare`: trained now and then on purpose (goal 'rare'), so never short or over. */
+export type RegionWeekState = 'paused' | 'rare' | 'short' | 'within' | 'over';
 
 export interface RegionWeekRow {
   region: BodyRegion;
@@ -58,8 +59,9 @@ export function regionWeek(week: RegionSets, goals: Partial<Record<BodyRegion, R
     if (goal === 'ignore') return [];
     const sets = week.get(region) ?? 0;
     const range = regionRange(region, goal);
-    const short = paused.has(region) ? 0 : Math.max(0, Math.ceil(range.low - sets));
-    const state: RegionWeekState = paused.has(region) ? 'paused' : short > 0 ? 'short' : sets > range.high ? 'over' : 'within';
+    const rare = goal === 'rare';
+    const short = paused.has(region) || rare ? 0 : Math.max(0, Math.ceil(range.low - sets));
+    const state: RegionWeekState = paused.has(region) ? 'paused' : rare ? 'rare' : short > 0 ? 'short' : sets > range.high ? 'over' : 'within';
     return [{ region, sets, range, ...(goal && { goal }), state, short }];
   });
   const rank = (row: RegionWeekRow) => (row.goal === 'focus' ? 0 : 1);

@@ -105,6 +105,10 @@
   .region.paused path {
     fill: color-mix(in srgb, var(--muted) 55%, var(--surface-3));
   }
+  /* Rare on purpose (goal 'rare'): neutral, never the colour for short. */
+  .region.rare path {
+    fill: color-mix(in srgb, var(--muted) 30%, var(--surface-3));
+  }
   .region.selected path,
   .region:focus-visible path {
     stroke: var(--text);

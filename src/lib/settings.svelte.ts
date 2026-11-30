@@ -31,7 +31,7 @@ export const settings = $state<Settings>({ ...defaultSettings });
 
 const LANGUAGES: UiLangSetting[] = ['auto', 'en', 'de', 'ru'];
 const THEMES: ThemeSetting[] = ['auto', 'light', 'dark'];
-const REGION_GOALS: RegionGoal[] = ['focus', 'maintain', 'ignore'];
+const REGION_GOALS: RegionGoal[] = ['focus', 'maintain', 'rare', 'ignore'];
 const PLAN_MODES: PlanMode[] = ['history', 'plan'];
 const PLAN_SPLITS: PlanSplit[] = ['auto', 'fullBody', 'pushPullLegs'];
 /** The most days a week a plan has: one is always a rest day. */
@@ -48,7 +48,10 @@ function normalizeTags(value: unknown): CustomTag[] {
   return tags.map((tag) => ({ id: tag.id, label: tag.label, offDay: tag.offDay === true }));
 }
 
-/** Goals that can't be read are dropped. A region this code doesn't know keeps its goal. */
+/**
+ * Goals that can't be read are dropped, so a goal from a newer build (as 'rare' is to builds before it)
+ * reads as no goal. A region this code doesn't know keeps its goal.
+ */
 function normalizeRegionGoals(value: unknown): Settings['regionGoals'] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).filter(([, goal]) => REGION_GOALS.includes(goal)));

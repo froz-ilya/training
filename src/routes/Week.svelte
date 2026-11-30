@@ -137,6 +137,8 @@
             </span>
             {#if row.state === 'paused'}
               <span class="value">{t('week.regions.paused')}</span>
+            {:else if row.state === 'rare'}
+              <span class="value">{fmtNumber(Math.round(row.sets))}<span class="muted"> · {t('week.regions.rare')}</span></span>
             {:else}
               <span class="value">{fmtNumber(Math.round(row.sets))}<span class="muted"> / {fmtNumber(row.range.low)}–{fmtNumber(row.range.high)}</span></span>
             {/if}

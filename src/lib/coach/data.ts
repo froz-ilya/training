@@ -317,7 +317,7 @@ function placeOf(exercise: Exercise, load: BodyLoad): RangePlace | undefined {
   const places = regionsOf(exercise).main.flatMap((region) => {
     const goal = settings.regionGoals[region];
     const row = load.regions.find((r) => r.region === region);
-    return !row || goal === 'ignore' ? [] : [rangePlace(row.perWeek, regionRange(region, goal))];
+    return !row || goal === 'ignore' || goal === 'rare' ? [] : [rangePlace(row.perWeek, regionRange(region, goal))];
   });
   return places.length ? mainPlace(places) : undefined;
 }
@@ -527,7 +527,7 @@ export async function loadReplacements(exerciseId: string, inWorkout: string[], 
   if (!plan || !inPlan || !item) return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, REPLACE_SHOWN, gear.maybe, joints);
   const options = replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, REPLACE_POOL, gear.maybe, joints);
   const needs = new Map(plan.planned.targets.map((target) => [target.region, target.need]));
-  return rankForSlot(options, { exercise, sets: item.sets }, needs, pointsRoomFor(inPlan, exercise, plan.usualPoints)).slice(0, REPLACE_SHOWN);
+  return rankForSlot(options, { exercise, sets: item.sets }, needs, pointsRoomFor(inPlan, exercise, plan.usualPoints, exercises)).slice(0, REPLACE_SHOWN);
 }
 
 /** The exercises the user doesn't want suggested, in no particular order. */

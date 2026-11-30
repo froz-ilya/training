@@ -7,7 +7,7 @@ import type { Exercise } from '../types';
 import { NO_GEAR } from './gym';
 import { NO_LIMITS } from './limits';
 import type { RotationWorkout } from './next';
-import { MAX_SLOT_EXERCISES, planWeek, POINTS_ROOM, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
+import { MAX_SLOT_EXERCISES, planWeek, POINTS_ROOM, slotCappedPoints, smallIsolation, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
 import { chosenOption, weekState, type DoneWorkout, type WeekPlanInput } from './weekPlan';
 
 /** All data here is invented. */
@@ -60,6 +60,27 @@ function state(today: string, done: DoneWorkout[], over: Partial<WeekPlanInput> 
 
 const slotsOf = (p: PlannedWeek, n = p.recommended) => p.options[n].plan;
 const statuses = (s: ReturnType<typeof weekState>) => s.slots.map((slot) => `${slot.letter}:${slot.status}`);
+
+describe('a rare region through the week', () => {
+  it('its now-and-then exercise stays in the slot it was planned in, a reserve day included', () => {
+    // Invented: no calf work in the history at all, calves on Rare, other small muscles left out for room.
+    const noCalves = before.map((w) => ({ ...w, exerciseIds: w.exerciseIds.filter((id) => id !== 'standing-calf-raise'), workSets: Object.fromEntries(Object.entries(w.workSets).filter(([id]) => id !== 'standing-calf-raise')) }));
+    const goals = { calves: 'rare', lats: 'focus', sideDelts: 'ignore', rearDelts: 'ignore', abs: 'ignore', forearms: 'ignore' } as const;
+    const seen = new Set<boolean>();
+    for (const days of [{ min: 3, max: 3, more: false }, { min: 2, max: 3, more: false }]) {
+      const plan = planned({ workouts: noCalves, goals, days });
+      const choice = { slots: 3 };
+      const slot = plan.options[chosenOption(plan, choice)].plan.find((s) => s.items.some((item) => item.reason.code === 'rare'))!;
+      expect(slot).toBeDefined();
+      seen.add(slot.core);
+      const s = weekState({ today: MONDAY, exercises, planned: plan, choice, workouts: noCalves, minutesPerSet: 3, maxMinutes: 90, usualPoints: 10 });
+      const kept = s.slots.find((x) => x.letter === slot.letter)!;
+      expect(kept.items.filter((item) => item.reason.code === 'rare').map((item) => item.exerciseId)).toEqual(['standing-calf-raise']);
+      expect(s.short.map((x) => x.region)).not.toContain('calves');
+    }
+    expect(seen).toEqual(new Set([true, false]));
+  });
+});
 
 describe('through the week', () => {
   it('on Monday with nothing done: every core slot open, the first next', () => {
@@ -126,7 +147,7 @@ describe('through the week', () => {
     // Within its limits, main lifts first, and no region led twice.
     expect(next.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
     expect(next.sets * 3).toBeLessThanOrEqual(90);
-    expect(next.points).toBeLessThanOrEqual(10 + POINTS_ROOM);
+    expect(slotCappedPoints(next.items, exercises)).toBeLessThanOrEqual(10 + POINTS_ROOM);
     expect(next.points).toBe(next.items.reduce((sum, item) => sum + difficultyPoints(get(item.exerciseId)), 0));
     const mains = next.items.filter((item) => item.main);
     expect(next.items.slice(0, mains.length)).toEqual(mains);
@@ -238,6 +259,22 @@ describe('through the week', () => {
     expect(chosenOption(pinned, { slots: 3 })).toBe(pinned.recommended);
     expect(chosenOption(pinned, { slots: 3, minutes: pinned.options[0].minutes - 1 })).toBe(0);
     expect(chosenOption(pinned, { slots: 3, minutes: 1000 })).toBe(pinned.options.length - 1);
+  });
+
+  it('a missed slot’s main lift counts points as the planner does: small-muscle isolation stays for it', () => {
+    // Invented: a usual difficulty of 5, so the next workout's isolation for small muscles is past it in
+    // full points, but none of it counts towards the cap (`cappedPoints()`).
+    const low = planned({ usualPoints: 5 });
+    const s = weekState({ today: day(5), exercises, planned: low, workouts: before, minutesPerSet: 3, maxMinutes: 90, usualPoints: 5 });
+    const next = s.slots[0];
+    expect(next.items.some((item) => item.reason.code === 'moved')).toBe(true);
+    expect(slotCappedPoints(next.items, exercises)).toBeLessThanOrEqual(5 + POINTS_ROOM);
+    expect(next.points).toBeGreaterThan(5 + POINTS_ROOM);
+    // Only the exercise count made room: one isolation exercise went, the rest stayed.
+    const small = slotsOf(low)[0].items.filter((item) => smallIsolation(get(item.exerciseId)));
+    const kept = small.filter((item) => next.items.some((i) => i.exerciseId === item.exerciseId));
+    expect(next.items).toHaveLength(MAX_SLOT_EXERCISES);
+    expect(kept.length).toBe(small.length - 1);
   });
 
   it('a missed slot’s main lift the user removed from the next slot stays out of it', () => {

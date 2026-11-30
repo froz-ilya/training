@@ -201,6 +201,12 @@ describe('regionStatus', () => {
     expect(regionStatus({ region: 'chest', perWeek: high })).toBe('normal');
   });
 
+  it('reads a rare region as rare whatever its sets: never less', () => {
+    expect(regionStatus({ region: 'calves', perWeek: 0 }, 'rare')).toBe('rare');
+    expect(regionStatus({ region: 'calves', perWeek: 40 }, 'rare')).toBe('rare');
+    expect(regionStatus({ region: 'calves', perWeek: 0, paused: true }, 'rare')).toBe('paused');
+  });
+
   it('reads anything outside the range as less or more', () => {
     expect(regionStatus({ region: 'chest', perWeek: low - 1 })).toBe('less');
     expect(regionStatus({ region: 'chest', perWeek: high + 1 })).toBe('more');

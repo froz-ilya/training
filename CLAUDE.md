@@ -203,6 +203,16 @@ migration that is tested.
   week asks for, at the item's sets, then staying within the day's usual difficulty, then the usual
   order. Each pick has a line (covers N sets for a region, a region won't get enough, or harder than the
   day allows).
+  A slot's difficulty cap (usual points + 1) counts no points for light isolation mainly for small
+  muscles (`smallIsolation()`: `SMALL_REGIONS`, the `SMALL` muscles plus side and rear delts); time and
+  the six-exercise cap hold that work, and a short region's exercise goes to the slot with the most time
+  to spare among those with nothing for it yet. Medium and hard work keeps the cap.
+- Region goal `rare` (Редко): a muscle trained now and then on purpose. No weekly range: never short,
+  the body map shows it neutral with its label, and `coachGoals()` reads it as no goal, so History mode's
+  Focus and Maintain ignore it. In Plan mode the planner brings in one exercise for it once it's had
+  `RARE_DAYS` (35) without work mainly for it (`placeRare()`), only in a slot with time to spare within
+  `maxMinutes` and room in exercises; otherwise it waits. It never sets how long the goals need. Builds
+  before it drop the unknown goal on read (`normalizeRegionGoals()`), so the region reads as usual there.
   Work off the plan (a workout by hand or past the plan, an exercise its slot didn't have) rebuilds the
   core slots still to do from what's still short (`replanSlots()` through `weekState()`'s `replan`):
   same kinds and letters, within `maxMinutes`, pairing, locks and the week's edits as ever, and a missed

@@ -1,13 +1,16 @@
 <script lang="ts">
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
-  import { toISODate } from '../lib/dates';
+  import { isTime, toISODate } from '../lib/dates';
+  import { shareOrDownload } from '../lib/db/backup';
   import { db, newId } from '../lib/db/schema';
   import { fmtNumber, t } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
   import { targetGrams, targetReason, USUAL_MAX_G_PER_KG } from '../lib/nutrition/protein';
   import { fixedTargetFrom } from '../lib/nutrition/store';
-  import { fmtG, reasonText } from '../lib/nutrition/text';
+  import { creatineIcs, reminderSlots } from '../lib/nutrition/calendar';
+  import { fmtG, reasonText, slotLabel } from '../lib/nutrition/text';
+  import { showToast } from '../lib/ui/dialogs.svelte';
   import {
     CREATINE_CYCLE_DAYS,
     CREATINE_SLOT_G,
@@ -101,6 +104,53 @@
   function stepSlot(slot: CreatineSlot, direction: 1 | -1) {
     const next = round1(slot.grams + direction * SLOT_STEP);
     if (next >= CREATINE_SLOT_G.min && next <= CREATINE_SLOT_G.max) setSlot(slot.id, { grams: next });
+  }
+
+  /** A reminder time for the calendar file, or none when the field is cleared. */
+  function setRemindAt(id: string, value: string) {
+    update((n) => {
+      const slot = n.creatineRoutine.slots.find((s) => s.id === id);
+      if (!slot) return;
+      if (isTime(value)) slot.remindAt = value;
+      else delete slot.remindAt;
+    });
+  }
+
+  /** The reminders file for the routine as it is now, or null when there's nothing to add. */
+  function buildIcs(): string | null {
+    const now = new Date();
+    return creatineIcs($state.snapshot(nutrition.creatineRoutine) as NutritionSettings['creatineRoutine'], {
+      today: toISODate(now),
+      now: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+      stamp: now,
+      summary: (slot) => slotLabel({ when: 'any', grams: slot.grams }),
+    });
+  }
+
+  const reminders = $derived(reminderSlots(nutrition.creatineRoutine));
+  /** Why the button is off: no every-day dose, no time set, or no day on in the cycle within the horizon. */
+  const nothing = $derived.by((): 'workoutOnly' | 'none' | 'later' | null => {
+    if (!nutrition.creatineRoutine.slots.some((slot) => slot.days === 'every')) return 'workoutOnly';
+    if (!reminders.length) return 'none';
+    return buildIcs() ? null : 'later';
+  });
+  let sharing = $state(false);
+
+  /** Builds the reminders file on the device and hands it to the share sheet, or downloads it. */
+  async function addReminders() {
+    if (sharing) return;
+    sharing = true;
+    try {
+      const ics = buildIcs();
+      if (!ics) return;
+      const result = await shareOrDownload(new Blob([ics], { type: 'text/calendar' }), 'creatine.ics');
+      if (result === 'downloaded') showToast(t('nutrition.calendar.downloaded'), { timeout: 8000 });
+    } catch (error) {
+      console.error(error);
+      showToast(t('nutrition.calendar.failed'), { timeout: 8000 });
+    } finally {
+      sharing = false;
+    }
   }
 
   function addSlot() {
@@ -241,6 +291,12 @@
                   {/each}
                 </div>
               </div>
+              {#if slot.days === 'every'}
+                <div class="field">
+                  <label class="label" for="{uid}-remind-{slot.id}">{t('nutrition.routine.remindAt')}</label>
+                  <input id="{uid}-remind-{slot.id}" class="input" type="time" value={slot.remindAt ?? ''} onchange={(e) => setRemindAt(slot.id, e.currentTarget.value)} />
+                </div>
+              {/if}
               <div class="field">
                 <span class="label" id="{uid}-grams-{slot.id}">{t('nutrition.routine.grams')}</span>
                 <div class="stepper" role="group" aria-labelledby="{uid}-grams-{slot.id}">
@@ -284,6 +340,23 @@
           </div>
         {/if}
         <p class="hint small muted">{t('nutrition.cycle.note')}</p>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">{t('nutrition.calendar.title')}</h2>
+        <button class="btn btn-ghost btn-block" disabled={!!nothing || sharing} onclick={addReminders}>
+          <Icon name="calendar" size={20} />{t('nutrition.calendar.add')}
+        </button>
+        {#if nothing === 'none'}
+          <p class="hint small muted">{t('nutrition.calendar.none')}</p>
+        {:else if nothing === 'later'}
+          <p class="hint small muted">{t('nutrition.calendar.later')}</p>
+        {/if}
+        <p class="hint small muted">{t('nutrition.calendar.note')}</p>
+        <p class="hint small muted">{t('nutrition.calendar.change')}</p>
+        {#if nutrition.creatineRoutine.slots.some((slot) => slot.days === 'workout')}
+          <p class="hint small muted">{t('nutrition.calendar.workout')}</p>
+        {/if}
       </section>
 
       <section class="section">

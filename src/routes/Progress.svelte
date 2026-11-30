@@ -8,6 +8,7 @@
   import TrainingCalendar from '../components/progress/TrainingCalendar.svelte';
   import TrendPill from '../components/progress/TrendPill.svelte';
   import WeeklyBars from '../components/progress/WeeklyBars.svelte';
+  import ProgressNutrition from '../components/nutrition/ProgressNutrition.svelte';
   import { loadProgress, syncStallOutcomes } from '../lib/coach/data';
   import { statusLists, type Count } from '../lib/coach/overview';
   import { fmtSet } from '../lib/coach/text';
@@ -68,6 +69,7 @@
       <a class="btn" href="#/import">{t('progress.emptyAction')}</a>
     </div>
     <BodyWeightCard />
+    <ProgressNutrition views={[]} />
   {:else}
     <div class="content-in">
       <div class="section first">
@@ -90,6 +92,9 @@
       </div>
 
       <BodyWeightCard />
+
+      <!-- Protein and creatine next to training, with the careful note above them; the coach never reads them. -->
+      <ProgressNutrition views={data.value.views} />
 
       {#if data.value.groups.length}
         <div class="section">

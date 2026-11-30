@@ -12,6 +12,7 @@
   let {
     food,
     name = '',
+    copy = false,
     onsaved,
     onhidden,
   }: {
@@ -19,6 +20,8 @@
     food?: Food;
     /** A new food's name to start from, such as the search text. */
     name?: string;
+    /** `food` is a built-in food being saved as the user's own: a new food, filled in from it. */
+    copy?: boolean;
     onsaved: (food: Food) => void;
     onhidden?: (food: Food) => void;
   } = $props();
@@ -92,7 +95,7 @@
       <input id="{uid}-proteinPerPortion" class="input" type="text" inputmode="decimal" autocomplete="off" bind:value={draft.proteinPerPortion} />
     </div>
   </div>
-  <p class="muted small hint">{food ? t('nutrition.food.editHint') : t('nutrition.food.hint')}</p>
+  <p class="muted small hint">{food && !copy ? t('nutrition.food.editHint') : t('nutrition.food.hint')}</p>
   <button class="btn btn-primary btn-block" type="submit" disabled={!result || busy}>{t('common.save')}</button>
   {#if food && onhidden}
     <button class="btn btn-danger btn-block" type="button" disabled={busy} onclick={hide}>{t('nutrition.food.hide')}</button>

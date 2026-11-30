@@ -37,6 +37,7 @@
   import { nameOf } from '../lib/exercises.svelte';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
+  import { creatineSince } from '../lib/nutrition/since.svelte';
   import { route } from '../lib/router.svelte';
   import { settings } from '../lib/settings.svelte';
   import { activeLimitations } from '../lib/limitations';
@@ -59,6 +60,8 @@
   const weighIns = live(() => db.bodyWeights.orderBy('date').toArray());
   const limitations = live(() => activeLimitations());
   onMount(() => void syncStallOutcomes());
+  /** The start of the current creatine run: a date on the line and nothing more. */
+  const since = creatineSince();
 
   let showAll = $state(false);
   /** The user just answered the machine question; the query below doesn't watch localStorage. */
@@ -293,6 +296,7 @@
               lineLabel={isTime ? t('exercise.chart.time') : isBody ? t('exercise.chart.strengthBody') : t('exercise.chart.strength')}
               dotLabel={view.exercise.load === 'weight' ? t('exercise.chart.top') : undefined}
               changes={view.baselines.map((b) => b.date)}
+              marks={since.value ? [{ date: since.value, label: t('nutritionContext.since', { date: fmtDate(since.value, { day: 'numeric', month: 'short' }) }) }] : []}
               format={formatValue}
               summary={t('exercise.chart.summary', { sessions: tn('common.workouts', chartPoints.length), value: formatValue(lastChart.value) })}
             />

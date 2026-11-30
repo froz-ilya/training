@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte';
   import Skeleton from '../components/Skeleton.svelte';
   import MuscleCard from '../components/exercises/MuscleCard.svelte';
+  import AddProteinSheet from '../components/nutrition/AddProteinSheet.svelte';
   import { percentValue } from '../components/workout/display';
   import { loadWorkoutSummary, type SummaryExercise } from '../lib/coach/data';
   import { fmtSet } from '../lib/coach/text';
@@ -11,6 +12,7 @@
   import { fmtNumber, t } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
   import { back, replace, route } from '../lib/router.svelte';
+  import { settings } from '../lib/settings.svelte';
   import { fmtMinutes, summarizeSets } from '../lib/workout/format';
   import { workoutTitle } from '../lib/workout/title';
 
@@ -19,6 +21,8 @@
   const justFinished = route.query.has('finished');
   const data = live(() => loadWorkoutSummary(id));
   const summary = $derived(data.value ?? null);
+  /** The shake after training, for the workout's day. No protein figure: the day isn't over yet. */
+  let addingProtein = $state(false);
 
   const tiles = $derived.by((): { label: string; value: string }[] => {
     if (!summary) return [];
@@ -62,6 +66,15 @@
           </div>
         {/each}
       </div>
+
+      {#if settings.nutrition.protein}
+        <div class="protein">
+          <button type="button" class="chip protein-chip" aria-label={t('nutritionContext.addProtein.label', { date: fmtDate(summary.workout.date, { day: 'numeric', month: 'long' }) })} onclick={() => (addingProtein = true)}>
+            {t('nutritionContext.addProtein')}
+          </button>
+        </div>
+        <AddProteinSheet bind:open={addingProtein} date={summary.workout.date} />
+      {/if}
 
       {#if summary.bests.length}
         <div class="section">
@@ -148,6 +161,16 @@
     .tile .name {
       font-size: 12px;
     }
+  }
+  .protein {
+    display: flex;
+    margin-top: 12px;
+  }
+  .protein-chip {
+    border: 0;
+    color: var(--text);
+    font-weight: 700;
+    cursor: pointer;
   }
   .body {
     flex: 1;

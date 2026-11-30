@@ -248,7 +248,7 @@
             <p class="small week-line">
               {week.logged ? tn('nutrition.week.average', week.logged, { g: fmtG(week.averageLogged) }) : t('nutrition.week.nothing')}
             </p>
-            <p class="muted small legend">{t('nutrition.week.legend')}</p>
+            <p class="muted small legend">{t('nutritionContext.legend')}</p>
           </div>
         </section>
 

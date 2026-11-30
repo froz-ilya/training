@@ -2,11 +2,13 @@ import type { UiLang } from '../types';
 import * as coach from './messages/coach';
 import * as common from './messages/common';
 import * as exercises from './messages/exercises';
+import * as foods from './messages/foods';
 import * as gym from './messages/gym';
 import * as importing from './messages/import';
 import * as limits from './messages/limits';
 import * as notes from './messages/notes';
 import * as nutrition from './messages/nutrition';
+import * as nutritionContext from './messages/nutritionContext';
 import * as planner from './messages/planner';
 import * as progress from './messages/progress';
 import * as settings from './messages/settings';
@@ -30,6 +32,8 @@ const en = {
   ...week.en,
   ...planner.en,
   ...nutrition.en,
+  ...nutritionContext.en,
+  ...foods.en,
 };
 
 export type Messages = typeof en;
@@ -50,6 +54,8 @@ const de: Record<MsgKey, string> = {
   ...week.de,
   ...planner.de,
   ...nutrition.de,
+  ...nutritionContext.de,
+  ...foods.de,
 };
 
 const ru: Record<MsgKey, string> = {
@@ -67,6 +73,8 @@ const ru: Record<MsgKey, string> = {
   ...week.ru,
   ...planner.ru,
   ...nutrition.ru,
+  ...nutritionContext.ru,
+  ...foods.ru,
 };
 
 export const catalogs: Record<UiLang, Record<MsgKey, string>> = { en, de, ru };

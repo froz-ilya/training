@@ -23,6 +23,8 @@
     lineLabel,
     dotLabel,
     changes = [],
+    marks = [],
+    shownMarks = $bindable([]),
     format = fmtNumber,
     summary,
   }: {
@@ -30,6 +32,10 @@
     lineLabel: string;
     dotLabel?: string;
     changes?: string[];
+    /** Dates marked on the line with a label of their own, such as the start of a creatine run. No claim attached. */
+    marks?: { date: string; label: string }[];
+    /** The dates of `marks` drawn in the range shown now, for a note that belongs with the mark. */
+    shownMarks?: string[];
     format?: (value: number) => string;
     summary: string;
   } = $props();
@@ -93,6 +99,20 @@
       .map((time) => PAD.left + ((time - first) / (last - first)) * plotW);
   });
 
+  const markLines = $derived.by(() => {
+    if (times.length < 2) return [];
+    const first = times[0];
+    const last = times[times.length - 1];
+    return marks
+      .map((mark) => ({ ...mark, time: fromISODate(mark.date).getTime() }))
+      .filter(({ time }) => time >= first && time <= last)
+      .map(({ date, label, time }) => ({ date, label, x: PAD.left + ((time - first) / (last - first)) * plotW }));
+  });
+
+  $effect(() => {
+    shownMarks = markLines.map((mark) => mark.date);
+  });
+
   /** Year labels when the range spans years, otherwise months. */
   const xLabels = $derived.by(() => {
     if (shown.length < 2 || plotW < 80) return [];
@@ -130,6 +150,7 @@
       <span><i class="key line"></i>{lineLabel}</span>
       {#if dotLabel}<span><i class="key dot"></i>{dotLabel}</span>{/if}
       {#if changeLines.length}<span><i class="key change"></i>{t('exercise.chart.change')}</span>{/if}
+      {#each markLines as mark (mark.date)}<span><i class="key mark"></i>{mark.label}</span>{/each}
     </div>
   </div>
   <div class="segmented" role="group">
@@ -159,6 +180,9 @@
         {/each}
         {#each changeLines as cx (cx)}
           <line class="change-line" x1={cx} x2={cx} y1={PAD.top} y2={PAD.top + plotH} />
+        {/each}
+        {#each markLines as mark (mark.date)}
+          <line class="mark-line" x1={mark.x} x2={mark.x} y1={PAD.top} y2={PAD.top + plotH} />
         {/each}
         {#if active !== null}
           <line class="cross" x1={x(active)} x2={x(active)} y1={PAD.top} y2={PAD.top + plotH} />
@@ -229,6 +253,11 @@
     height: 12px;
     background: var(--muted);
   }
+  .key.mark {
+    width: 0;
+    height: 12px;
+    border-left: 2px dashed var(--series-b);
+  }
   .segmented {
     margin: 10px 0 8px;
   }
@@ -251,6 +280,11 @@
   .change-line {
     stroke: var(--muted);
     stroke-width: 1;
+  }
+  .mark-line {
+    stroke: var(--series-b);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 3;
   }
   .cross {
     stroke: var(--muted);

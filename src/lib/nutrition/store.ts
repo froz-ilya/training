@@ -3,7 +3,8 @@ import { locale } from '../i18n.svelte';
 import { MAX_CREATINE_DOSE_G, MAX_PROTEIN_G, MAX_PROTEIN_PER_100 } from '../db/safety';
 import { PROTEIN_FIXED_G } from '../settings.svelte';
 import { db, newId } from '../db/schema';
-import type { CreatineDose, Food, ProteinEntry } from '../types';
+import { CATALOG_FOODS, catalogFood, tagWords, type CatalogFood } from '../catalog/foods';
+import type { CreatineDose, Food, Lang, ProteinEntry } from '../types';
 import type { CreatineTap } from './creatine';
 
 /**
@@ -102,30 +103,54 @@ export function byTime(entries: ProteinEntry[]): ProteinEntry[] {
 
 /**
  * The user's foods by last use, most recent first, read from the entries: when an entry was logged,
- * else the day and time it was eaten. Hidden foods and foods no longer stored are left out.
+ * else the day and time it was eaten. Hidden foods and foods no longer stored are left out. With
+ * `builtIn`, an id with no visible stored food is looked up there, so a built-in food used before
+ * comes back too.
  */
-export function recentFoods(entries: ProteinEntry[], foods: Food[], limit = 6): Food[] {
+export function recentFoods(
+  entries: ProteinEntry[],
+  foods: Food[],
+  limit = 6,
+  builtIn?: (id: string) => Food | undefined,
+): Food[] {
   const byId = new Map(foods.filter((food) => !food.hidden).map((food) => [food.id, food]));
+  const find = (id: string) => byId.get(id) ?? builtIn?.(id);
   const last = new Map<string, string>();
   for (const entry of entries) {
     const id = entry.food?.id;
-    if (!id || !byId.has(id)) continue;
+    if (!id || !find(id)) continue;
     const key = `${String(entry.at ?? 0).padStart(15, '0')} ${eatenKey(entry)}`;
     if ((last.get(id) ?? '') < key) last.set(id, key);
   }
   return [...last.entries()]
     .sort((a, b) => b[1].localeCompare(a[1]))
     .slice(0, limit)
-    .map(([id]) => byId.get(id) as Food);
+    .map(([id]) => find(id) as Food);
 }
 
 /** Text folded for a search: case and accents don't matter. */
-function fold(text: string): string {
+export function fold(text: string): string {
   return text
     .toLocaleLowerCase()
+    .replace(/ß/g, 'ss')
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
     .replace(/ё/g, 'е');
+}
+
+/**
+ * The ways a text can be searched: folded, and, when it has ä, ö or ü, also with them written ae, oe
+ * and ue, so "Haehnchen", "Hahnchen" and "Hähnchen" all find «Hähnchen».
+ */
+function foldings(text: string): string[] {
+  const plain = fold(text);
+  const spelled = fold(text.toLocaleLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue'));
+  return spelled === plain ? [plain] : [plain, spelled];
+}
+
+/** The search words of a query, folded; empty for a blank one. */
+function searchWords(query: string): string[] {
+  return fold(query).split(/\s+/).filter(Boolean);
 }
 
 /**
@@ -133,11 +158,93 @@ function fold(text: string): string {
  * built-in list (N2) and online results (N3) join through their own sources next to this one.
  */
 export function searchFoods(foods: Food[], query: string, collator?: Intl.Collator): Food[] {
-  const words = fold(query).split(/\s+/).filter(Boolean);
+  const words = searchWords(query);
   const compare = collator ?? new Intl.Collator();
   return foods
-    .filter((food) => !food.hidden && words.every((word) => fold(food.name).includes(word)))
+    .filter((food) => {
+      if (food.hidden) return false;
+      const texts = foldings(food.name);
+      return words.every((word) => texts.some((text) => text.includes(word)));
+    })
     .sort((a, b) => compare.compare(a.name, b.name));
+}
+
+/**
+ * A built-in food as the sheet handles it: named in `lang`, with `source: 'catalog'` and the catalogue
+ * id, so an entry's snapshot points at the catalogue and "Save as a food" keeps the id.
+ */
+export function catalogAsFood(food: CatalogFood, lang: Lang): Food {
+  return {
+    id: food.id,
+    name: food.names[lang],
+    proteinPer100: food.proteinPer100,
+    ...(food.portionG ? { portionG: food.portionG } : {}),
+    source: 'catalog',
+  };
+}
+
+/** A built-in food by id, named in `lang`; undefined for any other id. */
+export function builtInFood(id: string, lang: Lang): Food | undefined {
+  const food = catalogFood(id);
+  return food && catalogAsFood(food, lang);
+}
+
+const wordsOf = (text: string) => text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/**
+ * How well a food matches the search words in one language, by its name and its tag words (`TAG_WORDS`):
+ * 0 when the name starts with the search as whole words, 1 when every word is a whole word of the name
+ * or a tag word, 2 when the name starts with the search, 3 when every word starts a word, 4 when every
+ * word is somewhere in them; null when a word is missing. So «сыр» puts «Гауда» (tag) ahead of
+ * «Сыровяленая ветчина», while a half-typed "gou" still finds Gouda.
+ */
+function matchRank(name: string, tags: string[], words: string[], phrase: string): number | null {
+  const names = foldings(name);
+  const texts = [...names, ...tags.flatMap(foldings)];
+  if (!words.every((word) => texts.some((text) => text.includes(word)))) return null;
+  const starts = names.filter((text) => text.startsWith(phrase));
+  if (starts.some((text) => !/^[\p{L}\p{N}]/u.test(text.slice(phrase.length)))) return 0;
+  const parts = texts.flatMap(wordsOf);
+  if (words.every((word) => parts.includes(word))) return 1;
+  if (starts.length) return 2;
+  return words.every((word) => parts.some((part) => part.startsWith(word))) ? 3 : 4;
+}
+
+/** How many built-in foods a search shows at most. */
+export const CATALOG_RESULTS = 30;
+
+/** How far a match only in another language ranks behind one in the interface language. */
+const OTHER_LANGUAGE = 5;
+
+/**
+ * Built-in foods matching a search, named in `lang`; none for an empty search. A food matches when
+ * every word is in its name or tag words in one of the three languages, so "quark" finds «Творог
+ * (кварк)», «творог» finds quark and «сыр» finds Gouda. A match in the interface language comes first,
+ * then one only in another language; within each, by `matchRank()`, and the catalogue's own order
+ * after that. Foods the user saved (`own`, by id) are left out: their copy is listed with the user's foods.
+ */
+export function searchCatalogFoods(query: string, lang: Lang, own: Food[] = [], limit = CATALOG_RESULTS): Food[] {
+  const words = searchWords(query);
+  if (!words.length) return [];
+  const phrase = words.join(' ');
+  const saved = new Set(own.filter((food) => !food.hidden).map((food) => food.id));
+  const found: { food: CatalogFood; rank: number; index: number }[] = [];
+  CATALOG_FOODS.forEach((food, index) => {
+    if (saved.has(food.id)) return;
+    let rank = matchRank(food.names[lang], tagWords(food, lang), words, phrase);
+    if (rank === null) {
+      for (const other of ['en', 'de', 'ru'] as const) {
+        if (other === lang) continue;
+        const there = matchRank(food.names[other], tagWords(food, other), words, phrase);
+        if (there !== null && (rank === null || there + OTHER_LANGUAGE < rank)) rank = there + OTHER_LANGUAGE;
+      }
+    }
+    if (rank !== null) found.push({ food, rank, index });
+  });
+  return found
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .slice(0, limit)
+    .map(({ food }) => catalogAsFood(food, lang));
 }
 
 /** What the food editor collects, as typed. */

@@ -9,7 +9,8 @@
   import { KEEP_COPIES, listCopies, restoreCopy, type SafetyCopy } from '../lib/db/safety';
   import { db } from '../lib/db/schema';
   import { nameOf } from '../lib/exercises.svelte';
-  import { locale, t, tn } from '../lib/i18n.svelte';
+  import { FOODS_SOURCE } from '../lib/catalog/foods';
+  import { locale, t, tn, tParts } from '../lib/i18n.svelte';
   import { install, promptInstall, showIOSInstallHint } from '../lib/install.svelte';
   import { live } from '../lib/live.svelte';
   import { go } from '../lib/router.svelte';
@@ -395,12 +396,32 @@
       <p class="hint small muted">{t('settings.app.iosHint')}</p>
     {/if}
     <p class="hint small muted">{t('settings.app.version', { version: `${version} · ${__BUILD__}` })}</p>
+    <p class="hint small muted credit">
+      {#each tParts('foods.credit.full') as part, i (i)}
+        {#if part.slot === 'citation'}
+          {FOODS_SOURCE.citation}
+        {:else if part.slot === 'doi'}
+          <a href={FOODS_SOURCE.doiUrl} target="_blank" rel="noopener noreferrer">{FOODS_SOURCE.doi}</a>
+        {:else if part.slot === 'license'}
+          <a href={FOODS_SOURCE.licenseUrl} target="_blank" rel="noopener noreferrer">{FOODS_SOURCE.license}</a>
+        {:else}
+          {part.text}
+        {/if}
+      {/each}
+    </p>
   </section>
 </div>
 
 <style>
   .hint {
     margin: 8px 4px 12px;
+  }
+  .credit {
+    overflow-wrap: anywhere;
+  }
+  .credit a {
+    color: inherit;
+    text-decoration: underline;
   }
   .full {
     width: 100%;

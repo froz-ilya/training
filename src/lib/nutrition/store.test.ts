@@ -1,10 +1,12 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { CATALOG_FOODS, catalogFood } from '../catalog/foods';
 import { db } from '../db/schema';
 import type { Food, ProteinEntry } from '../types';
 import { creatineRun, tapSlot } from './creatine';
 import {
   applyCreatineTap,
+  builtInFood,
   byTime,
   defaultAmount,
   deleteProteinEntry,
@@ -16,6 +18,7 @@ import {
   proteinIn,
   quickAdd,
   recentFoods,
+  searchCatalogFoods,
   searchFoods,
   setFoodHidden,
   saveFood,
@@ -122,6 +125,85 @@ describe('search and order', () => {
     expect(searchFoods(foods, 'hahnchen').map((f) => f.id)).toEqual(['b']);
     expect(searchFoods(foods, 'творог 5').map((f) => f.id)).toEqual(['c']);
     expect(searchFoods(foods, '').map((f) => f.id).sort()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('finds built-in foods in every language and names them in the interface language', () => {
+    const ru = searchCatalogFoods('quark', 'ru');
+    expect(ru.map((f) => f.id)).toContain('food-quark-lowfat');
+    expect(ru.find((f) => f.id === 'food-quark-lowfat')?.name).toBe('Творог (кварк) обезжиренный');
+    expect(searchCatalogFoods('творог', 'en').map((f) => f.id)).toContain('food-quark-lowfat');
+    expect(searchCatalogFoods('QUARK', 'de').map((f) => f.id)).toContain('food-quark-20');
+    expect(searchCatalogFoods('hahnchenbrust', 'en').map((f) => f.id)).toContain('food-chicken-breast-raw');
+    expect(searchCatalogFoods('гречка', 'de').map((f) => f.id)).toEqual(['food-buckwheat-dry', 'food-buckwheat-cooked']);
+    expect(searchCatalogFoods('  ', 'en')).toEqual([]);
+  });
+
+  it('ranks a match in the interface language first, a name that starts with the search before others', () => {
+    // "Quark 20 % …" starts with the search; in "Low-fat quark" it only starts a word.
+    const quark = searchCatalogFoods('quark', 'en').map((f) => f.id);
+    expect(quark.indexOf('food-quark-20')).toBeLessThan(quark.indexOf('food-quark-lowfat'));
+    // In German "Ei, roh" starts with "ei", ahead of names that only contain it, such as "Weißbrot".
+    const egg = searchCatalogFoods('ei', 'de').map((f) => f.id);
+    expect(egg[0]).toBe('food-egg');
+    // A Latin search in Russian still finds the food through its other names.
+    expect(searchCatalogFoods('tofu', 'ru')[0].id).toBe('food-tofu');
+  });
+
+  it('finds kinds of food by their tag words in every language', () => {
+    const cheeses = ['food-gouda', 'food-edam', 'food-cheddar', 'food-parmesan'];
+    for (const [query, lang] of [['cheese', 'en'], ['Käse', 'de'], ['сыр', 'ru'], ['kase', 'de'], ['сыр', 'en']] as const) {
+      const found = searchCatalogFoods(query, lang).map((f) => f.id);
+      for (const id of cheeses) expect(found, `${query} ${lang}`).toContain(id);
+    }
+    // «сыр» is also the start of «сырой»; whole-word cheeses still come first.
+    const ru = searchCatalogFoods('сыр', 'ru');
+    const tagged = CATALOG_FOODS.filter((food) => food.tags?.includes('cheese')).length;
+    expect(ru.slice(0, tagged).every((f) => catalogFood(f.id)?.tags?.includes('cheese'))).toBe(true);
+    expect(ru.map((f) => f.id)).toContain('food-chicken-breast-raw');
+    const chicken = searchCatalogFoods('курица', 'ru').map((f) => f.id);
+    expect(chicken).toContain('food-chicken-breast-raw');
+    expect(chicken).toContain('food-chicken-drumstick-grilled');
+    expect(searchCatalogFoods('gou', 'en')[0].id).toBe('food-gouda');
+    expect(searchCatalogFoods('сыр гауда', 'ru').map((f) => f.id)).toEqual(['food-gouda', 'food-gouda-light']);
+  });
+
+  it('reads ae, oe, ue and ss as ä, ö, ü and ß, and plain vowels too', () => {
+    for (const query of ['haehnchenbrust', 'hahnchenbrust', 'Hähnchenbrust']) {
+      expect(searchCatalogFoods(query, 'de').map((f) => f.id), query).toContain('food-chicken-breast-raw');
+    }
+    expect(searchCatalogFoods('suesskartoffel', 'de').map((f) => f.id)).toEqual(['food-sweet-potato-baked']);
+    expect(searchCatalogFoods('kuerbiskerne', 'de').map((f) => f.id)).toContain('food-pumpkin-seeds');
+    const own: Food[] = [{ id: 'x', name: 'Müsli mit Nüssen', proteinPer100: 10, source: 'own' }];
+    expect(searchFoods(own, 'muesli nuesse').map((f) => f.id)).toEqual(['x']);
+    expect(searchFoods(own, 'musli').map((f) => f.id)).toEqual(['x']);
+  });
+
+  it('turns a built-in food into one the sheet can log and save', () => {
+    const food = builtInFood('food-skyr', 'de');
+    expect(food).toEqual({ id: 'food-skyr', name: 'Skyr', proteinPer100: 10.4, portionG: 150, source: 'catalog' });
+    expect(builtInFood('food-own-thing', 'de')).toBeUndefined();
+    const row = entryFromFood(food as Food, { portions: 1 }, { date: '2026-03-05', time: '08:00', at: 1 });
+    expect(row?.food).toEqual({ id: 'food-skyr', label: 'Skyr', portions: 1 });
+    expect(row?.grams).toBe(15.6);
+  });
+
+  it('leaves out built-in foods the user saved, and caps the list', () => {
+    const saved: Food = { id: 'food-skyr', name: 'Mein Skyr', proteinPer100: 11, source: 'catalog' };
+    expect(searchCatalogFoods('skyr', 'de', [saved]).map((f) => f.id)).toEqual([]);
+    expect(searchCatalogFoods('skyr', 'de', [{ ...saved, hidden: true }]).map((f) => f.id)).toEqual(['food-skyr']);
+    expect(searchCatalogFoods('e', 'en').length).toBe(30);
+  });
+
+  it('brings back built-in foods used before, unless the user\'s own copy is there', () => {
+    const entries = [
+      entry({ at: 1, food: { id: 'food-skyr', label: 'Skyr' } }),
+      entry({ at: 2, food: { id: 'food-tofu', label: 'Tofu' } }),
+    ];
+    const lookup = (id: string) => builtInFood(id, 'en');
+    const copy: Food = { id: 'food-skyr', name: 'My skyr', proteinPer100: 11, source: 'catalog' };
+    expect(recentFoods(entries, [], 6, lookup).map((f) => f.name)).toEqual(['Tofu', 'Skyr']);
+    expect(recentFoods(entries, [copy], 6, lookup).map((f) => f.name)).toEqual(['Tofu', 'My skyr']);
+    expect(recentFoods(entries, []).map((f) => f.id)).toEqual([]);
   });
 
   it('orders a day by the time eaten', () => {

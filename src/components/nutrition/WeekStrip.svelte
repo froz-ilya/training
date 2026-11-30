@@ -1,16 +1,21 @@
 <script lang="ts">
   import { fmtDate } from '../../lib/dates';
-  import { t } from '../../lib/i18n.svelte';
+  import { fmtNumber, t } from '../../lib/i18n.svelte';
+  import { dotState } from '../../lib/nutrition/context';
   import type { DayProtein } from '../../lib/nutrition/protein';
+  import ProteinDot from './ProteinDot.svelte';
 
   /**
-   * Monday to Sunday, a dot a day: filled when the target was reached, half when close, a ring when
-   * logged under it or with no target, and an empty dot when nothing was logged. Never red: a day
-   * without entries is a day not logged, not a day without protein.
+   * Monday to Sunday, a dot a day (ProteinDot.svelte, the same as the Week screen's row). Today reads
+   * as so far until it reaches the target. Never red: a day without entries is a day not logged, not a
+   * day without protein.
    */
   let { days, selected, today, onpick }: { days: DayProtein[]; selected: string; today: string; onpick: (date: string) => void } = $props();
 
-  const stateText = (day: DayProtein) => t(`nutrition.state.${day.state}`);
+  function stateText(day: DayProtein): string {
+    const state = dotState(day, today);
+    return state === 'soFar' ? t('nutritionContext.state.soFar', { grams: fmtNumber(Math.round(day.grams)) }) : t(`nutrition.state.${state}`);
+  }
 </script>
 
 <div class="strip">
@@ -25,7 +30,8 @@
       aria-label={t('nutrition.week.day', { day: fmtDate(day.date, { weekday: 'long', day: 'numeric', month: 'long' }), state: stateText(day) })}
       onclick={() => onpick(day.date)}
     >
-      <span class="dot {day.state}" aria-hidden="true"></span>
+      <!-- A day still to come has no dot, only its name. -->
+      {#if day.date <= today}<ProteinDot state={dotState(day, today)} />{:else}<span class="spacer" aria-hidden="true"></span>{/if}
       <span class="name" aria-hidden="true">{name}</span>
     </button>
   {/each}
@@ -51,6 +57,10 @@
     font: inherit;
     cursor: pointer;
   }
+  .spacer {
+    width: 16px;
+    height: 16px;
+  }
   .day:disabled {
     opacity: 0.4;
     cursor: default;
@@ -63,23 +73,5 @@
     font-size: 12px;
     font-weight: 700;
     text-transform: capitalize;
-  }
-  .dot {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    box-shadow: inset 0 0 0 2px var(--surface-3);
-  }
-  .dot.reached {
-    background: var(--accent-bar);
-    box-shadow: none;
-  }
-  .dot.close {
-    background: linear-gradient(to top, var(--accent-bar) 50%, transparent 50%);
-    box-shadow: inset 0 0 0 2px var(--accent-bar);
-  }
-  .dot.under,
-  .dot.logged {
-    box-shadow: inset 0 0 0 2px var(--accent-bar);
   }
 </style>

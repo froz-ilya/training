@@ -5,10 +5,11 @@
   import TrendChart, { type TrendPoint } from '../components/progress/TrendChart.svelte';
   import { parseBodyKg, removeBodyWeight, saveBodyWeight, weightChangeText } from '../lib/bodyWeight';
   import { fmtKg } from '../lib/coach/text';
-  import { fmtDate, toISODate } from '../lib/dates';
+  import { daysBetween, fmtDate, toISODate } from '../lib/dates';
   import { db } from '../lib/db/schema';
   import { fmtNumber, t } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
+  import { creatineSince } from '../lib/nutrition/since.svelte';
   import { showToast } from '../lib/ui/dialogs.svelte';
   import type { BodyWeight } from '../lib/types';
 
@@ -19,6 +20,18 @@
   const points = $derived(entries.map((e): TrendPoint => ({ date: e.date, value: e.kg, label: fmtKg(e.kg) })));
 
   const today = toISODate();
+  /** About the first weeks of a creatine run, when the water it brings shows on the scales. */
+  const WATER_NOTE_DAYS = 56;
+  /** The start of the current creatine run, marked on the chart: the one place creatine meets a number here. */
+  const since = creatineSince();
+  const marks = $derived(since.value ? [{ date: since.value, label: t('nutritionContext.since', { date: fmtDate(since.value, { day: 'numeric', month: 'short' }) }) }] : []);
+  /** Dates of the marks drawn in the chart's current range. */
+  let shownMarks = $state<string[]>([]);
+  /**
+   * The water note belongs with the first weeks of a run: only while the mark is on the chart's range
+   * shown and the run started at most `WATER_NOTE_DAYS` ago.
+   */
+  const marked = $derived(!!since.value && shownMarks.includes(since.value) && daysBetween(since.value, today) <= WATER_NOTE_DAYS);
   let open = $state(false);
   /** The weigh-in being changed; null when adding one. */
   let editing = $state<BodyWeight | null>(null);
@@ -88,10 +101,13 @@
           <div class="card">
             <TrendChart
               {points}
+              {marks}
+              bind:shownMarks
               lineLabel={t('progress.weight')}
               format={(value) => fmtNumber(value)}
               summary={t('progress.weight.chartSummary', { value: fmtKg(latest.kg) })}
             />
+            {#if marked}<p class="muted small water">{t('nutritionContext.water')}</p>{/if}
           </div>
         </div>
       {/if}
@@ -152,6 +168,9 @@
   }
   .list-item b {
     font-variant-numeric: tabular-nums;
+  }
+  .water {
+    margin: 10px 0 0;
   }
   .note {
     margin: 8px 4px 0;

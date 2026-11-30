@@ -5,10 +5,12 @@
   import FoodForm from './FoodForm.svelte';
   import { toISODate } from '../../lib/dates';
   import { db } from '../../lib/db/schema';
-  import { locale, t } from '../../lib/i18n.svelte';
+  import { FOODS_SOURCE } from '../../lib/catalog/foods';
+  import { i18n, locale, t, tParts } from '../../lib/i18n.svelte';
   import { live } from '../../lib/live.svelte';
   import {
     addProteinEntry,
+    builtInFood,
     defaultAmount,
     deleteProteinEntry,
     editedEntry,
@@ -21,17 +23,20 @@
     proteinIn,
     recentFoods,
     saveProteinEntry,
+    searchCatalogFoods,
     searchFoods,
     timeOf,
   } from '../../lib/nutrition/store';
-  import { entryLabel, fmtG, whenLabel } from '../../lib/nutrition/text';
+  import { entryLabel, fmtG, foodFacts, whenLabel } from '../../lib/nutrition/text';
   import { confirmAction, showToast } from '../../lib/ui/dialogs.svelte';
   import { writeFailed } from '../../lib/nutrition/failed';
   import type { Food, ProteinEntry } from '../../lib/types';
 
   /**
-   * The add sheet (docs/plan-nutrition.md, N1): recent foods, a search over the user's foods, an
-   * amount in grams of food or portions with the protein it comes to, and "Just grams". The day
+   * The add sheet (docs/plan-nutrition.md, N1, N2): recent foods, a search over the user's foods and
+   * then the built-in ones (src/lib/catalog/foods.ts), an amount in grams of food or portions with the
+   * protein it comes to, and "Just grams". A built-in food works like an own one, and "Save as a food"
+   * copies it into the user's foods with its catalogue id. The day
    * defaults to `date` and the time to now; the chip changes both. With `entry` it edits that entry.
    */
   let {
@@ -67,6 +72,8 @@
   let unit = $state<'grams' | 'portions'>('grams');
   let amount = $state('');
   let newFood = $state(false);
+  /** A built-in food being saved as the user's own; none for a new food. */
+  let copyOf = $state<Food | undefined>(undefined);
 
   // Starts afresh each time it opens.
   $effect.pre(() => {
@@ -81,14 +88,20 @@
       justGrams = entry ? fieldNumber(entry.grams) : '';
       picked = null;
       newFood = false;
+      copyOf = undefined;
     });
   });
 
   const visible = $derived((foods.value ?? []).filter((food) => !food.hidden));
-  const recent = $derived(recentFoods(entries.value ?? [], visible));
+  const recent = $derived(recentFoods(entries.value ?? [], visible, 6, (id) => builtInFood(id, i18n.lang)));
   const collator = $derived(new Intl.Collator(locale()));
   const matches = $derived(searchFoods(visible, query, collator));
+  const builtIn = $derived(searchCatalogFoods(query, i18n.lang, visible));
   const searching = $derived(query.trim().length > 0);
+  /** The user's foods that match, or all of them past the recent ones when there's no search. */
+  const showOwn = $derived(searching ? matches.length > 0 : visible.length > recent.length);
+  /** A built-in food the user hasn't saved: it can be copied into their foods. */
+  const canCopy = $derived(!!picked && picked.source === 'catalog' && !visible.some((food) => food.id === picked?.id));
 
   const grams = $derived(parseProteinGrams(justGrams));
   const amountValue = $derived(parseAmount(amount, unit === 'portions' ? MAX_PORTIONS : MAX_FOOD_G));
@@ -174,15 +187,41 @@
 
   function saved(food: Food) {
     newFood = false;
+    copyOf = undefined;
     query = '';
     pick(food);
   }
+
+  function saveCopy() {
+    if (!picked) return;
+    copyOf = $state.snapshot(picked) as Food;
+    newFood = true;
+  }
+
+  function back() {
+    newFood = false;
+    copyOf = undefined;
+  }
 </script>
+
+{#snippet credit()}
+  <p class="muted small credit">
+    {#each tParts('foods.credit.short') as part, i (i)}
+      {#if part.slot === 'source'}
+        <a href={FOODS_SOURCE.doiUrl} target="_blank" rel="noopener noreferrer">{FOODS_SOURCE.short}</a>
+      {:else if part.slot === 'license'}
+        <a href={FOODS_SOURCE.licenseUrl} target="_blank" rel="noopener noreferrer">{FOODS_SOURCE.license}</a>
+      {:else}
+        {part.text}
+      {/if}
+    {/each}
+  </p>
+{/snippet}
 
 <Sheet bind:open title={entry ? t('nutrition.add.edit') : newFood ? t('nutrition.food.new') : t('nutrition.add.title')} tall={!entry && !newFood}>
   {#if newFood}
-    <FoodForm name={query.trim()} onsaved={saved} />
-    <button class="btn btn-ghost btn-block back" type="button" onclick={() => (newFood = false)}>{t('common.back')}</button>
+    <FoodForm food={copyOf} copy={!!copyOf} name={query.trim()} onsaved={saved} />
+    <button class="btn btn-ghost btn-block back" type="button" onclick={back}>{t('common.back')}</button>
   {:else}
     <div class="stack">
       <div class="when">
@@ -240,6 +279,10 @@
             {/if}
           </p>
           <button type="button" class="btn btn-primary btn-block" disabled={foodProtein === null || !canSaveWhen || saving} onclick={addFood}>{t('common.add')}</button>
+          {#if canCopy}
+            <button type="button" class="btn btn-ghost btn-block" onclick={saveCopy}>{t('nutrition.add.saveFood')}</button>
+            {@render credit()}
+          {/if}
         </div>
       {:else}
         <form class="grams" onsubmit={addGrams}>
@@ -257,7 +300,7 @@
       {#if !entry && !picked}
         <div class="search">
           <Icon name="search" size={18} />
-          <input class="input" type="search" autocomplete="off" aria-label={t('nutrition.add.search')} placeholder={t('nutrition.add.search')} bind:value={query} />
+          <input class="input" type="search" autocomplete="off" aria-label={t('foods.search')} placeholder={t('foods.search')} bind:value={query} />
         </div>
 
         {#if !searching && recent.length}
@@ -274,24 +317,40 @@
           </div>
         {/if}
 
-        {#if searching || visible.length > recent.length}
+        {#if showOwn}
           <div>
             <div class="label">{t('nutrition.add.foods')}</div>
-            {#if matches.length}
-              <div class="list">
-                {#each matches as food (food.id)}
-                  <button type="button" class="list-item" onclick={() => pick(food)}>
-                    <span class="grow title">{food.name}</span>
-                    <Icon name="plus" size={18} />
-                  </button>
-                {/each}
-              </div>
-            {:else}
-              <p class="muted small note">{t('nutrition.add.noMatch')}</p>
-            {/if}
+            <div class="list">
+              {#each matches as food (food.id)}
+                <button type="button" class="list-item" onclick={() => pick(food)}>
+                  <span class="grow title">{food.name}</span>
+                  <Icon name="plus" size={18} />
+                </button>
+              {/each}
+            </div>
           </div>
-        {:else if !visible.length}
+        {:else if searching && !builtIn.length}
+          <p class="muted small note">{t('foods.noMatch')}</p>
+        {:else if !searching && !visible.length}
           <p class="muted small note">{t('nutrition.add.noFoods')}</p>
+        {/if}
+
+        {#if builtIn.length}
+          <div>
+            <div class="label">{t('foods.builtIn')}</div>
+            <div class="list">
+              {#each builtIn as food (food.id)}
+                <button type="button" class="list-item" onclick={() => pick(food)}>
+                  <span class="grow body">
+                    <span class="title">{food.name}</span>
+                    <span class="sub">{foodFacts(food)}</span>
+                  </span>
+                  <Icon name="plus" size={18} />
+                </button>
+              {/each}
+            </div>
+            {@render credit()}
+          </div>
         {/if}
 
         <button type="button" class="btn btn-ghost btn-block" onclick={() => (newFood = true)}>
@@ -380,5 +439,18 @@
   }
   .back {
     margin-top: 8px;
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+  }
+  .credit {
+    margin: 6px 4px 0;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .credit a {
+    color: inherit;
+    text-decoration: underline;
   }
 </style>

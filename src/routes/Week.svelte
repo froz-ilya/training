@@ -1,6 +1,7 @@
 <script lang="ts">
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
+  import WeekNutritionRows from '../components/nutrition/WeekNutritionRows.svelte';
   import NextWorkoutCard, { type WorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
   import { loadWeek, loadWeekPlan } from '../lib/coach/data';
   import { isEmptyWeek } from '../lib/coach/planView';
@@ -10,6 +11,7 @@
   import { live } from '../lib/live.svelte';
   import { go } from '../lib/router.svelte';
   import { settings } from '../lib/settings.svelte';
+  import { today } from '../lib/today.svelte';
   import { typeTitle } from '../lib/workout/title';
   import type { StripDay } from '../lib/coach/week';
   import type { BodyRegion } from '../lib/types';
@@ -73,16 +75,20 @@
         </button>
       </div>
 
-      <ol class="card strip" aria-label={t('week.strip')}>
-        {#each view.strip as day (day.date)}
-          <li class="day" class:trained={day.trained} class:today={day.today} class:ahead={day.ahead} aria-label={dayLabel(day)}>
-            <span class="weekday" aria-hidden="true">{fmtDate(day.date, { weekday: 'short' })}</span>
-            <span class="num" aria-hidden="true">
-              {#if day.trained}<Icon name="check" size={16} />{:else}{fmtDate(day.date, { day: 'numeric' })}{/if}
-            </span>
-          </li>
-        {/each}
-      </ol>
+      <div class="card strip-card">
+        <ol class="strip" aria-label={t('week.strip')}>
+          {#each view.strip as day (day.date)}
+            <li class="day" class:trained={day.trained} class:today={day.today} class:ahead={day.ahead} aria-label={dayLabel(day)}>
+              <span class="weekday" aria-hidden="true">{fmtDate(day.date, { weekday: 'short' })}</span>
+              <span class="num" aria-hidden="true">
+                {#if day.trained}<Icon name="check" size={16} />{:else}{fmtDate(day.date, { day: 'numeric' })}{/if}
+              </span>
+            </li>
+          {/each}
+        </ol>
+        <!-- Protein and creatine next to the week, never feeding it (docs/plan-nutrition.md, N4). -->
+        <WeekNutritionRows dates={view.strip.map((day) => day.date)} today={today.date} />
+      </div>
 
       {#if active.value}
         <a class="card pressable resume" href="#/workout/{active.value.id}">
@@ -201,12 +207,15 @@
     color: var(--text);
     cursor: pointer;
   }
+  .strip-card {
+    padding: 10px 8px;
+  }
   .strip {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
     gap: 4px;
     margin: 0;
-    padding: 10px 8px;
+    padding: 0;
     list-style: none;
   }
   .day {

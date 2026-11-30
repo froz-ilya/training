@@ -9,7 +9,7 @@ import { groupEntries } from '../workout/entries';
 import { groupWork } from '../workout/title';
 import { gymOf } from '../gyms';
 import { atGym, currentGym, gymOfMachine, isPrimaryKey, keyOf, machineIndex, machineOf, primaryKey, rowOf, type MachineIndex } from '../machines';
-import type { CustomExercise, Exercise, ExerciseNote, GearAnswer, Gym, Load, Machine, Workout, WorkoutSet, WorkoutStatus } from '../types';
+import type { CustomExercise, Exercise, ExerciseNote, GearAnswer, Gym, Load, Machine, PlanEdit, PlanWeek, Workout, WorkoutSet, WorkoutStatus } from '../types';
 
 /**
  * Every change is written to IndexedDB as it happens, so closing the app mid-workout loses nothing.
@@ -65,6 +65,8 @@ export function restoreSnapshot(snapshot: Snapshot): Promise<void> {
 export interface NewWorkout {
   date?: string;
   status?: WorkoutStatus;
+  /** The plan slot it's started from (Plan mode). */
+  slot?: string;
 }
 
 export async function createWorkout(init: NewWorkout = {}): Promise<string> {
@@ -81,6 +83,7 @@ export async function createWorkout(init: NewWorkout = {}): Promise<string> {
   // The gym the user picked. With none picked the workout reads by date, which gives the same gym,
   // and one that points at no gym reads by date too (gymOf()).
   if (settings.gymId) workout.gymId = settings.gymId;
+  if (init.slot) workout.slot = init.slot;
   await db.workouts.add(workout);
   return workout.id;
 }
@@ -163,6 +166,8 @@ export function repeatWorkout(id: string): Promise<string> {
 export interface WorkoutPlan {
   /** `machineId`: the machine the plan was worked out for, when it isn't the primary one. */
   exercises: { exerciseId: string; sets: PlannedSet[]; machineId?: string }[];
+  /** The plan slot it comes from (Plan mode): stored on the workout, as a fact. */
+  slot?: string;
 }
 
 export type PlannedSet = Pick<WorkoutSet, 'kind' | 'weightKg' | 'reps' | 'seconds' | 'level' | 'failure' | 'extra'>;
@@ -185,7 +190,7 @@ function planRows({ machineId, ...base }: RowBase, sets: PlannedSet[]): WorkoutS
 
 export function createFromPlan(plan: WorkoutPlan, status: 'active' | 'planned'): Promise<string> {
   return db.transaction('rw', db.workouts, db.sets, async () => {
-    const id = await createWorkout({ status });
+    const id = await createWorkout({ status, ...(plan.slot && { slot: plan.slot }) });
     const date = (await db.workouts.get(id))?.date ?? toISODate();
     await db.sets.bulkAdd(
       plan.exercises.flatMap((exercise, entry) =>
@@ -889,4 +894,56 @@ export async function quickCustomExercise(name: string): Promise<string> {
   };
   await db.customExercises.add(exercise);
   return exercise.id;
+}
+
+// ---------- Plan weeks ----------
+
+/** The user's choices for the week starting `week` (a Monday): none stored yet reads as no choices. */
+export async function loadPlanWeek(week: string): Promise<PlanWeek> {
+  return (await db.planWeeks.get(week)) ?? { week, edits: [] };
+}
+
+const sameEdit = (a: PlanEdit, b: PlanEdit) => a.kind === b.kind && a.slot === b.slot && a.exerciseId === b.exerciseId;
+
+/** Picks an option for the week: its number of workouts, and with a pinned count its length. None = the recommended one. */
+export function choosePlanOption(week: string, choice: { slots?: number; minutes?: number }): Promise<void> {
+  return db.transaction('rw', db.planWeeks, async () => {
+    const { slots: _, minutes: __, ...row } = await loadPlanWeek(week);
+    await db.planWeeks.put({ ...row, ...(choice.slots !== undefined && { slots: choice.slots }), ...(choice.minutes !== undefined && { minutes: choice.minutes }) });
+  });
+}
+
+/**
+ * Adds a change to this week's plan. The same change again replaces the earlier one (a second swap
+ * of an item keeps the latest). A change to something an earlier one put there changes that one
+ * instead: removing an item the user added takes the add back, adding back an item the user removed
+ * takes the remove back, removing an item swapped in removes the item it replaced, and swapping it
+ * again swaps the item it replaced (back to it: no swap).
+ */
+export function addPlanEdit(week: string, edit: PlanEdit): Promise<void> {
+  return db.transaction('rw', db.planWeeks, async () => {
+    const row = await loadPlanWeek(week);
+    const here = (e: PlanEdit) => e.slot === edit.slot;
+    const added = edit.kind === 'remove' && row.edits.find((e) => here(e) && e.kind === 'add' && e.exerciseId === edit.exerciseId);
+    const removed = edit.kind === 'add' && row.edits.find((e) => here(e) && e.kind === 'remove' && e.exerciseId === edit.exerciseId);
+    const swappedIn = edit.kind !== 'add' && row.edits.find((e) => here(e) && e.kind === 'swap' && e.with === edit.exerciseId);
+    let edits: PlanEdit[];
+    if (added || removed) edits = row.edits.filter((e) => e !== (added || removed));
+    else if (swappedIn && swappedIn.kind === 'swap') {
+      const rest = row.edits.filter((e) => e !== swappedIn);
+      const original = swappedIn.exerciseId;
+      const instead: PlanEdit | undefined =
+        edit.kind === 'remove' ? { kind: 'remove', slot: edit.slot, exerciseId: original } : edit.kind === 'swap' && edit.with !== original ? { ...edit, exerciseId: original } : undefined;
+      edits = instead ? [...rest.filter((e) => !sameEdit(e, instead)), instead] : rest;
+    } else edits = [...row.edits.filter((e) => !sameEdit(e, edit)), edit];
+    await db.planWeeks.put({ ...row, edits });
+  });
+}
+
+/** Takes a change to this week's plan back. */
+export function removePlanEdit(week: string, edit: PlanEdit): Promise<void> {
+  return db.transaction('rw', db.planWeeks, async () => {
+    const row = await db.planWeeks.get(week);
+    if (row) await db.planWeeks.put({ ...row, edits: row.edits.filter((e) => !sameEdit(e, edit)) });
+  });
 }

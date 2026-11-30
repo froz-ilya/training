@@ -1,0 +1,295 @@
+import { describe, expect, it } from 'vitest';
+import { difficultyPoints } from '../catalog/difficulty';
+import { CATALOG } from '../catalog/exercises';
+import { regionsOf } from '../catalog/regions';
+import { catalogs } from '../i18n/messages';
+import type { Exercise } from '../types';
+import { NO_GEAR } from './gym';
+import { NO_LIMITS } from './limits';
+import type { RotationWorkout } from './next';
+import { MAX_SLOT_EXERCISES, planWeek, POINTS_ROOM, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
+import { chosenOption, weekState, type DoneWorkout, type WeekPlanInput } from './weekPlan';
+
+/** All data here is invented. */
+const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
+const get = (id: string) => exercises.get(id)!;
+const PUSH = ['barbell-bench-press', 'incline-dumbbell-press', 'cable-pushdown', 'lateral-raise'];
+const PULL = ['lat-pulldown', 'seated-cable-row', 'dumbbell-curl', 'face-pull'];
+const LEGS = ['barbell-squat', 'leg-press', 'lying-leg-curl', 'standing-calf-raise'];
+const DATES = ['2026-03-02', '2026-03-04', '2026-03-06', '2026-03-09', '2026-03-11', '2026-03-13', '2026-03-16', '2026-03-18', '2026-03-20'];
+/** The week of Monday 2026-03-23. */
+const MONDAY = '2026-03-23';
+const day = (n: number) => `2026-03-${String(23 + n).padStart(2, '0')}`;
+
+const before: RotationWorkout[] = DATES.map((date, i) => {
+  const ids = [PUSH, PULL, LEGS][i % 3];
+  return { id: `w${i}`, date, exerciseIds: ids, workSets: Object.fromEntries(ids.map((id) => [id, 3])), minutes: 50 };
+});
+
+function planned(over: Partial<PlannerInput> = {}): PlannedWeek {
+  return planWeek({
+    today: MONDAY,
+    exercises,
+    workouts: before,
+    goals: {},
+    limits: NO_LIMITS,
+    gear: NO_GEAR,
+    avoid: new Set(),
+    days: { min: 3, max: 3, more: false },
+    maxMinutes: 90,
+    split: 'auto',
+    minutesPerSet: 3,
+    usualPoints: 10,
+    ...over,
+  });
+}
+
+const THREE = planned();
+/** Two core days and one in reserve. */
+const RESERVE = planned({ days: { min: 2, max: 3, more: false } });
+
+/** A finished workout doing what `slot` planned, with its sets. */
+function doing(slot: PlanSlot, date: string, id: string, stored?: string): DoneWorkout {
+  const workSets = Object.fromEntries(slot.items.map((item) => [item.exerciseId, item.sets]));
+  return { id, date, exerciseIds: slot.items.map((item) => item.exerciseId), workSets, ...(stored && { slot: stored }) };
+}
+
+function state(today: string, done: DoneWorkout[], over: Partial<WeekPlanInput> = {}) {
+  return weekState({ today, exercises, planned: THREE, workouts: [...before, ...done], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10, ...over });
+}
+
+const slotsOf = (p: PlannedWeek, n = p.recommended) => p.options[n].plan;
+const statuses = (s: ReturnType<typeof weekState>) => s.slots.map((slot) => `${slot.letter}:${slot.status}`);
+
+describe('through the week', () => {
+  it('on Monday with nothing done: every core slot open, the first next', () => {
+    const s = state(MONDAY, []);
+    expect(s.week).toBe(MONDAY);
+    expect(statuses(s)).toEqual(['A:next', 'B:open', 'C:open']);
+    expect(s.next).toBe('A');
+    expect(s.daysLeft).toBe(7);
+    expect(s.extra).toEqual([]);
+  });
+
+  it('a workout started from a slot is that slot, whatever it trained', () => {
+    const [a, b] = slotsOf(THREE);
+    const s = state(day(1), [doing(a, MONDAY, 'x1', 'B')]);
+    expect(s.slots[1]).toMatchObject({ status: 'done', workoutId: 'x1', matched: 'slot' });
+    expect(s.next).toBe('A');
+    expect(b.letter).toBe('B');
+  });
+
+  it('a workout done by hand is matched to the open slot it has most in common with', () => {
+    const [, b] = slotsOf(THREE);
+    // An empty start, then mostly what B plans, in another order and with a set less each.
+    const byHand = doing(b, MONDAY, 'x1');
+    byHand.workSets = Object.fromEntries(Object.entries(byHand.workSets).map(([id, n]) => [id, Math.max(1, n - 1)]));
+    byHand.exerciseIds.reverse();
+    const s = state(day(1), [byHand]);
+    expect(s.slots[1]).toMatchObject({ status: 'done', workoutId: 'x1', matched: 'closest' });
+    expect(s.next).toBe('A');
+    // A second like it goes to the closest slot still open, not the done one.
+    const again = state(day(2), [byHand, { ...byHand, id: 'x2', date: day(1) }]);
+    expect(again.slots.filter((slot) => slot.status === 'done').map((slot) => slot.workoutId).sort()).toEqual(['x1', 'x2']);
+  });
+
+  it('a workout with nothing in common with any slot is extra', () => {
+    const odd: DoneWorkout = { id: 'x1', date: MONDAY, exerciseIds: ['custom-sled'], workSets: { 'custom-sled': 3 } };
+    const s = state(day(1), [odd]);
+    expect(s.extra).toEqual(['x1']);
+    expect(s.next).toBe('A');
+  });
+
+  it('doing more than planned: workouts past the slots are extra, and nothing is next', () => {
+    const [a, b, c] = slotsOf(THREE);
+    const done = [doing(a, MONDAY, 'x1', 'A'), doing(b, day(1), 'x2', 'B'), doing(c, day(3), 'x3', 'C'), doing(a, day(4), 'x4')];
+    const s = state(day(5), done);
+    expect(statuses(s)).toEqual(['A:done', 'B:done', 'C:done']);
+    expect(s.extra).toEqual(['x4']);
+    expect(s.next).toBeUndefined();
+  });
+
+  it('a missed slot is no debt: the next workout takes its main lifts in place of its isolation work', () => {
+    // Saturday with nothing done: two days left for three core slots.
+    const s = state(day(5), []);
+    expect(s.daysLeft).toBe(2);
+    expect(statuses(s)).toEqual(['A:next', 'B:open', 'C:missed']);
+    const next = s.slots[0];
+    const moved = next.items.filter((item) => item.reason.code === 'moved');
+    expect(moved.length).toBeGreaterThan(0);
+    const missedMains = slotsOf(THREE)[2].items.filter((item) => item.main).map((item) => item.exerciseId);
+    for (const item of moved) {
+      expect(missedMains).toContain(item.exerciseId);
+      expect(item.reason).toMatchObject({ code: 'moved', from: 'C' });
+      expect(item.main).toBe(true);
+    }
+    // Within its limits, main lifts first, and no region led twice.
+    expect(next.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
+    expect(next.sets * 3).toBeLessThanOrEqual(90);
+    expect(next.points).toBeLessThanOrEqual(10 + POINTS_ROOM);
+    expect(next.points).toBe(next.items.reduce((sum, item) => sum + difficultyPoints(get(item.exerciseId)), 0));
+    const mains = next.items.filter((item) => item.main);
+    expect(next.items.slice(0, mains.length)).toEqual(mains);
+    const led = mains.map((item) => regionsOf(get(item.exerciseId)).main[0]);
+    expect(new Set(led).size).toBe(led.length);
+    // What it gave up was isolation work only.
+    const kept = new Set(next.items.map((item) => item.exerciseId));
+    for (const item of slotsOf(THREE)[0].items) if (item.main) expect(kept.has(item.exerciseId)).toBe(true);
+  });
+
+  it('with the last day done, the week has nothing next and the rest is missed', () => {
+    const [a] = slotsOf(THREE);
+    const s = state(day(6), [doing(a, day(6), 'x1', 'A')]);
+    expect(s.daysLeft).toBe(0);
+    expect(s.next).toBeUndefined();
+    expect(statuses(s)).toEqual(['A:done', 'B:missed', 'C:missed']);
+  });
+
+  it('a new week starts clean: last week’s workouts and slots count for nothing', () => {
+    const [a, b, c] = slotsOf(THREE);
+    const lastWeek = [doing(a, MONDAY, 'x1', 'A'), doing(b, day(2), 'x2', 'B'), doing(c, day(4), 'x3', 'C')];
+    const s = state('2026-03-30', lastWeek);
+    expect(s.week).toBe('2026-03-30');
+    expect(statuses(s)).toEqual(['A:next', 'B:open', 'C:open']);
+    expect(s.extra).toEqual([]);
+    expect(s.short).toEqual(state(MONDAY, []).short);
+  });
+
+  it('reserve slots top up what’s short, and doing more than planned closes them early', () => {
+    const choice = { slots: 3 };
+    const option = chosenOption(RESERVE, choice);
+    const plan = RESERVE.options[option].plan;
+    const reserve = plan.find((slot) => !slot.core)!;
+    expect(reserve).toBeDefined();
+    const open = weekState({ today: MONDAY, exercises, planned: RESERVE, choice, workouts: before, minutesPerSet: 3, maxMinutes: 90, usualPoints: 10 });
+    const fresh = open.slots.find((slot) => slot.letter === reserve.letter)!;
+    expect(fresh.status).toBe('open');
+    for (const item of fresh.items) expect(item.reason.code).toBe('topUp');
+    // Only the core days done: the reserve still tops up what they don't train.
+    const core = plan.filter((slot) => slot.core);
+    const asPlanned = weekState({ today: day(3), exercises, planned: RESERVE, choice, workouts: [...before, ...core.map((slot, i) => doing(slot, day(i), `x${i}`, slot.letter))], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10 });
+    expect(asPlanned.next).toBe(reserve.letter);
+    // Both core days done with the reserve's work in them too, and more sets of everything: nothing is left to top up.
+    const big = (slot: PlanSlot, date: string, id: string): DoneWorkout => {
+      const w = doing({ ...slot, items: [...slot.items, ...reserve.items] }, date, id, slot.letter);
+      w.workSets = Object.fromEntries(Object.entries(w.workSets).map(([ex, n]) => [ex, n * 2]));
+      return w;
+    };
+    const done = weekState({ today: day(3), exercises, planned: RESERVE, choice, workouts: [...before, ...core.map((slot, i) => big(slot, day(i), `x${i}`))], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10 });
+    expect(done.slots.find((slot) => slot.letter === reserve.letter)!.status).toBe('closed');
+    expect(done.next).toBeUndefined();
+    expect(done.short).toEqual([]);
+  });
+
+  it('the next workout puts what worked hard yesterday last, with why', () => {
+    const [a, b] = slotsOf(THREE);
+    // Yesterday, started from A, with leg presses on top: the quads are still recovering today.
+    const yesterday: DoneWorkout = { ...doing(a, MONDAY, 'x1', 'A') };
+    yesterday.workSets = { ...yesterday.workSets, 'leg-press': 4 };
+    const s = state(day(1), [yesterday]);
+    expect(s.next).toBe('B');
+    const next = s.slots[1];
+    const recovering = next.items.filter((item) => item.reason.code === 'recovering');
+    const rest = next.items.filter((item) => item.reason.code !== 'recovering');
+    expect(recovering.length).toBeGreaterThan(0);
+    expect(rest.length).toBeGreaterThan(0);
+    expect(next.items).toEqual([...rest, ...recovering]);
+    for (const item of recovering) {
+      expect(item.reason).toMatchObject({ days: 1 });
+      expect(regionsOf(get(item.exerciseId)).main).toContain((item.reason as { region: string }).region);
+    }
+    expect(recovering.map((item) => item.exerciseId)).toContain('barbell-squat');
+    expect(new Set(next.items.map((item) => item.exerciseId))).toEqual(new Set(b.items.map((item) => item.exerciseId)));
+  });
+
+  it('is the same for the same inputs, whatever order the workouts come in', () => {
+    const [a, b] = slotsOf(THREE);
+    const done = [doing(a, MONDAY, 'x1'), doing(b, day(1), 'x2')];
+    const one = state(day(2), done);
+    const two = weekState({ today: day(2), exercises, planned: planned(), workouts: [...done].reverse().concat([...before].reverse()), minutesPerSet: 3, maxMinutes: 90, usualPoints: 10 });
+    expect(two).toEqual(one);
+  });
+
+  it('follows the option the user picked, else the recommended one', () => {
+    expect(chosenOption(RESERVE)).toBe(RESERVE.recommended);
+    expect(RESERVE.options[chosenOption(RESERVE, { slots: 3 })].slots).toBe(3);
+    expect(chosenOption(RESERVE, { slots: 5 })).toBe(RESERVE.recommended);
+    const pinned = planned({ days: { min: 3, max: 3, more: false, pinned: 3 } });
+    const shortest = pinned.options[0];
+    expect(chosenOption(pinned, { minutes: shortest.minutes })).toBe(0);
+  });
+
+  it('a picked count whose length the plan no longer has keeps the closest length, or the recommended one', () => {
+    const pinned = planned({ days: { min: 3, max: 3, more: false, pinned: 3 } });
+    expect(pinned.options.length).toBeGreaterThan(1);
+    expect(chosenOption(pinned, { slots: 3 })).toBe(pinned.recommended);
+    expect(chosenOption(pinned, { slots: 3, minutes: pinned.options[0].minutes - 1 })).toBe(0);
+    expect(chosenOption(pinned, { slots: 3, minutes: 1000 })).toBe(pinned.options.length - 1);
+  });
+
+  it('a missed slot’s main lift the user removed from the next slot stays out of it', () => {
+    const moved = state(day(5), []).slots[0].items.filter((item) => item.reason.code === 'moved');
+    expect(moved.length).toBeGreaterThan(0);
+    const edits = moved.map((item) => ({ kind: 'remove' as const, slot: 'A', exerciseId: item.exerciseId }));
+    const next = state(day(5), [], { choice: { edits } }).slots[0];
+    for (const item of moved) expect(next.items.map((i) => i.exerciseId)).not.toContain(item.exerciseId);
+  });
+
+  it('every item has a reason the interface can say, in every language', () => {
+    const s = state(day(5), []);
+    for (const slot of s.slots) {
+      for (const item of slot.items) {
+        const code = item.reason.code;
+        const key = code === 'short' || code === 'recovering' ? `planner.reason.${code}.other` : code === 'sometimes' ? 'planner.reason.sometimes' : `planner.reason.${code}`;
+        for (const lang of ['en', 'de', 'ru'] as const) expect(catalogs[lang][key as keyof typeof catalogs.en]).toBeTruthy();
+      }
+    }
+    for (const status of ['done', 'next', 'missed', 'closed']) expect(catalogs.de[`planner.slot.${status}` as keyof typeof catalogs.de]).toBeTruthy();
+  });
+});
+
+describe('this week’s edits', () => {
+  const base = slotsOf(THREE);
+  const filler = (slot: PlanSlot) => slot.items.find((item) => !item.main)!;
+
+  it('a removed item stays out of its slot for the week, and the slot fills around it', () => {
+    const out = filler(base[0]);
+    const edited = planned({ edits: [{ kind: 'remove', slot: 'A', exerciseId: out.exerciseId }] });
+    const a = slotsOf(edited)[0];
+    expect(a.items.map((item) => item.exerciseId)).not.toContain(out.exerciseId);
+    expect(a.items.length).toBeGreaterThanOrEqual(base[0].items.length - 1);
+  });
+
+  it('a swap takes the item’s place with the same sets', () => {
+    const out = filler(base[0]);
+    const pick = CATALOG.find((e) => !base[0].items.some((item) => item.exerciseId === e.id) && regionsOf(e).main.includes(regionsOf(get(out.exerciseId)).main[0]) && !e.compound)!;
+    const edited = planned({ edits: [{ kind: 'swap', slot: 'A', exerciseId: out.exerciseId, with: pick.id }] });
+    const item = slotsOf(edited)[0].items.find((i) => i.exerciseId === pick.id)!;
+    expect(item).toMatchObject({ sets: out.sets, reason: { code: 'swapped', instead: out.exerciseId } });
+    expect(slotsOf(edited)[0].items.map((i) => i.exerciseId)).not.toContain(out.exerciseId);
+  });
+
+  it('an add counts like a lock; one that can’t be planned now is held with why', () => {
+    const edited = planned({
+      edits: [
+        { kind: 'add', slot: 'B', exerciseId: 'hammer-curl' },
+        { kind: 'add', slot: 'B', exerciseId: 'nothing-like-it' },
+      ],
+      avoid: new Set(['dips']),
+    });
+    const b = slotsOf(edited)[1];
+    expect(b.items.find((item) => item.exerciseId === 'hammer-curl')?.reason).toEqual({ code: 'added' });
+    expect(b.held).toContainEqual({ exerciseId: 'nothing-like-it', why: 'unknown' });
+    const avoided = planned({ avoid: new Set(['dips']), edits: [{ kind: 'swap', slot: 'A', exerciseId: filler(base[0]).exerciseId, with: 'dips' }] });
+    expect(slotsOf(avoided)[0].held).toContainEqual({ exerciseId: 'dips', why: 'avoided' });
+  });
+
+  it('a lock removed for the week stays out that week only', () => {
+    const lock = { slot: 'C', exerciseId: 'hammer-curl' };
+    const locked = slotsOf(planned({ locks: [lock] }))[2];
+    expect(locked.items.find((item) => item.exerciseId === 'hammer-curl')?.reason).toEqual({ code: 'locked' });
+    const removed = slotsOf(planned({ locks: [lock], edits: [{ kind: 'remove', ...lock }] }))[2];
+    expect(removed.items.map((item) => item.exerciseId)).not.toContain('hammer-curl');
+    expect(removed.held).toEqual([]);
+  });
+});

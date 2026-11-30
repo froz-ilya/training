@@ -5,7 +5,7 @@ import { droppedRows, normalizeTables, readAllTables, readInstalled, replaceAllT
 import { fmtDate, toISODate } from '../dates';
 import { gymIdFrom, isGymChange } from '../gyms';
 import { t, tn } from '../i18n.svelte';
-import type { Alias, Baseline, BodyWeight, CustomExercise, ExerciseNote, ExerciseSettings, Gym, Limitation, Machine, Settings, StallRecord, Workout, WorkoutSet } from '../types';
+import type { Alias, Baseline, BodyWeight, CustomExercise, ExerciseNote, ExerciseSettings, Gym, Limitation, Machine, PlanWeek, Settings, StallRecord, Workout, WorkoutSet } from '../types';
 
 /**
  * A backup is one JSON file the user keeps somewhere safe. `version` is the schema version of the
@@ -211,6 +211,8 @@ async function planImport(tables: TableRows) {
     limitations: await newRows<Limitation>('limitations', 'id', tables.limitations),
     gyms: await newRows<Gym>('gyms', 'id', await unseenGyms(tables)),
     machines: await newRows<Machine>('machines', 'id', needed(tables.machines)),
+    // A week already planned here keeps the choices made here.
+    planWeeks: await newRows<PlanWeek>('planWeeks', 'week', tables.planWeeks),
     skippedDays,
   };
 }
@@ -219,8 +221,8 @@ async function planImport(tables: TableRows) {
  * Adds a file's workouts to the ones on this device. A workout the app already has, or a day it
  * already has a workout for, stays as it is, so importing twice adds nothing. A custom exercise only
  * comes along with a workout that uses it. Weigh-ins fill days the log doesn't have, so the caller
- * runs syncBodyWeight() afterwards. Limitations, gyms and machines the device doesn't have yet come
- * along, by id; a file from before gyms brings the gyms its moves make (normalizeTables()), except
+ * runs syncBodyWeight() afterwards. Limitations, gyms, machines and plan weeks the device doesn't have
+ * yet come along, by id (a plan week by its Monday); a file from before gyms brings the gyms its moves make (normalizeTables()), except
  * one the user deleted after its move was already here (unseenGyms()).
  * Other settings are left alone. To swap everything for a file, use restoreBackup().
  *
@@ -261,6 +263,7 @@ export async function importHistory(text: string): Promise<ImportResult> {
     await db.limitations.bulkAdd(plan.limitations);
     await db.gyms.bulkAdd(plan.gyms);
     await db.machines.bulkAdd(plan.machines);
+    await db.planWeeks.bulkAdd(plan.planWeeks);
     return result(plan);
   });
 }

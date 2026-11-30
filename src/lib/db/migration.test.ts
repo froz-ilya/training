@@ -21,6 +21,7 @@ const V1 = {
 const V2 = { ...V1, bodyWeights: 'date' };
 const V3 = { ...V2, limitations: 'id, joint' };
 const V4 = { ...V3, gyms: 'id, since', machines: 'id, exerciseId, gymId' };
+const V5 = { ...V4, planWeeks: 'week' };
 
 function oldDb(version: number, stores: Record<string, string>) {
   const d = new Dexie('training');
@@ -201,7 +202,7 @@ describe('database versions', () => {
     await seedV1();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = await openCurrent();
-    const later = oldDb(5, V4);
+    const later = oldDb(6, V5);
     await later.open();
     await expect(db.workouts.put({ ...v1Workout, title: 'Changed' } as never)).rejects.toThrow();
     expect(await later.table('workouts').toArray()).toEqual([v1Workout]);
@@ -515,7 +516,7 @@ describe('database versions', () => {
     d.close();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = await openCurrent();
-    const later = oldDb(5, V4);
+    const later = oldDb(6, V5);
     await later.open();
     await expect(db.limitations.put({ id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' })).rejects.toThrow();
     expect(await later.table('limitations').count()).toBe(0);
@@ -555,7 +556,7 @@ describe('database versions', () => {
     it('opens v3 data with no gyms, no machines and everything else as stored', async () => {
       const before = await seedV3([{ id: 'b1', exerciseId: 'rope-pushdown', date: '2026-01-01' }]);
       const db = await openCurrent();
-      expect(db.verno).toBe(4);
+      expect(db.verno).toBeGreaterThanOrEqual(4);
       for (const name of Object.keys(V3)) expect(await db.table(name).toArray()).toEqual(before[name]);
       expect(await db.gyms.count()).toBe(0);
       expect(await db.machines.count()).toBe(0);
@@ -627,7 +628,7 @@ describe('database versions', () => {
       await d.table('baselines').bulkPut(moves);
       d.close();
       const db = await openCurrent();
-      expect(db.verno).toBe(4);
+      expect(db.verno).toBeGreaterThanOrEqual(4);
       expect(await db.gyms.orderBy('since').toArray()).toEqual(gymsOfMoves);
       expect(await db.baselines.count()).toBe(moves.length);
       db.close();
@@ -669,7 +670,7 @@ describe('database versions', () => {
       await db.exerciseSettings.update('machine-chest-press', { workSets: 4 });
       const { exportBackup, restoreBackup } = await import('./backup');
       const text = await (await exportBackup()).text();
-      expect(JSON.parse(text).version).toBe(4);
+      expect(JSON.parse(text).version).toBeGreaterThanOrEqual(4);
       await db.gyms.clear();
       await db.machines.clear();
       expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 0 });
@@ -764,10 +765,164 @@ describe('database versions', () => {
       await seedV3(moves);
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const db = await openCurrent();
-      const later = oldDb(5, V4);
+      const later = oldDb(6, V5);
       await later.open();
       await expect(db.gyms.put({ id: 'g1', name: 'X', since: '2026-03-01' })).rejects.toThrow();
       expect(await later.table('gyms').count()).toBe(2);
+      later.close();
+      warn.mockRestore();
+    });
+  });
+
+  describe('v5: plan weeks', () => {
+    /** Invented choices for the week of Monday 2026-03-02. */
+    const planWeek = {
+      week: '2026-03-02',
+      slots: 3,
+      edits: [
+        { kind: 'remove', slot: 'A', exerciseId: 'cable-fly' },
+        { kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'pull-up' },
+        { kind: 'add', slot: 'C', exerciseId: 'standing-calf-raise' },
+      ],
+    };
+    const backup = (version: number, data: object) => JSON.stringify({ app: 'training', version, exportedAt: '', data: { workouts: [v1Workout], sets: [v1Set], ...data } });
+
+    async function seedV4() {
+      const d = oldDb(4, V4);
+      await d.table('workouts').put({ ...v1Workout, gymId: 'g1' });
+      await d.table('sets').put({ ...v1Set, machineId: 'm1' });
+      await d.table('settings').put(v1Settings);
+      await d.table('limitations').put({ id: 'l1', joint: 'shoulder', level: 'pause', from: '2026-03-01' });
+      await d.table('gyms').put({ id: 'g1', name: 'Club', since: '2026-01-01' });
+      await d.table('machines').put({ id: 'm1', gymId: 'g1', exerciseId: 'leg-press', createdAt: 1 });
+      await d.table('exerciseSettings').put({ exerciseId: 'leg-press', workSets: 4 });
+      const before: Record<string, unknown[]> = {};
+      for (const name of Object.keys(V4)) before[name] = await d.table(name).toArray();
+      d.close();
+      return before;
+    }
+
+    it('opens v4 data with no plan weeks, workouts without a slot and everything else as stored', async () => {
+      const before = await seedV4();
+      const db = await openCurrent();
+      expect(db.verno).toBe(5);
+      for (const name of Object.keys(V4)) expect(await db.table(name).toArray()).toEqual(before[name]);
+      expect(await db.planWeeks.count()).toBe(0);
+      expect('slot' in (await db.workouts.get('w1'))!).toBe(false);
+      await db.planWeeks.put(planWeek as never);
+      expect(await db.planWeeks.get('2026-03-02')).toEqual(planWeek);
+      db.close();
+    });
+
+    it('saves a safety copy of v4 data before the upgrade to v5, which restores with no plan weeks', async () => {
+      const before = await seedV4();
+      const { preflight, listCopies, restoreCopy } = await import('./safety');
+      expect(await preflight()).toBe('ok');
+      const [copy] = await listCopies();
+      expect(copy.version).toBe(4);
+      expect('planWeeks' in copy.tables).toBe(false);
+      const db = await openCurrent();
+      await db.planWeeks.put(planWeek as never);
+      expect(await restoreCopy(copy.id!)).toBe(0);
+      expect(await db.planWeeks.count()).toBe(0);
+      expect(await db.workouts.toArray()).toEqual(before.workouts);
+      expect(await db.gyms.toArray()).toEqual(before.gyms);
+      db.close();
+    });
+
+    it('restores a v4 backup with no plan weeks', async () => {
+      await seedV4();
+      const db = await openCurrent();
+      await db.planWeeks.put(planWeek as never);
+      const { restoreBackup } = await import('./backup');
+      expect(await restoreBackup(backup(4, { gyms: [{ id: 'g1', name: 'Club', since: '2026-01-01' }] }))).toEqual({ workouts: 1, dropped: 0 });
+      expect(await db.planWeeks.count()).toBe(0);
+      expect(await db.workouts.get('w1')).toEqual(v1Workout);
+      db.close();
+    });
+
+    it('keeps a v5 week with its edits, and a workout’s slot, through a backup and restore unchanged', async () => {
+      await seedV4();
+      const db = await openCurrent();
+      await db.planWeeks.put({ ...planWeek, minutes: 75 } as never);
+      await db.workouts.update('w1', { slot: 'B' });
+      const { exportBackup, restoreBackup } = await import('./backup');
+      const text = await (await exportBackup()).text();
+      expect(JSON.parse(text).version).toBe(5);
+      await db.planWeeks.clear();
+      await db.workouts.update('w1', { slot: undefined });
+      expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 0 });
+      expect(await db.planWeeks.toArray()).toEqual([{ ...planWeek, minutes: 75 }]);
+      expect((await db.workouts.get('w1'))?.slot).toBe('B');
+      db.close();
+    });
+
+    it('moves a week under another day to its Monday, and drops a key that isn’t a day, edits it can’t read, and bad fields', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const { restoreBackup } = await import('./backup');
+      const planWeeks = [
+        { week: '2026-03-03', slots: 2, edits: [] },
+        { week: '2026-03-22', slots: 4, edits: [planWeek.edits[1]] },
+        { week: '2026-03-23', slots: 3, edits: [] },
+        { week: '2026-02-30', edits: [] },
+        { edits: [] },
+        { week: '2026-03-09', slots: 7, minutes: 200, edits: 'all', future: 1 },
+        {
+          week: '2026-03-16',
+          slots: 2.5,
+          minutes: 60,
+          edits: [
+            planWeek.edits[0],
+            { kind: 'move', slot: 'A', exerciseId: 'cable-fly' },
+            { kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown' },
+            { kind: 'add', slot: 'AB', exerciseId: 'dip' },
+            { kind: 'add', slot: 'c', exerciseId: 'dip' },
+            { kind: 'remove', slot: 'A', exerciseId: '' },
+            'remove',
+            planWeek.edits[2],
+          ],
+        },
+      ];
+      const data = { workouts: [{ ...v1Workout, slot: 3 }, { ...v1Workout, id: 'w2', date: '2026-03-04', slot: 'A' }], sets: [v1Set], planWeeks };
+      expect(await restoreBackup(JSON.stringify({ app: 'training', version: 5, exportedAt: '', data }))).toEqual({ workouts: 2, dropped: 3 });
+      expect(await db.planWeeks.toArray()).toEqual([
+        { week: '2026-03-02', slots: 2, edits: [] },
+        { week: '2026-03-09', edits: [], future: 1 },
+        { week: '2026-03-16', minutes: 60, edits: [planWeek.edits[0], planWeek.edits[2]] },
+        // Sunday the 22nd is the week of the 16th, which has a row on its Monday: that one stays.
+        { week: '2026-03-23', slots: 3, edits: [] },
+      ]);
+      expect(await db.workouts.get('w1')).toEqual(v1Workout);
+      expect((await db.workouts.get('w2'))?.slot).toBe('A');
+      db.close();
+    });
+
+    it('adds a backup’s plan weeks once, and keeps a week already on the device as it is', async () => {
+      await seedV4();
+      const db = await openCurrent();
+      const mine = { week: '2026-03-02', slots: 2, edits: [] };
+      await db.planWeeks.put(mine);
+      const { importHistory } = await import('./backup');
+      const theirs = [planWeek, { week: '2026-03-09', edits: [planWeek.edits[0]] }];
+      const text = JSON.stringify({ app: 'training', version: 5, exportedAt: '', data: { workouts: [], sets: [], planWeeks: theirs } });
+      await importHistory(text);
+      await importHistory(text);
+      expect(await db.planWeeks.toArray()).toEqual([mine, theirs[1]]);
+      // A v4 file has no plan weeks: importing it adds none and changes none.
+      await importHistory(backup(4, {}));
+      expect(await db.planWeeks.count()).toBe(2);
+      db.close();
+    });
+
+    it('leaves v4 data alone in a tab that a newer version overtakes', async () => {
+      await seedV4();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const db = await openCurrent();
+      const later = oldDb(6, V5);
+      await later.open();
+      await expect(db.planWeeks.put({ week: '2026-03-02', edits: [] })).rejects.toThrow();
+      expect(await later.table('planWeeks').count()).toBe(0);
       later.close();
       warn.mockRestore();
     });

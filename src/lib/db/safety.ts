@@ -2,7 +2,7 @@ import Dexie from 'dexie';
 import { db, DB_NAME, SCHEMA_VERSION, schemaVersionOf, USER_TABLES } from './schema';
 import { MUSCLES } from '../catalog/exercises';
 import { JOINTS } from '../catalog/joints';
-import { toISODate } from '../dates';
+import { fromISODate, toISODate } from '../dates';
 import { gymsFromBaselines } from '../gyms';
 import { normalizeSettings } from '../settings.svelte';
 import type {
@@ -20,6 +20,8 @@ import type {
   LimitLevel,
   Load,
   Machine,
+  PlanEdit,
+  PlanWeek,
   Settings,
   StallRecord,
   Workout,
@@ -199,7 +201,7 @@ function dropBad<T extends object>(row: T, isGood: (value: unknown) => boolean, 
 }
 
 function normalizeWorkout(w: Workout): Workout {
-  const row = dropBad(dropBad(w, isText, 'note', 'rawText', 'sourceKey', 'gymId'), isCount, 'startedAt', 'finishedAt');
+  const row = dropBad(dropBad(w, isText, 'note', 'rawText', 'sourceKey', 'gymId', 'slot'), isCount, 'startedAt', 'finishedAt');
   return {
     ...row,
     status: w.status === 'planned' || w.status === 'active' ? w.status : 'done',
@@ -298,6 +300,48 @@ function normalizeMachines(tables: TableRows): Machine[] {
   });
 }
 
+/** The Monday of a day's week: the key of a plan week (as weekStart() in coach/summary.ts). */
+const mondayOf = (value: string): string => {
+  const day = fromISODate(value);
+  day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
+  return toISODate(day);
+};
+/** A slot's letter: A, B, C… */
+const isSlotLetter = (value: unknown) => typeof value === 'string' && /^[A-Z]$/.test(value);
+const isId = (value: unknown) => typeof value === 'string' && value !== '';
+/** Whole workouts a week the plan can have, and the lengths it can pick (planner.ts). */
+const isSlotCount = (value: unknown) => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 6;
+/** An option's length, as the planner gave it: its longest workout, up to MAX_LENGTH (planner.ts), which can be under the shortest setting. */
+const isLength = (value: unknown) => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 150;
+
+/** An edit this code can read: a known kind, a slot letter and the ids it needs. Others go. */
+function isEdit(value: unknown): value is PlanEdit {
+  if (!isRow(value) || !isSlotLetter(value.slot) || !isId(value.exerciseId)) return false;
+  if (value.kind === 'swap') return isId(value.with);
+  return value.kind === 'remove' || value.kind === 'add';
+}
+
+/**
+ * The plan's choices per week. A week is keyed by its Monday: a row under another day of the week
+ * moves to its Monday, unless that week already has a row under its Monday (or an earlier one under
+ * another day), and a key that isn't a day goes. An option that can't be read goes and the week reads
+ * as the recommended one; edits keep the ones this code can read. One row a week.
+ */
+function normalizePlanWeeks(tables: TableRows): PlanWeek[] {
+  const valid = rows<PlanWeek>(tables, 'planWeeks', 'week').filter((w) => isDay(w.week));
+  const weeks = new Map<string, PlanWeek>();
+  // Rows already under their Monday first (the last of a key, as before), so one under another day never takes their place.
+  const onMonday = (w: PlanWeek) => mondayOf(w.week) === w.week;
+  for (const w of [...valid.filter(onMonday), ...valid.filter((w) => !onMonday(w))]) {
+    const week = mondayOf(w.week);
+    if (weeks.has(week) && !onMonday(w)) continue;
+    const row = dropBad(w, isSlotCount, 'slots');
+    if ('minutes' in row && !isLength(row.minutes)) delete row.minutes;
+    weeks.set(week, { ...row, week, edits: Array.isArray(w.edits) ? w.edits.filter(isEdit) : [] });
+  }
+  return [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week));
+}
+
 /**
  * Weigh-ins, one a day. Data from before the log only has the weight in settings, which held when
  * the data was saved: `day`, as the upgrade does for data on the device.
@@ -355,6 +399,8 @@ export function normalizeTables(tables: TableRows, day = toISODate()): TableRows
     // Older files have none: their gyms come from the baselines.
     gyms: normalizeGyms(tables, baselines),
     machines: normalizeMachines(tables),
+    // Older files have none.
+    planWeeks: normalizePlanWeeks(tables),
   };
 }
 

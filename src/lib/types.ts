@@ -162,6 +162,8 @@ export interface Workout {
   sourceKey?: string;
   /** The gym it was done at. None, or one that points at no gym: read by date (gymOf()). */
   gymId?: string;
+  /** The plan slot it was started from (A, B, C…). None: started by hand, matched to a slot by what it trained. */
+  slot?: string;
 }
 
 export type SetKind = 'warmup' | 'work';
@@ -272,6 +274,27 @@ export interface Machine {
   setting?: string;
   createdAt: number;
 }
+
+/**
+ * The user's choices for one calendar week of the plan (docs/plan-week.md, phase 5). Only choices
+ * are stored: the plan itself is worked out again each time from these and the history.
+ */
+export interface PlanWeek {
+  /** Monday of the week, local date: the key. */
+  week: string;
+  /** The option the user picked: its number of workouts. None = the recommended one. */
+  slots?: number;
+  /** With a pinned count, the length the user picked, in minutes. None = the recommended one. */
+  minutes?: number;
+  /** Changes to this week's plan only. Locks last from week to week, so they're in `settings.plan.locks`. */
+  edits: PlanEdit[];
+}
+
+/** Stored, so a kind never changes meaning. `slot` is the slot's letter. */
+export type PlanEdit =
+  | { kind: 'remove'; slot: string; exerciseId: string }
+  | { kind: 'swap'; slot: string; exerciseId: string; with: string }
+  | { kind: 'add'; slot: string; exerciseId: string };
 
 /** A machine or gym change: comparisons of the exercise restart from this date. */
 export interface Baseline {

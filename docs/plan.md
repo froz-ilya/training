@@ -35,6 +35,7 @@ Everything is stored in IndexedDB on the device. The catalogue ships with the ap
 | `limitations` | Joints the user is sparing: joint, level, dates, note, choices per exercise |
 | `gyms` | Gyms the user trains at: name, start date, equipment answers, missing exercises |
 | `machines` | Machines of an exercise at a gym: name, primary, max, setting |
+| `planWeeks` | The user's choices for a week of the plan: option, removed, swapped and added items |
 | `settings` | App settings |
 
 ## Phases

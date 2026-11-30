@@ -1,0 +1,304 @@
+import { difficultyPoints } from '../catalog/difficulty';
+import { BODY_REGIONS, regionsOf, weightOf } from '../catalog/regions';
+import { daysBetween, fromISODate, toISODate } from '../dates';
+import type { BodyRegion, Exercise, PlanWeek } from '../types';
+import { lastMainWork } from './focus';
+import type { RotationWorkout } from './next';
+import { chainLoad, isSpineLift, MAX_SPINE_LIFTS, PAIR_REST_DAYS, recoveringRegions } from './pairing';
+import { MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, SHORT_MIN, USERS, type PlanItem, type PlannedWeek, type PlanSlot } from './planner';
+import { weekStart } from './summary';
+import { SESSION_REGION_SETS } from './volume';
+
+/**
+ * The plan through the week (docs/plan-week.md, phase 5, step 5): which slots are done, which comes
+ * next, and how the rest change with what was actually done. Pure: the week's plan comes in already
+ * built (`planWeek()`), from what was known on Monday, so its slots don't shift as the week goes.
+ * Nothing here is stored but the slot a workout was started from, which is a fact.
+ *
+ * - A workout started from a slot is that slot. One done by hand (an empty start, or another type) is
+ *   matched to the open slot it has most in common with, core before reserve.
+ * - The next workout is the first core slot not done, then the reserve.
+ * - A missed slot is no debt: when the week has fewer days left than core slots to do, the next
+ *   workout takes the missed slots' main lifts in place of its own isolation work, within its limits.
+ * - Reserve slots only top up: they keep what the week is still short of, after what's done and the
+ *   core slots still to come. Doing more than planned closes them early.
+ * - The next workout puts last what's still recovering from yesterday.
+ * - A new week starts clean: only this week's workouts count, and nothing carries over.
+ */
+
+/** A finished workout, with the slot it was started from, if any. */
+export interface DoneWorkout extends RotationWorkout {
+  slot?: string;
+}
+
+export interface WeekPlanInput {
+  today: string;
+  exercises: ReadonlyMap<string, Exercise>;
+  /** This week's plan (`planWeek()`), built from what was known on Monday, with this week's edits. */
+  planned: PlannedWeek;
+  /** The option the user picked for the week (`PlanWeek`); none = the recommended one. Its edits keep a removed item out of a moved lift too. */
+  choice?: Pick<PlanWeek, 'slots' | 'minutes'> & { edits?: PlanWeek['edits'] };
+  /** Finished workouts, oldest first: this week's are matched to slots, yesterday's read for recovery. */
+  workouts: DoneWorkout[];
+  minutesPerSet: number;
+  /** The longest a workout may be: a workout taking a missed slot's lifts stays within it. */
+  maxMinutes: number;
+  usualPoints: number;
+}
+
+/**
+ * - `done`: a workout this week did it.
+ * - `next`: the next workout.
+ * - `open`: still to come this week.
+ * - `missed`: the week has no day left for it; its main lifts went into the next workout.
+ * - `closed`: a reserve slot with nothing left to top up, or no day left for it.
+ */
+export type SlotStatus = 'done' | 'next' | 'open' | 'missed' | 'closed';
+
+export interface SlotState extends PlanSlot {
+  status: SlotStatus;
+  /** The workout that did it. */
+  workoutId?: string;
+  /** Started from this slot, or matched to it by what it trained. */
+  matched?: 'slot' | 'closest';
+}
+
+export interface WeekState {
+  /** Monday of the week. */
+  week: string;
+  /** Index of the option the week follows in `planned.options`. */
+  option: number;
+  slots: SlotState[];
+  /** The next workout's letter; none when the week has nothing more, or no day left. */
+  next?: string;
+  /** Workouts done this week past what the plan has slots for. */
+  extra: string[];
+  /** Days left this week to train on, today included unless a workout was done today. */
+  daysLeft: number;
+  /** What the week stays short of, after what's done and what's still to come. */
+  short: { region: BodyRegion; sets: number }[];
+}
+
+/** The option the week follows: the one the user picked, else the recommended one. */
+export function chosenOption(planned: PlannedWeek, choice?: Pick<PlanWeek, 'slots' | 'minutes'>): number {
+  const { options } = planned;
+  if (choice?.slots !== undefined) {
+    // That count at that length; else the length closest to the one picked (the plan was rebuilt
+    // since), ties to the recommended one; with no length, the recommended one if it has that count.
+    const at = options.flatMap((o, i) => (o.slots === choice.slots ? [i] : []));
+    if (at.includes(planned.recommended) && choice.minutes === undefined) return planned.recommended;
+    if (at.length) {
+      const away = (i: number) => (choice.minutes === undefined ? 0 : Math.abs(options[i].minutes - choice.minutes));
+      return at.reduce((best, i) => (away(i) < away(best) || (away(i) === away(best) && i === planned.recommended) ? i : best));
+    }
+  } else if (choice?.minutes !== undefined) {
+    const length = options.findIndex((o) => o.minutes === choice.minutes);
+    if (length >= 0) return length;
+  }
+  return planned.recommended;
+}
+
+const addDays = (date: string, days: number) => {
+  const day = fromISODate(date);
+  day.setDate(day.getDate() + days);
+  return toISODate(day);
+};
+
+type Sets = Map<BodyRegion, number>;
+
+function addWork(sets: Sets, exercise: Exercise | undefined, count: number): void {
+  if (!exercise || !(count > 0)) return;
+  const work = regionsOf(exercise);
+  for (const region of BODY_REGIONS) {
+    const weight = weightOf(work, region);
+    if (weight) sets.set(region, (sets.get(region) ?? 0) + count * weight);
+  }
+}
+
+const itemSets = (items: PlanItem[], exercises: ReadonlyMap<string, Exercise>): Sets => {
+  const sets: Sets = new Map();
+  for (const item of items) addWork(sets, exercises.get(item.exerciseId), item.sets);
+  return sets;
+};
+
+const workoutSets = (workout: RotationWorkout, exercises: ReadonlyMap<string, Exercise>): Sets => {
+  const sets: Sets = new Map();
+  for (const [id, count] of Object.entries(workout.workSets)) addWork(sets, exercises.get(id), count);
+  return sets;
+};
+
+/** What a workout and a slot have in common: weighted sets per region, the lesser of the two. */
+function overlap(a: Sets, b: Sets): number {
+  let sum = 0;
+  for (const [region, sets] of a) sum += Math.min(sets, b.get(region) ?? 0);
+  return Math.round(sum * 100) / 100;
+}
+
+const roundUp = (n: number, step: number) => Math.ceil(n / step - 1e-9) * step;
+
+/** A slot's totals after its items changed. */
+function retotal(slot: SlotState, input: WeekPlanInput): void {
+  slot.sets = slot.items.reduce((sum, item) => sum + item.sets, 0);
+  slot.points = slot.items.reduce((sum, item) => {
+    const exercise = input.exercises.get(item.exerciseId);
+    return sum + (exercise ? difficultyPoints(exercise) : 0);
+  }, 0);
+  slot.minutes = roundUp(slot.sets * input.minutesPerSet, MINUTES_ROUND);
+}
+
+/** Matches this week's workouts to slots: the slot they were started from, else the closest open one. */
+function match(slots: SlotState[], done: DoneWorkout[], exercises: ReadonlyMap<string, Exercise>): string[] {
+  const extra: string[] = [];
+  const free = (letter: string) => slots.find((s) => s.letter === letter && s.status !== 'done');
+  const byHand: DoneWorkout[] = [];
+  for (const workout of done) {
+    const slot = workout.slot !== undefined ? free(workout.slot) : undefined;
+    if (!slot) {
+      byHand.push(workout);
+      continue;
+    }
+    Object.assign(slot, { status: 'done', workoutId: workout.id, matched: 'slot' });
+  }
+  for (const workout of byHand) {
+    const work = workoutSets(workout, exercises);
+    let best: { slot: SlotState; score: number } | undefined;
+    for (const slot of slots) {
+      if (slot.status === 'done') continue;
+      const score = overlap(work, itemSets(slot.items, exercises));
+      // Ties: core before reserve, then the slot order.
+      if (score > 0 && (!best || score > best.score || (score === best.score && slot.core && !best.slot.core))) best = { slot, score };
+    }
+    if (best) Object.assign(best.slot, { status: 'done', workoutId: workout.id, matched: 'closest' });
+    else extra.push(workout.id);
+  }
+  return extra;
+}
+
+/**
+ * A missed slot's main lifts go into the next workout in place of its own isolation work, the last
+ * first, within its limits: exercises, sets for the longest workout, difficulty points, the per-region
+ * cap and lower-back lifts. A lift that doesn't fit even then stays out, and the isolation work stays.
+ */
+function takeMissed(next: SlotState, missed: SlotState[], input: WeekPlanInput): void {
+  const { exercises } = input;
+  const maxSets = Math.max(1, Math.floor(input.maxMinutes / input.minutesPerSet + 1e-9));
+  const maxPoints = input.usualPoints + POINTS_ROOM;
+  const fits = (items: PlanItem[]) => {
+    if (items.length > MAX_SLOT_EXERCISES) return false;
+    const sets = items.reduce((sum, item) => sum + item.sets, 0);
+    const points = items.reduce((sum, item) => sum + difficultyPoints(exercises.get(item.exerciseId)!), 0);
+    const spine = items.filter((item) => isSpineLift(exercises.get(item.exerciseId)!)).length;
+    const perRegion = [...itemSets(items, exercises).values()].every((n) => n <= SESSION_REGION_SETS.high + 1e-9);
+    return sets <= maxSets && points <= maxPoints && spine <= MAX_SPINE_LIFTS && perRegion;
+  };
+  // What the user took out of the next slot this week stays out, moved or not.
+  const removed = new Set((input.choice?.edits ?? []).flatMap((e) => (e.kind === 'remove' && e.slot === next.letter ? [e.exerciseId] : [])));
+  for (const slot of missed) {
+    for (const item of slot.items) {
+      const exercise = exercises.get(item.exerciseId);
+      if (!item.main || !exercise || removed.has(item.exerciseId) || next.items.some((i) => i.exerciseId === item.exerciseId)) continue;
+      const region = regionsOf(exercise).main[0];
+      // A region the next workout already has a main lift for needs no second one.
+      if (!region || next.items.some((i) => i.main && regionsOf(exercises.get(i.exerciseId)!).main.includes(region))) continue;
+      const moved: PlanItem = { ...item, main: true, reason: { code: 'moved', region, from: slot.letter } };
+      let items = [...next.items];
+      const lastMain = () => items.reduce((at, i, n) => (i.main ? n : at), -1);
+      const withMoved = () => [...items.slice(0, lastMain() + 1), moved, ...items.slice(lastMain() + 1)];
+      while (!fits(withMoved())) {
+        const at = items.map((i) => !i.main && !USERS.includes(i.reason.code) && i.reason.code !== 'moved').lastIndexOf(true);
+        if (at < 0) break;
+        items = items.filter((_, n) => n !== at);
+      }
+      if (fits(withMoved())) next.items = withMoved();
+    }
+  }
+}
+
+/** What's still recovering from the last PAIR_REST_DAYS goes last in the next workout, with why. */
+function recoveringLast(next: SlotState, before: DoneWorkout[], input: WeekPlanInput): void {
+  const { exercises, today } = input;
+  const load = recoveringRegions(chainLoad(before, exercises, today));
+  const lastMain = lastMainWork(before, exercises as Map<string, Exercise>);
+  const recovering = (region: BodyRegion): number | undefined => {
+    const heavy = load.get(region)?.days;
+    if (heavy !== undefined) return heavy;
+    const last = lastMain.get(region);
+    const days = last === undefined ? undefined : daysBetween(last, today);
+    return days !== undefined && days > 0 && days < PAIR_REST_DAYS ? days : undefined;
+  };
+  const stay: PlanItem[] = [];
+  const last: PlanItem[] = [];
+  for (const item of next.items) {
+    const exercise = exercises.get(item.exerciseId);
+    const region = exercise && regionsOf(exercise).main.find((r) => recovering(r) !== undefined);
+    if (!region) stay.push(item);
+    else last.push(USERS.includes(item.reason.code) ? item : { ...item, reason: { code: 'recovering', region, days: recovering(region)! } });
+  }
+  // Only when something else can go first: a day of nothing but recovering work keeps its order.
+  if (stay.length && last.length) next.items = [...stay, ...last];
+}
+
+/**
+ * Where the week stands: each slot done or not, the next one, and the rest as the week's actual work
+ * leaves them. Deterministic: the same inputs give the same state, whatever order they came in.
+ */
+export function weekState(input: WeekPlanInput): WeekState {
+  const { today, exercises, planned } = input;
+  const week = weekStart(today);
+  const option = chosenOption(planned, input.choice);
+  const plan = planned.options[option]?.plan ?? [];
+  const slots: SlotState[] = plan.map((slot) => ({ ...slot, items: slot.items.map((item) => ({ ...item })), held: [...slot.held], status: 'open' }));
+  const sorted = [...input.workouts].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const done = sorted.filter((w) => w.date >= week && w.date <= today);
+  const extra = match(slots, done, exercises);
+
+  const sunday = addDays(week, 6);
+  const daysLeft = Math.max(0, daysBetween(today, sunday) + 1 - (done.some((w) => w.date === today) ? 1 : 0));
+
+  // Core slots still to do, in the week's order: as many as there are days, and the rest are missed.
+  const openCore = slots.filter((s) => s.status === 'open' && s.core);
+  const missed = openCore.slice(daysLeft);
+  for (const slot of missed) slot.status = 'missed';
+  const next = openCore[0] && daysLeft > 0 ? openCore[0] : undefined;
+  if (next && missed.length) takeMissed(next, missed, input);
+
+  // Reserve slots top up what the week is still short of, after what's done and the core still to come.
+  const doneWork: Sets = new Map();
+  for (const workout of done) for (const [region, sets] of workoutSets(workout, exercises)) doneWork.set(region, (doneWork.get(region) ?? 0) + sets);
+  const toCome: Sets = new Map();
+  const count = (items: PlanItem[]) => {
+    for (const [region, sets] of itemSets(items, exercises)) toCome.set(region, (toCome.get(region) ?? 0) + sets);
+  };
+  for (const slot of slots) if (slot.core && (slot.status === 'open' || slot === next)) count(slot.items);
+  const need = new Map(planned.targets.map((t) => [t.region, t.need]));
+  const left = (region: BodyRegion) => (need.get(region) ?? 0) - (doneWork.get(region) ?? 0) - (toCome.get(region) ?? 0);
+  let daysForReserve = daysLeft - slots.filter((s) => s.core && s.status === 'open').length;
+  for (const slot of slots) {
+    if (slot.core || slot.status !== 'open') continue;
+    const kept: PlanItem[] = [];
+    for (const item of slot.items) {
+      const exercise = exercises.get(item.exerciseId);
+      const short = exercise && regionsOf(exercise).main.find((region) => need.get(region)! > 0 && left(region) + 1e-9 >= SHORT_MIN);
+      if (USERS.includes(item.reason.code)) kept.push(item);
+      else if (short) kept.push({ ...item, reason: { code: 'topUp', region: short } });
+      else continue;
+      count([kept[kept.length - 1]]);
+    }
+    slot.items = kept;
+    if (!kept.length || daysForReserve <= 0) slot.status = 'closed';
+    else daysForReserve--;
+  }
+
+  const first = next ?? (daysLeft > 0 ? slots.find((s) => s.status === 'open') : undefined);
+  if (first) {
+    first.status = 'next';
+    recoveringLast(first, sorted.filter((w) => w.date < today), input);
+  }
+  for (const slot of slots) if (slot.status !== 'done') retotal(slot, input);
+
+  const short = BODY_REGIONS.flatMap((region) => {
+    const sets = Math.floor(left(region) + 1e-9);
+    return need.get(region)! > 0 && sets >= SHORT_MIN ? [{ region, sets }] : [];
+  }).sort((a, b) => b.sets - a.sets || BODY_REGIONS.indexOf(a.region) - BODY_REGIONS.indexOf(b.region));
+  return { week, option, slots, ...(first && { next: first.letter }), extra, daysLeft, short };
+}

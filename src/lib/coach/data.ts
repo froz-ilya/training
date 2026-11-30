@@ -2,17 +2,17 @@ import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
 import { combinedWork, regionsOf, weightOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, fromISODate, toISODate } from '../dates';
-import { effectiveHistory, lastPerformance, loadMachineIndex } from '../db/repo';
+import { effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek } from '../db/repo';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
 import { canCap, capOf, currentGym, defaultMachine, isPrimaryKey, machineIndex, machineOf, machinesWithRoom, type MachineChoice, type MachineIndex, type MachineSummary } from '../machines';
 import { singleLimbOf } from '../catalog/singleLimb';
-import { settings } from '../settings.svelte';
+import { PLAN_MAX_DAYS, settings } from '../settings.svelte';
 import { hasPain, isOffDay } from '../notes/tags';
 import { groupEntries } from '../workout/entries';
 import { workoutMinutes } from '../workout/format';
 import { groupWork } from '../workout/title';
-import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Gym, Joint, Limitation, Machine, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
+import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Gym, Joint, Limitation, Machine, Muscle, PlanWeek, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
 import { bodyLoad, hasEnoughHistory, keptTrainingUntil, regionRange, type BodyLoad } from './balance';
 import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
@@ -33,7 +33,10 @@ import { GEAR_IDS, gearOf, type GearId } from '../catalog/gear';
 import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
-import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, type CalendarDay, type NewBest, type WeekVolume } from './summary';
+import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
+import { planMinutesPerSet, planWeek, usualPoints, type PlannedWeek } from './planner';
+import { sometimesState } from './sometimes';
+import { weekState, type DoneWorkout, type WeekState } from './weekPlan';
 import { regionWeek, weekStrip, type RegionWeekRow, type StripDay } from './week';
 import {
   choseFewer,
@@ -1236,6 +1239,96 @@ export async function loadWeek(): Promise<WeekView> {
     regions: regionWeek(weekSets(rotation, exercises, today), settings.regionGoals, limits.regions),
     ahead,
   };
+}
+
+/** What the week's plan shows in Plan mode (phase 5). Nothing in it is stored but the user's choices. */
+export interface WeekPlanView {
+  /** The week's options, built from what was known on Monday with this week's edits. */
+  planned: PlannedWeek;
+  /** Where the week stands: slots done, the next one, the rest as the week's work leaves them. */
+  state: WeekState;
+  /** The user's choices for the week, as stored. */
+  choices: PlanWeek;
+}
+
+/**
+ * The week's plan and where it stands, in Plan mode; null in History mode, whose coach this leaves
+ * alone. The plan is built from the history before this Monday, so its slots stay put through the
+ * week; limitations, the gym, settings, locks and this week's edits are read as they are today.
+ */
+export async function loadWeekPlan(): Promise<WeekPlanView | null> {
+  if (settings.planMode !== 'plan') return null;
+  const today = toISODate();
+  const week = weekStart(today);
+  const [{ sets, workouts }, stored, exercises, training, notes, choices, started] = await Promise.all([
+    finishedSets(),
+    readStored(),
+    exerciseMap(),
+    loadTraining(),
+    db.exerciseNotes.toArray(),
+    loadPlanWeek(week),
+    db.workouts.where('date').aboveOrEqual(week).toArray(),
+  ]);
+  const limits = limitsToday(stored, exercises, today, sets, notes);
+  const gear = gearAt(stored, exercises, sets, workouts, today);
+  const rotation = toRotation(sets, workouts);
+  const before = rotation.filter((w) => w.date < week);
+  const earlier = sets.filter((s) => s.date < week);
+  // Known weights and sets per exercise, on the machine the user would use now, as of Monday.
+  const ranks = entryRanks(earlier);
+  const noted = noteIndex(notes);
+  const around = { perWorkout: group(earlier, (s) => s.workoutId), exercises, body: bodyKg(settings.bodyWeightKg) };
+  const others = elsewhere(earlier, exercises);
+  const sessions = new Map<string, Session[]>();
+  const capped = new Set<string>();
+  const lastSetDrop = new Set<string>();
+  for (const [id, rows] of group(earlier, (s) => s.exerciseId)) {
+    const exercise = exercises.get(id);
+    if (!exercise) continue;
+    const mine = machineRows(rows, exercise, workouts, stored.index, today);
+    const own = toSessions(mine.rows, ranks, noted, around);
+    sessions.set(id, own);
+    const allSessions = mine.rows.length === rows.length ? own : toSessions(rows, ranks, noted, around);
+    const view = buildView(exercise, { machine: mine.machine, sessions: own, allSessions }, stored, today, training, others);
+    if (view.volume.signals.lastSetDrop) lastSetDrop.add(id);
+    if (view.status.state === 'atMax' && !view.cap.room.length) capped.add(id);
+  }
+  const avoid = notWanted(stored, gear);
+  const marked = sometimesIds(stored.settings);
+  const { due, lastDone } = sometimesState(before, exercises, marked, avoid, week);
+  const { days: range, pinned, maxMinutes, split, locks } = settings.plan;
+  // No days set: as many as the user went a week before this one (weeklyFrequency()), so the week's
+  // own workouts don't change its plan.
+  const perWeek = weeklyFrequency(before.map((w) => w.date), settings.workoutsPerWeek);
+  const usual = Math.max(1, Math.min(PLAN_MAX_DAYS, perWeek));
+  const days = range.max > 0 ? { ...range, min: range.min || range.max } : { min: usual, max: usual, more: range.more };
+  const perSet = planMinutesPerSet(before);
+  const points = usualPoints(before, exercises);
+  const planned = planWeek({
+    today: week,
+    exercises,
+    workouts: before,
+    sessions,
+    settings: stored.settings,
+    goals: settings.regionGoals,
+    limits,
+    gear,
+    avoid: avoidedIds(stored.settings),
+    sometimes: { marked, due, lastDone },
+    capped,
+    lastSetDrop,
+    days: { ...days, ...(pinned !== undefined && { pinned }) },
+    maxMinutes,
+    split,
+    locks,
+    edits: choices.edits,
+    minutesPerSet: perSet,
+    usualPoints: points,
+  });
+  const slotOf = new Map(started.flatMap((w) => (w.status === 'done' && w.slot !== undefined ? [[w.id, w.slot] as const] : [])));
+  const done: DoneWorkout[] = rotation.map((w) => (slotOf.has(w.id) ? { ...w, slot: slotOf.get(w.id) } : w));
+  const state = weekState({ today, exercises, planned, choice: choices, workouts: done, minutesPerSet: perSet, maxMinutes, usualPoints: points });
+  return { planned, state, choices };
 }
 
 /** Regions a limitation leaves nothing to train today: their goals wait, and they're never short. */

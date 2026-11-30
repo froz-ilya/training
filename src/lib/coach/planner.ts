@@ -3,7 +3,7 @@ import { siblings } from '../catalog/families';
 import { ANY_DAY_REGIONS, CHAINS, groupOf, ROTATION_GROUPS, type MuscleGroup } from '../catalog/groups';
 import { BODY_REGIONS, MUSCLE_OF, regionsOf, weightOf } from '../catalog/regions';
 import { SINGLE_LIMB } from '../catalog/singleLimb';
-import type { BodyRegion, Exercise, ExerciseSettings, Joint, PlanLock, PlanSplit } from '../types';
+import type { BodyRegion, Exercise, ExerciseSettings, Joint, PlanEdit, PlanLock, PlanSplit } from '../types';
 import { regionRange } from './balance';
 import { daysBetween } from '../dates';
 import { minutesPerSet, type RegionGoals, type RegionSets } from './focus';
@@ -271,6 +271,8 @@ export interface PlannerInput {
   maxMinutes: number;
   split: PlanSplit;
   locks?: PlanLock[];
+  /** This week's changes (`PlanWeek.edits`): removed, swapped and added items. */
+  edits?: PlanEdit[];
   /** `planMinutesPerSet()`. */
   minutesPerSet: number;
   /** `usualPoints()`. */
@@ -285,7 +287,15 @@ export type PlanReason =
   | { code: 'topUp'; region: BodyRegion }
   | { code: 'headroom'; instead: string }
   | { code: 'sometimes'; last?: string }
-  | { code: 'locked' };
+  | { code: 'locked' }
+  /** The user added it to this slot for the week. */
+  | { code: 'added' }
+  /** The user swapped it in for `instead`, with the same sets. */
+  | { code: 'swapped'; instead: string }
+  /** A main lift from slot `from`, which the week has no day left for (weekPlan.ts). */
+  | { code: 'moved'; region: BodyRegion; from: string }
+  /** Last in the workout: `region` was worked hard `days` ago (weekPlan.ts). */
+  | { code: 'recovering'; region: BodyRegion; days: number };
 
 export interface PlanItem {
   exerciseId: string;
@@ -414,6 +424,8 @@ interface Context {
   /** The big groups of the user's own rotation types, as `signature()` writes them. */
   ownTypes: Set<string>;
   splits: Map<number, { templates: SlotTemplate[]; unlike: number }[]>;
+  /** Per slot letter, what the user removed (or swapped out) this week. */
+  removed: Map<string, Set<string>>;
 }
 
 interface WorkSlot extends PlanSlot {
@@ -451,7 +463,9 @@ function context(input: PlannerInput): Context {
   const targets = new Map(weeklyTargets(input.goals, paused, input.week).map((t) => [t.region, t]));
   const recent = workouts.filter((w) => daysBetween(w.date, input.today) >= 0 && daysBetween(w.date, input.today) < OWN_SPLIT_DAYS);
   const ownTypes = new Set(rotationKeys(recent, exercises as Map<string, Exercise>).filter(Boolean).map((key) => typeGroups(key).filter((g) => ROTATION_GROUPS.includes(g)).sort((a, b) => ROTATION_GROUPS.indexOf(a) - ROTATION_GROUPS.indexOf(b)).join('+')));
-  return { input, candidates, order, done, lastDone, excluded, marked, targets, paused, daySets: usualDaySets(workouts, exercises), ownTypes, splits: new Map() };
+  const removed = new Map<string, Set<string>>();
+  for (const edit of input.edits ?? []) if (edit.kind === 'remove') removed.set(edit.slot, (removed.get(edit.slot) ?? new Set()).add(edit.exerciseId));
+  return { input, candidates, order, done, lastDone, excluded, marked, targets, paused, daySets: usualDaySets(workouts, exercises), ownTypes, splits: new Map(), removed };
 }
 
 function newSlot(template: SlotTemplate, index: number, core: boolean, maxSets: number): WorkSlot {
@@ -506,6 +520,9 @@ function roomFor(slot: WorkSlot, exercise: Exercise): number {
   }
   return Math.max(0, room);
 }
+
+/** The user took it out of this slot for the week. */
+const removedFrom = (ctx: Context, slot: PlanSlot, id: string) => !!ctx.removed.get(slot.letter)?.has(id);
 
 const pointsAllow = (ctx: Context, slot: WorkSlot, exercise: Exercise) => slot.points + difficultyPoints(exercise) <= ctx.input.usualPoints + POINTS_ROOM;
 
@@ -588,7 +605,7 @@ function tryPlace(
   for (const first of pool) {
     const alt = headroom(ctx, first, pool);
     const exercise = alt ?? first;
-    if (slot.items.some((item) => item.exerciseId === exercise.id)) continue;
+    if (slot.items.some((item) => item.exerciseId === exercise.id) || removedFrom(ctx, slot, exercise.id)) continue;
     if (!pointsAllow(ctx, slot, exercise) || !spineAllows(slots, at, exercise) || (!main && !pairingAllows(slots, at, exercise))) continue;
     const count = setsFor(ctx, exercise, derived);
     const sets = Math.min(count.sets, roomFor(slot, exercise));
@@ -599,32 +616,78 @@ function tryPlace(
   return undefined;
 }
 
-/** Locks first: placed in their slot and never moved. One that doesn't fit now is held, with why. */
-function placeLocks(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+/** Why the user's choice of `id` can't be in the plan now, if it can't. */
+function heldWhy(ctx: Context, id: string): HeldWhy | undefined {
   const { limits, gear, avoid, exercises } = ctx.input;
-  for (const lock of ctx.input.locks ?? []) {
+  if (!exercises.get(id)) return 'unknown';
+  if (limits.paused.has(id) || limits.unoffered.has(id)) return 'paused';
+  if (limits.waiting.has(id)) return 'waiting';
+  if (gear.no.has(id)) return 'missing';
+  if (avoid.has(id)) return 'avoided';
+  return undefined;
+}
+
+/**
+ * Locks first, then what the user added this week: placed in their slot and never moved. One that
+ * doesn't fit now is held, with why. A lock the user removed for the week stays out.
+ */
+function placeLocks(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  const chosen = [
+    ...(ctx.input.locks ?? []).map((lock) => ({ ...lock, reason: { code: 'locked' } as PlanReason })),
+    ...(ctx.input.edits ?? []).flatMap((edit) => (edit.kind === 'add' ? [{ slot: edit.slot, exerciseId: edit.exerciseId, reason: { code: 'added' } as PlanReason }] : [])),
+  ];
+  for (const lock of chosen) {
     const slot = slots.find((s) => s.letter === lock.slot);
-    if (!slot || slot.items.some((item) => item.exerciseId === lock.exerciseId)) continue;
-    const exercise = exercises.get(lock.exerciseId);
-    const why: HeldWhy | undefined = !exercise
-      ? 'unknown'
-      : limits.paused.has(lock.exerciseId) || limits.unoffered.has(lock.exerciseId)
-        ? 'paused'
-        : limits.waiting.has(lock.exerciseId)
-          ? 'waiting'
-          : gear.no.has(lock.exerciseId)
-            ? 'missing'
-            : avoid.has(lock.exerciseId)
-              ? 'avoided'
-              : undefined;
+    if (!slot || slot.items.some((item) => item.exerciseId === lock.exerciseId) || removedFrom(ctx, slot, lock.exerciseId)) continue;
+    const exercise = ctx.input.exercises.get(lock.exerciseId);
+    const why = heldWhy(ctx, lock.exerciseId);
     if (why || !exercise || slot.items.length >= MAX_SLOT_EXERCISES) {
-      slot.held.push({ exerciseId: lock.exerciseId, why: why ?? 'unknown' });
+      if (!slot.held.some((h) => h.exerciseId === lock.exerciseId)) slot.held.push({ exerciseId: lock.exerciseId, why: why ?? 'unknown' });
       continue;
     }
     const region = regionsOf(exercise).main[0];
     const derived = region ? derivedSets(ctx.targets.get(region)!.need, slotsTraining(slots, region), 1) : MIN_EXERCISE_SETS;
     const count = setsFor(ctx, exercise, derived);
-    place(ctx, slot, exercise, { sets: count.sets, setSource: count.source, main: exercise.compound, reason: { code: 'locked' } }, remaining);
+    place(ctx, slot, exercise, { sets: count.sets, setSource: count.source, main: exercise.compound, reason: lock.reason }, remaining);
+  }
+}
+
+/**
+ * 6. Swaps: the exercise the user picked takes the item's place in its slot, with the same sets. A
+ * swap whose item isn't in the slot any more, or whose pick can't be planned now, is held with why.
+ */
+function applySwaps(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  for (const edit of ctx.input.edits ?? []) {
+    if (edit.kind !== 'swap') continue;
+    const slot = slots.find((s) => s.letter === edit.slot);
+    if (!slot) continue;
+    const at = slot.items.findIndex((item) => item.exerciseId === edit.exerciseId);
+    const exercise = ctx.input.exercises.get(edit.with);
+    const why = heldWhy(ctx, edit.with) ?? (at < 0 || slot.items.some((item) => item.exerciseId === edit.with) ? 'unknown' : undefined);
+    if (why || !exercise) {
+      if (!slot.held.some((h) => h.exerciseId === edit.with)) slot.held.push({ exerciseId: edit.with, why: why ?? 'unknown' });
+      continue;
+    }
+    const out = slot.items[at];
+    const outExercise = ctx.input.exercises.get(out.exerciseId)!;
+    slot.points -= difficultyPoints(outExercise);
+    if (isSpineLift(outExercise)) slot.spine--;
+    addSets(slot, outExercise, -out.sets, remaining);
+    slot.items.splice(at, 1);
+    const careful = ctx.input.limits.careful.get(exercise.id);
+    const item: PlanItem = {
+      exerciseId: exercise.id,
+      sets: out.sets,
+      setSource: out.setSource,
+      main: out.main,
+      reason: { code: 'swapped', instead: out.exerciseId },
+      ...(careful && { careful }),
+      ...(ctx.input.gear.maybe.has(exercise.id) && { maybe: true as const }),
+    };
+    slot.items.splice(at, 0, item);
+    slot.points += difficultyPoints(exercise);
+    if (isSpineLift(exercise)) slot.spine++;
+    addSets(slot, exercise, out.sets, remaining);
   }
 }
 
@@ -725,6 +788,9 @@ function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion
   }
 }
 
+/** Reasons for what the user chose: nothing else takes their place. */
+export const USERS: readonly PlanReason['code'][] = ['locked', 'added', 'swapped'];
+
 /** 4. Sometimes: one due exercise a week, in a slot that trains its muscle, in place of a filler for it, or on top. */
 function placeSometimes(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
   const due = ctx.input.sometimes?.due ?? [];
@@ -734,10 +800,10 @@ function placeSometimes(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegi
     const main = regionsOf(exercise).main;
     for (let at = 0; at < slots.length; at++) {
       const slot = slots[at];
-      if (!main.some((region) => allows(slot, region)) || slot.items.some((item) => item.exerciseId === id)) continue;
+      if (!main.some((region) => allows(slot, region)) || slot.items.some((item) => item.exerciseId === id) || removedFrom(ctx, slot, id)) continue;
       if (!spineAllows(slots, at, exercise)) continue;
       // A filler for the same region, else the last one for the same group (glutes and legs, say).
-      const fillers = slot.items.map((item, i) => ({ item, i, other: ctx.input.exercises.get(item.exerciseId)! })).filter(({ item }) => !item.main && item.reason.code !== 'locked');
+      const fillers = slot.items.map((item, i) => ({ item, i, other: ctx.input.exercises.get(item.exerciseId)! })).filter(({ item }) => !item.main && !USERS.includes(item.reason.code));
       const sameRegion = fillers.find(({ other }) => regionsOf(other).main.some((region) => main.includes(region)));
       const sameGroup = fillers.filter(({ other }) => groupOf(other.muscle) === groupOf(exercise.muscle)).at(-1);
       const replace = (sameRegion ?? sameGroup)?.i ?? -1;
@@ -812,6 +878,7 @@ function fillWeek(ctx: Context, templates: SlotTemplate[], core: number, maxSets
   placeMainLifts(ctx, slots, remaining);
   fillDeficits(ctx, slots, remaining);
   placeSometimes(ctx, slots, remaining);
+  applySwaps(ctx, slots, remaining);
   for (const slot of slots) {
     orderSlot(ctx, slot);
     slot.minutes = roundUp(slot.sets * ctx.input.minutesPerSet, MINUTES_ROUND);

@@ -30,10 +30,10 @@ and the rotation's budgets, which today count back 7 days (phase 4, "One week fo
 
 ## Schema versions
 
-`SCHEMA_VERSION` was 2 before this plan, 3 since step 1.2 and 4 since step 2.1 (src/lib/db/schema.ts). Each phase that stores something new adds one
+`SCHEMA_VERSION` was 2 before this plan, 3 since step 1.2, 4 since step 2.1 and 5 since step 5.2 (src/lib/db/schema.ts). Each phase that stores something new adds one
 `this.version()` block, a step in `normalizeTables()` (src/lib/db/safety.ts), its tables in
 `USER_TABLES` (src/lib/db/schema.ts), the merge in `importHistory()` (src/lib/db/backup.ts) and
-cases in src/lib/db/migration.test.ts. Old schema snapshots there (`V1`, `V2`, `V3`) are never edited.
+cases in src/lib/db/migration.test.ts. Old schema snapshots there (`V1` to `V5`) are never edited.
 
 | Phase | Version | Stores |
 |---|---|---|
@@ -1157,6 +1157,8 @@ interface PlanWeek {
   week: string;
   /** The option the user picked; none = the recommended one. */
   slots?: number;
+  /** With a pinned count, the length picked (options are lengths there); none = the recommended one. */
+  minutes?: number;
   edits: PlanEdit[];
 }
 type PlanEdit =
@@ -1170,9 +1172,17 @@ type PlanEdit =
   no mode switch touches either.
 - `this.version(5).stores({ planWeeks: 'week' })`, no upgrade step. `Workout.slot?: string`
   records which slot a workout was started from (a fact). `USER_TABLES` gains `'planWeeks'`.
-- `normalizeTables()`: rows need `isDay(week)` and a Monday; `slots` whole 1–6 or dropped; `edits`
-  keep only items with a known kind, a slot letter and text ids. `Workout.slot` text or dropped.
+- `normalizeTables()`: rows need `isDay(week)`; one under another day moves to its Monday unless the
+  week has a row there already; one row a week; `slots` whole 1–6 or dropped; `minutes` (an option's
+  longest workout, which can be under 30) whole 1–150 or dropped; `edits` keep only items with a known kind, a slot letter
+  (one capital, A–Z) and non-empty text ids (`with` too for a swap). Unknown fields stay.
+  `Workout.slot` text or dropped.
 - `importHistory()`: adds weeks not stored; an existing week stays as it is.
+- Saving (src/lib/db/repo.ts): `choosePlanOption()`, `addPlanEdit()` (the same edit again replaces
+  the earlier one; removing an item the user added takes the add back, adding back a removed item
+  takes the remove back, and removing or swapping an item swapped in changes that swap), `removePlanEdit()`,
+  `loadPlanWeek()` (no row reads as no choices). `createFromPlan()` stores `WorkoutPlan.slot` on the
+  workout; a workout started by hand or repeated has none.
 - Calculated every time: targets, options, slots, exercises, sets, weights, reasons. A week's plan
   is rebuilt from the same inputs plus its edits, so changing the rules needs no migration.
 
@@ -1192,7 +1202,9 @@ everything that needs the database; the planner only reads it:
   timed for real, 15–180 min with at least 6 work sets; 3 with fewer than 5 of them; always within
   2–4.5 min a set, since imported times are often missing or wrong), `usualPoints` (`usualPoints()`: median difficulty points of the last 12
   workouts; 12 with no history).
-- `week`: this week's done work by region (`weekSets()`). Its `PlanWeek` row comes with step 5.2.
+- `week`: this week's done work by region (`weekSets()`). Through the week (step 5) the plan is built
+  with none: from what was known on Monday, so its slots don't shift as the week goes.
+- `edits`: this week's `PlanWeek.edits`.
 
 ### Step 1. Weekly sets per region
 
@@ -1288,8 +1300,11 @@ sets in one slot, a starting value from phase 3: past that, more in one session 
    with the same cap, so it never takes its place.
 6. **Edits** apply on top: a lock (`plan.locks`) is placed first and never moved (5.1; a lock a
    limitation, the gym or `avoid` now keeps out is listed in the slot's `held` with why); a removed one is left
-   out of that slot for the week; a swap takes the item's place with the same sets; an add counts
-   like a locked one. A choice that no longer fits (the exercise got paused) is shown with why.
+   out of that slot for the week, the fill working around it (a removed lock too, that week only); a
+   swap takes the item's place with the same sets and set source, after the fill (`applySwaps()`); an
+   add counts like a locked one, placed with the locks. A choice that no longer fits (the exercise got
+   paused, or the swapped item isn't in the slot any more) is listed in `held` with why. Sometimes never
+   takes the place of a locked, added or swapped item (`USERS`).
 
 Order in a slot follows phase 3, rule 4. The slot's main group goes first, then compounds before
 isolation, with a helper's isolation after every compound it helps. A hard standing overhead press
@@ -1340,31 +1355,59 @@ range meets the goals, never past 6), or for `n = plan.pinned` alone when the co
 
 ### Step 5. Through the week
 
-- The next slot is the first core slot not done this week, then reserve slots. A workout started
-  from a slot stores `slot`.
-- A missed slot is no debt: when fewer days are left in the week than core slots, the next slot
-  takes the missed slot's main lifts in place of its own isolation work, within its limits.
-- Reserve slots refill from the week's actual shortfall, so they top up what's short.
+`weekState()` in src/lib/coach/weekPlan.ts (pure), read by `loadWeekPlan()` in src/lib/coach/data.ts.
+
+- The week's plan is `planWeek()` from what was known on Monday: history before it, and the days
+  from `weeklyFrequency()` of the weeks before when `plan.days` is 0–0. Limitations, the gym, settings,
+  locks and the week's edits are read as they are today. So its slots stay put through the week.
+- The option is the one stored in `PlanWeek` (`slots`, and `minutes` with a pinned count), else the
+  recommended one (`chosenOption()`; a count whose stored length the rebuilt plan doesn't have takes
+  the closest length).
+- Matching: a workout started from a slot stores `slot` and is that slot. One done by hand (an empty
+  start, another type, a repeat) is matched to the open slot it has most in common with: weighted sets
+  per region, the lesser of the workout's and the slot's, core before reserve on a tie, then slot
+  order. Nothing in common, or every slot done: it's extra.
+- The next slot is the first core slot not done this week, in slot order, then reserve slots.
+- A missed slot is no debt: when fewer days are left in the week than core slots to do (today counts
+  unless a workout was done today), the last ones are missed, and the next slot takes their main lifts
+  in place of its own isolation work, the last first, within its limits (exercises, sets for
+  `maxMinutes`, points, the per-region cap, `MAX_SPINE_LIFTS`), with reason `'moved'`. A region the
+  next slot already leads on gets no second lift, and a lift the user removed from it this week stays out. A lift that doesn't fit even then stays out. With no
+  day left, nothing is next.
+- Reserve slots refill from the week's actual shortfall: they keep only items for a region still short
+  after what's done and the core slots still to come, as `'topUp'`. One with nothing left, or with no
+  day left for it, is closed: doing more than planned closes the reserve early.
+- At workout time the next slot puts last what's recovering: a region worked hard under
+  `PAIR_REST_DAYS` ago (`chainLoad()`, at least `HEAVY_HELPER_SETS`) or whose last main work
+  (`lastMainWork()`) was then, with reason `'recovering'`. A slot of nothing but such work keeps its
+  order. It isn't moved to a later slot, and `'spineAfter'` stays a plan-time rule (`spineAllows()`).
 - A new week starts clean from its own targets; nothing carries over.
 - Each exercise's weights and sets come from `buildView()`/`suggestSets()` as now, so progression,
-  breaks, careful holds and caps are the same in both modes.
+  breaks, careful holds and caps are the same in both modes (5.3 wires the card).
+- `loadWeekPlan()` returns `{ planned, state, choices }` in Plan mode and null in History mode. The
+  next-workout card isn't switched to it until 5.3/5.4 (`MODE_GATING.plan` stays false).
 
 ### Reasons
 
 Each item has `reason: { code, ...params }`, turned into text by `planner.reason.*` keys in
-src/lib/i18n/messages/planner.ts. Step 5.1 gives `mainLift`, `focus`, `short`, `topUp`, `headroom`
-(`instead`), `sometimes` and `locked`; `careful` and `maybe` are flags on the item, the set source is
-`setSource`, and a set more is `extraSets` with `extraFor`. The rest come with 5.2:
-`'mainLift' { region }`, `'short' { region, sets }` ("back is 4 sets short this week"),
-`'focus' { region }`, `'topUp' { region }` (reserve), `'standIn' { instead, joint? }`,
-`'careful' { joint }`, `'maybe'` ("if available"), `'headroom' { machine }`, `'sometimes' { last }`,
-`'moved' { region, hours }`, `'locked'`, `'recovering' { region, days }` ("biceps worked hard as a
-helper yesterday"), `'spineAfter'` ("lower back rests before legs"), `'sets' { source }` (your usual /
-worked out from the week / your choice). Reasons describe the plan and never promise a result.
+src/lib/i18n/messages/planner.ts. Step 5.1 gives `'mainLift' { region }`, `'focus' { region }`,
+`'short' { region, sets }` ("back is 4 sets short this week"), `'topUp' { region }` (reserve),
+`'headroom' { instead }`, `'sometimes' { last? }` and `'locked'`. Step 5.2 adds `'added'`,
+`'swapped' { instead }` (the user's edits), `'moved' { region, from }` (a missed slot's main lift,
+`from` its letter) and `'recovering' { region, days }` ("quads worked hard 1 day ago", plural keys).
+`careful` (joint) and `maybe` are flags on the item, not reasons; the set source is `setSource`
+(`planner.sets.*`: your choice / your usual / worked out from the week), and a set more is
+`extraSets` with `extraFor`. There's no `'standIn'`: the planner picks from what's allowed rather
+than replacing an exercise, and a lock or edit kept out is in `held` with why. `'spineAfter'` isn't a
+reason: the slot before legs never gets such a lift at plan time. Slot states have keys too
+(`planner.slot.done`, `.next`, `.missed`, `.closed`, `planner.week.extra`). Reasons describe the plan
+and never promise a result.
 
 ### Modules that change
 
-- src/lib/coach/data.ts: `loadNextWorkout()` branches on `planMode`; new `loadWeekPlan()`.
+- src/lib/coach/data.ts: new `loadWeekPlan()` (5.2); `loadNextWorkout()` branches on `planMode` with
+  the card (5.3/5.4).
+- src/lib/coach/weekPlan.ts (new, 5.2): `weekState()`, `chosenOption()`.
 - src/lib/db/repo.ts: `createFromPlan()` stores `slot`; plan edits saved per week.
 - src/lib/coach/focus.ts: export `minutesPerSet()`; Focus otherwise only as phase 4 changed it
   (the calendar week), and phase 3's `chainLoad()` check on its additions.
@@ -1375,8 +1418,12 @@ worked out from the week / your choice). Reasons describe the plan and never pro
 ### Tests
 
 - migration.test.ts, with `V5 = { ...V4, planWeeks: 'week' }`: opens v4 data with no plan weeks and
-  workouts without `slot`; restores a v4 backup; keeps a v5 week with edits through backup; drops
-  bad edits and a week key that isn't a Monday; importing twice adds a week once.
+  workouts without `slot`; a safety copy before the upgrade; restores a v4 backup; keeps a v5 week
+  with edits and a workout's slot through backup; drops bad edits, bad fields and a week key that
+  isn't a Monday; importing twice adds a week once and keeps the device's own; an overtaken tab.
+- weekPlan.test.ts: matching by slot and by what was trained, extra workouts, a missed slot's main
+  lifts within limits, no day left, Monday reset, reserve top-up and closing early, recovering last,
+  determinism, the chosen option, edits (remove, swap, add, a lock removed for the week).
 - planner.test.ts with an invented catalogue subset and invented history:
   - targets: ignore and paused regions get none; work done this week counts by weight;
   - splits for 1 to 6 slots; 7 never offered, `more` stops at 6;

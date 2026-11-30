@@ -829,3 +829,104 @@ describe('ramp-up sets stored as work', () => {
     expect(JSON.stringify(backup)).not.toContain('"warmup"');
   });
 });
+
+describe('plan weeks', () => {
+  const WEEK = '2031-03-03';
+
+  it('stores the slot a workout was started from, and none for one started by hand or repeated', async () => {
+    const id = await createFromPlan({ slot: 'B', exercises: [{ exerciseId: 'dips', sets: [{ kind: 'work', weightKg: 10, reps: 8 }] }] }, 'active');
+    expect((await db.workouts.get(id))?.slot).toBe('B');
+    await finishWorkout(id, 'done');
+    expect('slot' in (await db.workouts.get(await createWorkout()))!).toBe(false);
+    await db.workouts.where('status').equals('active').delete();
+    expect('slot' in (await db.workouts.get(await repeatWorkout(id)))!).toBe(false);
+  });
+
+  it('reads a week with no row as no choices, and keeps the option and edits apart', async () => {
+    const { addPlanEdit, choosePlanOption, loadPlanWeek, removePlanEdit } = await import('./repo');
+    expect(await loadPlanWeek(WEEK)).toEqual({ week: WEEK, edits: [] });
+    await choosePlanOption(WEEK, { slots: 4 });
+    await addPlanEdit(WEEK, { kind: 'remove', slot: 'A', exerciseId: 'cable-fly' });
+    await addPlanEdit(WEEK, { kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'pull-up' });
+    // A second swap of the same item keeps the latest.
+    await addPlanEdit(WEEK, { kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'assisted-pull-up' });
+    await choosePlanOption(WEEK, { slots: 3, minutes: 75 });
+    expect(await loadPlanWeek(WEEK)).toEqual({
+      week: WEEK,
+      slots: 3,
+      minutes: 75,
+      edits: [
+        { kind: 'remove', slot: 'A', exerciseId: 'cable-fly' },
+        { kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'assisted-pull-up' },
+      ],
+    });
+    await choosePlanOption(WEEK, {});
+    await removePlanEdit(WEEK, { kind: 'remove', slot: 'A', exerciseId: 'cable-fly' });
+    expect(await loadPlanWeek(WEEK)).toEqual({ week: WEEK, edits: [{ kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'assisted-pull-up' }] });
+  });
+
+  it('takes an add back when the same item is removed', async () => {
+    const { addPlanEdit, loadPlanWeek } = await import('./repo');
+    await addPlanEdit(WEEK, { kind: 'add', slot: 'C', exerciseId: 'dips' });
+    await addPlanEdit(WEEK, { kind: 'remove', slot: 'C', exerciseId: 'dips' });
+    expect((await loadPlanWeek(WEEK)).edits).toEqual([]);
+  });
+
+  it('takes a remove back when the same item is added again', async () => {
+    const { addPlanEdit, loadPlanWeek } = await import('./repo');
+    await addPlanEdit(WEEK, { kind: 'remove', slot: 'A', exerciseId: 'cable-fly' });
+    await addPlanEdit(WEEK, { kind: 'add', slot: 'A', exerciseId: 'cable-fly' });
+    expect((await loadPlanWeek(WEEK)).edits).toEqual([]);
+  });
+
+  it('removing or swapping an item swapped in changes the swap, so it takes effect', async () => {
+    const { addPlanEdit, loadPlanWeek } = await import('./repo');
+    await addPlanEdit(WEEK, { kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'pull-up' });
+    await addPlanEdit(WEEK, { kind: 'swap', slot: 'B', exerciseId: 'pull-up', with: 'assisted-pull-up' });
+    expect((await loadPlanWeek(WEEK)).edits).toEqual([{ kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'assisted-pull-up' }]);
+    // Swapped back to the item it replaced: no swap.
+    await addPlanEdit(WEEK, { kind: 'swap', slot: 'B', exerciseId: 'assisted-pull-up', with: 'lat-pulldown' });
+    expect((await loadPlanWeek(WEEK)).edits).toEqual([]);
+    await addPlanEdit(WEEK, { kind: 'swap', slot: 'B', exerciseId: 'lat-pulldown', with: 'pull-up' });
+    await addPlanEdit(WEEK, { kind: 'remove', slot: 'B', exerciseId: 'pull-up' });
+    expect((await loadPlanWeek(WEEK)).edits).toEqual([{ kind: 'remove', slot: 'B', exerciseId: 'lat-pulldown' }]);
+  });
+});
+
+describe('the week plan in Plan mode', () => {
+  it('is none in History mode, and in Plan mode marks the slot a workout today was started from', async () => {
+    const { settings } = await import('../settings.svelte');
+    const { loadWeekPlan } = await import('../coach/data');
+    const { toISODate } = await import('../dates');
+    const ago = (days: number) => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return toISODate(d);
+    };
+    // Four invented weeks of push, pull and legs, all before this week.
+    const days = [['barbell-bench-press', 'cable-pushdown'], ['lat-pulldown', 'dumbbell-curl'], ['barbell-squat', 'lying-leg-curl']];
+    for (let i = 0; i < 12; i++) {
+      const id = await createFromPlan({ exercises: days[i % 3].map((exerciseId) => ({ exerciseId, sets: [1, 2, 3].map(() => ({ kind: 'work' as const, weightKg: 40, reps: 10 })) })) }, 'active');
+      await finishWorkout(id, 'done');
+      await updateWorkout(id, { date: ago(8 + (11 - i) * 2) });
+    }
+    const mode = settings.planMode;
+    try {
+      settings.planMode = 'history';
+      expect(await loadWeekPlan()).toBeNull();
+      settings.planMode = 'plan';
+      const first = await loadWeekPlan();
+      expect(first!.state.next).toBe('A');
+      expect(first!.choices.edits).toEqual([]);
+      const a = first!.state.slots[0];
+      const id = await createFromPlan({ slot: 'A', exercises: a.items.map((item) => ({ exerciseId: item.exerciseId, sets: [{ kind: 'work' as const, weightKg: 40, reps: 10 }] })) }, 'active');
+      await finishWorkout(id, 'done');
+      const after = await loadWeekPlan();
+      expect(after!.state.slots[0]).toMatchObject({ status: 'done', workoutId: id, matched: 'slot' });
+      // The plan was built from what was known on Monday, so today's workout doesn't change its slots.
+      expect(after!.state.slots.map((slot) => slot.kind)).toEqual(first!.state.slots.map((slot) => slot.kind));
+    } finally {
+      settings.planMode = mode;
+    }
+  });
+});

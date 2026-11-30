@@ -22,6 +22,7 @@ const V2 = { ...V1, bodyWeights: 'date' };
 const V3 = { ...V2, limitations: 'id, joint' };
 const V4 = { ...V3, gyms: 'id, since', machines: 'id, exerciseId, gymId' };
 const V5 = { ...V4, planWeeks: 'week' };
+const V6 = { ...V5, proteinEntries: 'id, date', foods: 'id, barcode', creatineDoses: 'id, date' };
 
 function oldDb(version: number, stores: Record<string, string>) {
   const d = new Dexie('training');
@@ -202,7 +203,7 @@ describe('database versions', () => {
     await seedV1();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = await openCurrent();
-    const later = oldDb(6, V5);
+    const later = oldDb(7, V6);
     await later.open();
     await expect(db.workouts.put({ ...v1Workout, title: 'Changed' } as never)).rejects.toThrow();
     expect(await later.table('workouts').toArray()).toEqual([v1Workout]);
@@ -516,7 +517,7 @@ describe('database versions', () => {
     d.close();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = await openCurrent();
-    const later = oldDb(6, V5);
+    const later = oldDb(7, V6);
     await later.open();
     await expect(db.limitations.put({ id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' })).rejects.toThrow();
     expect(await later.table('limitations').count()).toBe(0);
@@ -765,7 +766,7 @@ describe('database versions', () => {
       await seedV3(moves);
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const db = await openCurrent();
-      const later = oldDb(6, V5);
+      const later = oldDb(7, V6);
       await later.open();
       await expect(db.gyms.put({ id: 'g1', name: 'X', since: '2026-03-01' })).rejects.toThrow();
       expect(await later.table('gyms').count()).toBe(2);
@@ -805,7 +806,7 @@ describe('database versions', () => {
     it('opens v4 data with no plan weeks, workouts without a slot and everything else as stored', async () => {
       const before = await seedV4();
       const db = await openCurrent();
-      expect(db.verno).toBe(5);
+      expect(db.verno).toBeGreaterThanOrEqual(5);
       for (const name of Object.keys(V4)) expect(await db.table(name).toArray()).toEqual(before[name]);
       expect(await db.planWeeks.count()).toBe(0);
       expect('slot' in (await db.workouts.get('w1'))!).toBe(false);
@@ -848,7 +849,7 @@ describe('database versions', () => {
       await db.workouts.update('w1', { slot: 'B' });
       const { exportBackup, restoreBackup } = await import('./backup');
       const text = await (await exportBackup()).text();
-      expect(JSON.parse(text).version).toBe(5);
+      expect(JSON.parse(text).version).toBeGreaterThanOrEqual(5);
       await db.planWeeks.clear();
       await db.workouts.update('w1', { slot: undefined });
       expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 0 });
@@ -919,10 +920,225 @@ describe('database versions', () => {
       await seedV4();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const db = await openCurrent();
-      const later = oldDb(6, V5);
+      const later = oldDb(7, V6);
       await later.open();
       await expect(db.planWeeks.put({ week: '2026-03-02', edits: [] })).rejects.toThrow();
       expect(await later.table('planWeeks').count()).toBe(0);
+      later.close();
+      warn.mockRestore();
+    });
+  });
+
+  describe('v6: protein, foods and creatine', () => {
+    /** Invented rows as v6 stores them. */
+    const entry = { id: 'p1', date: '2026-03-02', grams: 25, time: '08:15', at: 1772438100000, food: { id: 'food-1', label: 'Quark', amountG: 250 } };
+    const food = { id: 'food-1', name: 'Quark', proteinPer100: 12, portionG: 250, barcode: '4000000000001', source: 'own' };
+    const dose = { id: 'c1', date: '2026-03-02', time: '07:30', grams: 5, slot: 'a' };
+    const backup = (version: number, data: object) => JSON.stringify({ app: 'training', version, exportedAt: '', data: { workouts: [v1Workout], sets: [v1Set], ...data } });
+
+    async function seedV5() {
+      const d = oldDb(5, V5);
+      await d.table('workouts').put({ ...v1Workout, slot: 'A' });
+      await d.table('sets').put(v1Set);
+      await d.table('settings').put({ ...v1Settings, planMode: 'plan', plan: { days: { min: 2, max: 4, more: false }, maxMinutes: 60, split: 'auto', locks: [] } });
+      await d.table('gyms').put({ id: 'g1', name: 'Club', since: '2026-01-01' });
+      await d.table('planWeeks').put({ week: '2026-03-02', slots: 3, edits: [] });
+      const before: Record<string, unknown[]> = {};
+      for (const name of Object.keys(V5)) before[name] = await d.table(name).toArray();
+      d.close();
+      return before;
+    }
+
+    it('opens v5 data with the three tables empty and everything else as stored', async () => {
+      const before = await seedV5();
+      const db = await openCurrent();
+      expect(db.verno).toBe(6);
+      for (const name of Object.keys(V5)) expect(await db.table(name).toArray()).toEqual(before[name]);
+      expect(await db.proteinEntries.count()).toBe(0);
+      expect(await db.foods.count()).toBe(0);
+      expect(await db.creatineDoses.count()).toBe(0);
+      await db.proteinEntries.put(entry as never);
+      await db.foods.put(food as never);
+      await db.creatineDoses.put(dose as never);
+      expect(await db.proteinEntries.where('date').equals('2026-03-02').toArray()).toEqual([entry]);
+      expect(await db.foods.where('barcode').equals('4000000000001').toArray()).toEqual([food]);
+      expect(await db.creatineDoses.where('date').equals('2026-03-02').toArray()).toEqual([dose]);
+      db.close();
+    });
+
+    it('saves a safety copy of v5 data before the upgrade to v6, which restores with the three tables empty', async () => {
+      const before = await seedV5();
+      const { preflight, listCopies, restoreCopy } = await import('./safety');
+      expect(await preflight()).toBe('ok');
+      const [copy] = await listCopies();
+      expect(copy.version).toBe(5);
+      expect('proteinEntries' in copy.tables).toBe(false);
+      const db = await openCurrent();
+      await db.proteinEntries.put(entry as never);
+      expect(await restoreCopy(copy.id!)).toBe(0);
+      expect(await db.proteinEntries.count()).toBe(0);
+      expect(await db.planWeeks.toArray()).toEqual(before.planWeeks);
+      db.close();
+    });
+
+    it('restores a v2 backup with none of the tables as empty, and its settings with the nutrition defaults', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      await db.proteinEntries.put(entry as never);
+      await db.foods.put(food as never);
+      await db.creatineDoses.put(dose as never);
+      const { restoreBackup } = await import('./backup');
+      const { DEFAULT_NUTRITION } = await import('../settings.svelte');
+      expect(await restoreBackup(backup(2, { settings: [v1Settings], bodyWeights: [] }))).toEqual({ workouts: 1, dropped: 0 });
+      expect(await db.proteinEntries.toArray()).toEqual([]);
+      expect(await db.foods.toArray()).toEqual([]);
+      expect(await db.creatineDoses.toArray()).toEqual([]);
+      const settings = await db.settings.get('main');
+      expect(settings?.nutrition).toEqual(DEFAULT_NUTRITION);
+      expect(settings).toMatchObject({ uiLang: 'de', bodyWeightKg: 70 });
+      expect(await db.workouts.toArray()).toEqual([v1Workout]);
+      db.close();
+    });
+
+    it('keeps a v6 entry, food and dose, and the nutrition settings, through a backup and restore unchanged', async () => {
+      await seedV5();
+      const db = await openCurrent();
+      const hidden = { id: 'food-2', name: 'Shake', proteinPerPortion: 24, credit: 'Open Food Facts', source: 'online', hidden: true };
+      const nutrition = {
+        protein: true,
+        creatine: true,
+        target: { kind: 'fixed', grams: 140 },
+        quick: [15, 25, 40],
+        creatineRoutine: {
+          slots: [
+            { id: 'a', when: 'morning', days: 'every', grams: 5, remindAt: '08:00' },
+            { id: 'b', when: 'preWorkout', days: 'workout', grams: 3 },
+          ],
+          cycle: { onDays: 30, offDays: 30, from: '2026-03-01' },
+        },
+        onlineLookup: true,
+      };
+      await db.proteinEntries.bulkPut([entry, { id: 'p2', date: '2026-03-03', grams: 30 }] as never);
+      await db.foods.bulkPut([food, hidden] as never);
+      await db.creatineDoses.bulkPut([dose, { id: 'c2', date: '2026-03-03', grams: 5 }] as never);
+      await db.settings.update('main', { nutrition } as never);
+      const { exportBackup, restoreBackup } = await import('./backup');
+      const text = await (await exportBackup()).text();
+      expect(JSON.parse(text).version).toBe(6);
+      await db.proteinEntries.clear();
+      await db.foods.clear();
+      await db.creatineDoses.clear();
+      await db.settings.update('main', { nutrition: undefined } as never);
+      expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 0 });
+      expect(await db.proteinEntries.toArray()).toEqual([entry, { id: 'p2', date: '2026-03-03', grams: 30 }]);
+      expect(await db.foods.toArray()).toEqual([food, hidden]);
+      expect(await db.creatineDoses.toArray()).toEqual([dose, { id: 'c2', date: '2026-03-03', grams: 5 }]);
+      expect((await db.settings.get('main'))?.nutrition).toEqual(nutrition);
+      db.close();
+    });
+
+    it('drops an entry with no day or grams out of bounds, and a bad or blank-labelled food snapshot, time or field from one it keeps', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const { restoreBackup } = await import('./backup');
+      const proteinEntries = [
+        entry,
+        { id: 'p2', grams: 20 },
+        { id: 'p3', date: '2026-02-30', grams: 20 },
+        { id: 'p4', date: '2026-03-02', grams: 0 },
+        { id: 'p5', date: '2026-03-02', grams: 900 },
+        { id: 'p6', date: '2026-03-02', grams: '20' },
+        { date: '2026-03-02', grams: 20 },
+        { id: 'p7', date: '2026-03-02', grams: 400, time: '24:00', at: 'now', food: { id: 'food-1' }, future: 1 },
+        { id: 'p8', date: '2026-03-02', grams: 12.5, time: '8:15', food: { id: 'food-1', label: 'Quark', amountG: 0, portions: -1 } },
+        { id: 'p9', date: '2026-03-02', grams: 10, time: '23:59', food: { id: '', label: 'Quark' } },
+        { id: 'p10', date: '2026-03-02', grams: 15, food: { id: 'food-1', label: '  ' } },
+      ];
+      const text = backup(6, { proteinEntries });
+      expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 6 });
+      expect(await db.proteinEntries.toArray()).toEqual([
+        entry,
+        { id: 'p10', date: '2026-03-02', grams: 15 },
+        { id: 'p7', date: '2026-03-02', grams: 400, future: 1 },
+        { id: 'p8', date: '2026-03-02', grams: 12.5, food: { id: 'food-1', label: 'Quark' } },
+        { id: 'p9', date: '2026-03-02', grams: 10, time: '23:59' },
+      ]);
+      db.close();
+    });
+
+    it('drops a food with no name, a blank one or no protein value, strips a bad barcode, and reads an unknown source as own', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const { restoreBackup } = await import('./backup');
+      const foods = [
+        food,
+        { id: 'food-2', name: 'Water', source: 'own' },
+        { id: 'food-3', name: 'Odd', proteinPer100: 120, proteinPerPortion: -3, source: 'own' },
+        { id: 'food-4', proteinPer100: 10, source: 'own' },
+        { id: 'food-5', name: 'Skyr', proteinPer100: 11, portionG: 0, barcode: '1234', source: 'shop', credit: 7, hidden: 'yes' },
+        { id: 'food-6', name: 'Bar', proteinPerPortion: 20, portionG: 50, barcode: ' 4000-0000-0000-2 ', source: 'catalog' },
+        { id: 'food-7', name: 'Tofu', proteinPer100: 15, barcode: '123456789012345', source: 'online' },
+        { id: 'food-8', name: '', proteinPer100: 10, source: 'own' },
+        { id: 'food-9', name: '   ', proteinPer100: 10, source: 'own' },
+      ];
+      expect(await restoreBackup(backup(6, { foods }))).toEqual({ workouts: 1, dropped: 5 });
+      expect(await db.foods.toArray()).toEqual([
+        food,
+        { id: 'food-5', name: 'Skyr', proteinPer100: 11, source: 'own' },
+        { id: 'food-6', name: 'Bar', proteinPerPortion: 20, portionG: 50, barcode: '4000000000002', source: 'catalog' },
+        { id: 'food-7', name: 'Tofu', proteinPer100: 15, source: 'online' },
+      ]);
+      db.close();
+    });
+
+    it('drops a dose with no day or grams out of bounds, and a bad time or slot from one it keeps', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const { restoreBackup } = await import('./backup');
+      const creatineDoses = [
+        dose,
+        { id: 'c2', grams: 5 },
+        { id: 'c3', date: '2026-03-02', grams: 0 },
+        { id: 'c4', date: '2026-03-02', grams: 60 },
+        { id: 'c5', date: '2026-03-02', grams: 20, time: 'morning', slot: 3 },
+      ];
+      expect(await restoreBackup(backup(6, { creatineDoses }))).toEqual({ workouts: 1, dropped: 3 });
+      expect(await db.creatineDoses.toArray()).toEqual([dose, { id: 'c5', date: '2026-03-02', grams: 20 }]);
+      db.close();
+    });
+
+    it('adds a backup’s entries, foods and doses once, and keeps a row already on the device as it is', async () => {
+      await seedV5();
+      const db = await openCurrent();
+      const mine = { ...food, name: 'My quark', proteinPer100: 13 };
+      await db.foods.put(mine as never);
+      const { importHistory } = await import('./backup');
+      const text = JSON.stringify({
+        app: 'training',
+        version: 6,
+        exportedAt: '',
+        data: { workouts: [], sets: [], proteinEntries: [entry], foods: [food, { id: 'food-2', name: 'Skyr', proteinPer100: 11, source: 'own' }], creatineDoses: [dose] },
+      });
+      await importHistory(text);
+      await importHistory(text);
+      expect(await db.proteinEntries.toArray()).toEqual([entry]);
+      expect(await db.foods.toArray()).toEqual([mine, { id: 'food-2', name: 'Skyr', proteinPer100: 11, source: 'own' }]);
+      expect(await db.creatineDoses.toArray()).toEqual([dose]);
+      // A v5 file has none of them: importing it adds none and changes none.
+      await importHistory(backup(5, {}));
+      expect(await db.foods.count()).toBe(2);
+      db.close();
+    });
+
+    it('leaves v5 data alone in a tab that a newer version overtakes', async () => {
+      await seedV5();
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const db = await openCurrent();
+      const later = oldDb(7, V6);
+      await later.open();
+      await expect(db.proteinEntries.put({ id: 'p1', date: '2026-03-02', grams: 20 })).rejects.toThrow();
+      expect(await later.table('proteinEntries').count()).toBe(0);
+      expect(await later.table('planWeeks').count()).toBe(1);
       later.close();
       warn.mockRestore();
     });

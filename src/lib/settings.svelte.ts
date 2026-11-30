@@ -1,5 +1,22 @@
+import { isDay, isTime } from './dates';
 import { db } from './db/schema';
-import type { CustomTag, PlanLock, PlanMode, PlanSettings, PlanSplit, RegionGoal, Settings, ThemeSetting, UiLangSetting } from './types';
+import type {
+  CreatineDays,
+  CreatineRoutine,
+  CreatineSlot,
+  CreatineWhen,
+  CustomTag,
+  NutritionSettings,
+  PlanLock,
+  PlanMode,
+  PlanSettings,
+  PlanSplit,
+  ProteinTarget,
+  RegionGoal,
+  Settings,
+  ThemeSetting,
+  UiLangSetting,
+} from './types';
 
 /** The plan's settings before the user sets any: days from history, an hour a workout. */
 export const DEFAULT_PLAN: PlanSettings = {
@@ -8,6 +25,29 @@ export const DEFAULT_PLAN: PlanSettings = {
   split: 'auto',
   locks: [],
 };
+
+/**
+ * Protein and creatine before the user sets them (docs/plan-nutrition.md): both off. 1.6 g/kg and
+ * 5 g of creatine a day are common general figures, starting values that suit any user.
+ */
+export const DEFAULT_NUTRITION: NutritionSettings = {
+  protein: false,
+  creatine: false,
+  target: { kind: 'perKg', gPerKg: 1.6 },
+  quick: [10, 20, 30],
+  creatineRoutine: { slots: [{ id: 'a', when: 'any', days: 'every', grams: 5 }] },
+  onlineLookup: false,
+};
+
+/** Bounds of a stored protein target: g/kg in steps of 0.1, or a fixed number of grams a day. */
+export const PROTEIN_PER_KG = { min: 0.5, max: 3.0 } as const;
+export const PROTEIN_FIXED_G = { min: 10, max: 400 } as const;
+/** Grams on a quick chip. */
+export const QUICK_CHIP_G = { min: 1, max: 100 } as const;
+/** Grams in one dose of the creatine routine. */
+export const CREATINE_SLOT_G = { min: 1, max: 10 } as const;
+/** Whole days of a creatine cycle's on and off stretches. */
+export const CREATINE_CYCLE_DAYS = { min: 1, max: 180 } as const;
 
 export const defaultSettings: Settings = {
   id: 'main',
@@ -25,6 +65,7 @@ export const defaultSettings: Settings = {
   // A device with no settings row is a new user, with no goals.
   planMode: 'history',
   plan: structuredClone(DEFAULT_PLAN),
+  nutrition: structuredClone(DEFAULT_NUTRITION),
 };
 
 export const settings = $state<Settings>({ ...defaultSettings });
@@ -95,6 +136,73 @@ export function normalizePlan(value: unknown): PlanSettings {
   };
 }
 
+const CREATINE_WHEN: CreatineWhen[] = ['morning', 'preWorkout', 'postWorkout', 'evening', 'any'];
+const CREATINE_DAYS: CreatineDays[] = ['every', 'workout'];
+const within = (value: unknown, { min, max }: { min: number; max: number }): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+const wholeWithin = (value: unknown, range: { min: number; max: number }): value is number => Number.isInteger(value) && within(value, range);
+
+/** A target this code can read, else the default. Only the fields of its kind are kept. */
+function normalizeTarget(value: unknown): ProteinTarget {
+  if (isRecord(value) && value.kind === 'perKg') {
+    const gPerKg = typeof value.gPerKg === 'number' ? Math.round(value.gPerKg * 10) / 10 : NaN;
+    if (within(gPerKg, PROTEIN_PER_KG)) return { kind: 'perKg', gPerKg };
+  }
+  if (isRecord(value) && value.kind === 'fixed' && within(value.grams, PROTEIN_FIXED_G)) return { kind: 'fixed', grams: value.grams };
+  return structuredClone(DEFAULT_NUTRITION.target);
+}
+
+/**
+ * Slots this code can read keep their fields, and those it doesn't know; a reminder that isn't a
+ * time goes, and so does a slot whose id an earlier one has. With none left, the default routine.
+ * A cycle that can't be read goes.
+ */
+function normalizeRoutine(value: unknown): CreatineRoutine {
+  const routine = isRecord(value) ? value : {};
+  const slots = (Array.isArray(routine.slots) ? routine.slots : [])
+    .filter(
+      (slot): slot is CreatineSlot =>
+        isRecord(slot) &&
+        typeof slot.id === 'string' &&
+        slot.id !== '' &&
+        CREATINE_WHEN.includes(slot.when as CreatineWhen) &&
+        CREATINE_DAYS.includes(slot.days as CreatineDays) &&
+        within(slot.grams, CREATINE_SLOT_G),
+    )
+    // A dose stores its slot's id, so an id names one slot: the first keeps it.
+    .filter((slot, i, all) => all.findIndex((other) => other.id === slot.id) === i)
+    .map((slot) => {
+      const { remindAt, ...rest } = slot;
+      return isTime(remindAt) ? { ...rest, remindAt } : rest;
+    });
+  const { cycle, slots: _, ...rest } = routine;
+  const goodCycle = isRecord(cycle) && wholeWithin(cycle.onDays, CREATINE_CYCLE_DAYS) && wholeWithin(cycle.offDays, CREATINE_CYCLE_DAYS) && isDay(cycle.from);
+  return {
+    ...rest,
+    slots: slots.length ? slots : structuredClone(DEFAULT_NUTRITION.creatineRoutine.slots),
+    ...(goodCycle && { cycle: { ...cycle, onDays: cycle.onDays as number, offDays: cycle.offDays as number, from: cycle.from as string } }),
+  };
+}
+
+/**
+ * Stored nutrition settings merged over `DEFAULT_NUTRITION` field by field, as `normalizePlan()`: a
+ * row saved before nutrition, or with a value this code can't read, keeps everything else. Fields
+ * this code doesn't know stay.
+ */
+export function normalizeNutrition(value: unknown): NutritionSettings {
+  if (!isRecord(value)) return structuredClone(DEFAULT_NUTRITION);
+  const quick = Array.isArray(value.quick) ? value.quick : [];
+  return {
+    ...value,
+    protein: value.protein === true,
+    creatine: value.creatine === true,
+    target: normalizeTarget(value.target),
+    quick: DEFAULT_NUTRITION.quick.map((fallback, i) => (wholeWithin(quick[i], QUICK_CHIP_G) ? quick[i] : fallback)) as NutritionSettings['quick'],
+    creatineRoutine: normalizeRoutine(value.creatineRoutine),
+    onlineLookup: value.onlineLookup === true,
+  };
+}
+
 /**
  * Saved settings as today's code reads them: anything missing or unknown takes its default, so
  * settings from older versions and old backups keep working. Fields this code doesn't know stay.
@@ -118,6 +226,7 @@ export function normalizeSettings(saved: Partial<Settings> | null | undefined): 
     // Derived from the row's own goals, so a row or backup from before modes keeps what Focus did.
     planMode: PLAN_MODES.includes(saved?.planMode as PlanMode) ? saved!.planMode! : defaultMode(regionGoals),
     plan: normalizePlan(saved?.plan),
+    nutrition: normalizeNutrition(saved?.nutrition),
   };
 }
 

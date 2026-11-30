@@ -2,17 +2,20 @@ import Dexie from 'dexie';
 import { db, DB_NAME, SCHEMA_VERSION, schemaVersionOf, USER_TABLES } from './schema';
 import { MUSCLES } from '../catalog/exercises';
 import { JOINTS } from '../catalog/joints';
-import { fromISODate, toISODate } from '../dates';
+import { fromISODate, isDay, isTime, toISODate } from '../dates';
 import { gymsFromBaselines } from '../gyms';
 import { normalizeSettings } from '../settings.svelte';
 import type {
   Alias,
   Baseline,
   BodyWeight,
+  CreatineDose,
   CustomExercise,
   Equipment,
   ExerciseNote,
   ExerciseSettings,
+  Food,
+  FoodSource,
   GearAnswer,
   Gym,
   LimitChoice,
@@ -22,13 +25,14 @@ import type {
   Machine,
   PlanEdit,
   PlanWeek,
+  ProteinEntry,
   Settings,
   StallRecord,
   Workout,
   WorkoutSet,
 } from '../types';
 
-export { schemaVersionOf };
+export { isDay, schemaVersionOf };
 
 /**
  * Runs before the main database opens, and before anything replaces the user's data.
@@ -159,20 +163,16 @@ export async function readAllTables(): Promise<TableRows> {
   return tables;
 }
 
-/** Before something replaces the data. An empty database has nothing worth keeping. */
+/**
+ * Before something replaces the data. A database with nothing but settings has nothing worth
+ * keeping; any other row (a weigh-in, a protein entry, a food) is the user's and gets a copy.
+ */
 export async function saveCurrentCopy(): Promise<void> {
   const tables = await readAllTables();
-  if (!tables.workouts.length && !tables.customExercises.length) return;
+  if (!USER_TABLES.some((name) => name !== 'settings' && tables[name].length)) return;
   await saveCopy({ version: SCHEMA_VERSION, createdAt: Date.now(), tables });
 }
 
-/** A real day in the calendar, written as YYYY-MM-DD. */
-export function isDay(value: unknown): value is string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split('-').map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
-}
 
 export const isRow = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -342,6 +342,65 @@ function normalizePlanWeeks(tables: TableRows): PlanWeek[] {
   return [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week));
 }
 
+/** The most protein one entry can hold, in grams. */
+export const MAX_PROTEIN_G = 400;
+/** The most protein 100 g of a food can hold. */
+export const MAX_PROTEIN_PER_100 = 100;
+/** The most creatine one dose can hold, in grams. */
+export const MAX_CREATINE_DOSE_G = 50;
+/** A barcode's length in digits: EAN-8 to GTIN-14. */
+export const BARCODE_DIGITS = { min: 8, max: 14 } as const;
+
+/** Text with something to show: a food's name, or the label of the food an entry came from. */
+const isLabel = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
+const FOOD_SOURCES: FoodSource[] = ['own', 'catalog', 'online'];
+const gramsUpTo = (max: number) => (value: unknown) => isWeight(value) && (value as number) <= max;
+
+/**
+ * Protein eaten. An entry needs its day and grams within bounds, or it says nothing. The food it
+ * came from is a snapshot: one without a text id and a label that isn't blank goes, the entry stays.
+ */
+function normalizeProteinEntries(tables: TableRows): ProteinEntry[] {
+  return rows<ProteinEntry>(tables, 'proteinEntries', 'id')
+    .filter((e) => isDay(e.date) && gramsUpTo(MAX_PROTEIN_G)(e.grams))
+    .map((e) => {
+      const row = dropBad(dropBad(dropBad(e, isCount, 'at'), isTime, 'time'), (food) => isRow(food) && isId(food.id) && isLabel(food.label), 'food');
+      return row.food ? { ...row, food: dropBad(row.food, isWeight, 'amountG', 'portions') } : row;
+    });
+}
+
+/**
+ * The user's foods. A food needs a name that isn't blank and some protein value to be of use. A barcode keeps its
+ * digits, if there are 8 to 14 of them; a source this code doesn't know reads as the user's own.
+ */
+function normalizeFoods(tables: TableRows): Food[] {
+  return rows<Food>(tables, 'foods', 'id').flatMap((f) => {
+    if (!isLabel(f.name)) return [];
+    const row = dropBad(
+      dropBad(dropBad(dropBad(dropBad(f, gramsUpTo(MAX_PROTEIN_PER_100), 'proteinPer100'), isWeight, 'portionG'), gramsUpTo(MAX_PROTEIN_G), 'proteinPerPortion'), isText, 'credit'),
+      isTrue,
+      'hidden',
+    );
+    if (row.proteinPer100 === undefined && row.proteinPerPortion === undefined) return [];
+    const digits = typeof f.barcode === 'string' ? f.barcode.replace(/\D/g, '') : '';
+    const { barcode: _, ...rest } = row;
+    return [
+      {
+        ...rest,
+        ...(digits.length >= BARCODE_DIGITS.min && digits.length <= BARCODE_DIGITS.max && { barcode: digits }),
+        source: FOOD_SOURCES.includes(f.source) ? f.source : 'own',
+      },
+    ];
+  });
+}
+
+/** Creatine taken. A dose needs its day and grams within bounds. */
+function normalizeCreatineDoses(tables: TableRows): CreatineDose[] {
+  return rows<CreatineDose>(tables, 'creatineDoses', 'id')
+    .filter((d) => isDay(d.date) && gramsUpTo(MAX_CREATINE_DOSE_G)(d.grams))
+    .map((d) => dropBad(dropBad(d, isTime, 'time'), isText, 'slot'));
+}
+
 /**
  * Weigh-ins, one a day. Data from before the log only has the weight in settings, which held when
  * the data was saved: `day`, as the upgrade does for data on the device.
@@ -401,6 +460,10 @@ export function normalizeTables(tables: TableRows, day = toISODate()): TableRows
     machines: normalizeMachines(tables),
     // Older files have none.
     planWeeks: normalizePlanWeeks(tables),
+    // Older files have none.
+    proteinEntries: normalizeProteinEntries(tables),
+    foods: normalizeFoods(tables),
+    creatineDoses: normalizeCreatineDoses(tables),
   };
 }
 

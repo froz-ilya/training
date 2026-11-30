@@ -29,6 +29,8 @@ export interface Settings {
   planMode: PlanMode;
   /** The plan's settings, kept whatever the mode, so switching modes never loses them. */
   plan: PlanSettings;
+  /** Protein and creatine (docs/plan-nutrition.md): both off until the user turns them on. */
+  nutrition: NutritionSettings;
 }
 
 /** Stored, so a value never changes meaning. */
@@ -329,4 +331,90 @@ export interface StallRecord {
   helped?: boolean;
   /** What the choice replaced, so it can be undone. Older records don't have it. */
   before?: Pick<ExerciseSettings, 'repLow' | 'repHigh' | 'goal' | 'workSets'>;
+}
+
+/** A daily protein target. Stored, so a kind never changes meaning. */
+export type ProteinTarget = { kind: 'perKg'; gPerKg: number } | { kind: 'fixed'; grams: number };
+
+/** Something eaten: the grams of protein are the fact every number is calculated from. */
+export interface ProteinEntry {
+  id: string;
+  /** Local day it counts for (src/lib/dates.ts). */
+  date: string;
+  /** Grams of protein eaten. */
+  grams: number;
+  /** Local time it was eaten, 'HH:MM'. Defaults to the time of logging; the sheet lets it change. */
+  time?: string;
+  /** When the row was logged, ms. Kept apart from `time`, since dinner is often logged the next day. */
+  at?: number;
+  /** Where the grams came from, as it was then; a later edit of the food never rewrites this. */
+  food?: { id: string; label: string; amountG?: number; portions?: number };
+}
+
+/** Stored, so a value never changes meaning. */
+export type FoodSource = 'own' | 'catalog' | 'online';
+
+/** A food the user saved. Editing it never changes earlier entries. */
+export interface Food {
+  /** 'food-…' for the user's own, the catalogue id for a saved built-in one. */
+  id: string;
+  name: string;
+  /** Grams of protein per 100 g. */
+  proteinPer100?: number;
+  /** Grams in one portion. */
+  portionG?: number;
+  /** When the label gives it per portion only. */
+  proteinPerPortion?: number;
+  /** Digits only. */
+  barcode?: string;
+  source: FoodSource;
+  /** Credit for online data, e.g. "Open Food Facts". */
+  credit?: string;
+  /** Deleted by the user: kept, but not offered. */
+  hidden?: boolean;
+}
+
+/** A dose of creatine taken. */
+export interface CreatineDose {
+  id: string;
+  date: string;
+  /** Local time taken, 'HH:MM'. */
+  time?: string;
+  grams: number;
+  /** The routine's slot it was logged for; none = logged by hand. */
+  slot?: string;
+}
+
+/** Stored, so a value never changes meaning. */
+export type CreatineWhen = 'morning' | 'preWorkout' | 'postWorkout' | 'evening' | 'any';
+/** Stored, so a value never changes meaning. `workout`: only on a day with a workout. */
+export type CreatineDays = 'every' | 'workout';
+
+/** One dose of the user's routine. */
+export interface CreatineSlot {
+  id: string;
+  when: CreatineWhen;
+  days: CreatineDays;
+  /** 1–10. */
+  grams: number;
+  /** 'HH:MM', for the calendar reminders. */
+  remindAt?: string;
+}
+
+/** The user's own creatine routine: a setting, so changing it never rewrites the doses taken. */
+export interface CreatineRoutine {
+  slots: CreatineSlot[];
+  /** An optional cycle: whole days on and off (1–180 each), counted from `from`. */
+  cycle?: { onDays: number; offDays: number; from: string };
+}
+
+export interface NutritionSettings {
+  protein: boolean;
+  creatine: boolean;
+  target: ProteinTarget;
+  /** Grams on the three quick chips, each a whole 1–100. */
+  quick: [number, number, number];
+  creatineRoutine: CreatineRoutine;
+  /** Lookups in Open Food Facts; off until the user turns it on. */
+  onlineLookup: boolean;
 }

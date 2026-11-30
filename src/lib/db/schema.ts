@@ -5,13 +5,16 @@ import type {
   Alias,
   Baseline,
   BodyWeight,
+  CreatineDose,
   CustomExercise,
   ExerciseNote,
   ExerciseSettings,
+  Food,
   Gym,
   Limitation,
   Machine,
   PlanWeek,
+  ProteinEntry,
   Settings,
   StallRecord,
   Workout,
@@ -24,7 +27,7 @@ export const DB_NAME = 'training';
  * The newest schema version this code knows. Raise it together with a new this.version() block
  * below. Rules: CLAUDE.md, "User data must stay compatible". Existing blocks are never edited.
  */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 /** Tables that hold user data: backups and safety copies carry all of them. */
 export const USER_TABLES = [
@@ -42,6 +45,9 @@ export const USER_TABLES = [
   'gyms',
   'machines',
   'planWeeks',
+  'proteinEntries',
+  'foods',
+  'creatineDoses',
 ] as const;
 
 /**
@@ -67,6 +73,9 @@ export class TrainingDB extends Dexie {
   gyms!: EntityTable<Gym, 'id'>;
   machines!: EntityTable<Machine, 'id'>;
   planWeeks!: EntityTable<PlanWeek, 'week'>;
+  proteinEntries!: EntityTable<ProteinEntry, 'id'>;
+  foods!: EntityTable<Food, 'id'>;
+  creatineDoses!: EntityTable<CreatineDose, 'id'>;
 
   /** The stored data turned out newer than this code, so this connection stays closed for good. */
   outdated = false;
@@ -105,6 +114,9 @@ export class TrainingDB extends Dexie {
     // The plan's choices per week are new: the table starts empty. Old workouts have no slot and are
     // matched to one by what they trained.
     this.version(5).stores({ planWeeks: 'week' });
+    // Protein, foods and creatine are new: the tables start empty, and settings without `nutrition`
+    // read the defaults (normalizeNutrition()), so there's nothing to convert.
+    this.version(6).stores({ proteinEntries: 'id, date', foods: 'id, barcode', creatineDoses: 'id, date' });
     // A newer tab is upgrading the data. Left alone, Dexie closes this connection but the next query
     // reopens it at the new version, and old code writes into data it doesn't understand. So this
     // tab closes for good: queries now reject, and the upgrade in the other tab can go ahead.

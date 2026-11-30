@@ -235,6 +235,27 @@ describe('safety copies', () => {
     expect(await listCopies()).toEqual([]);
   });
 
+  it('skips a database with only settings', async () => {
+    await db.settings.put({ id: 'main', bodyWeightKg: 70 } as never);
+    await saveCurrentCopy();
+    expect(await listCopies()).toEqual([]);
+  });
+
+  it.each([
+    ['bodyWeights', { date: '2026-02-03', kg: 70 }],
+    ['proteinEntries', { id: 'p1', date: '2026-02-03', grams: 20 }],
+    ['foods', { id: 'food-1', name: 'Quark', proteinPer100: 12, source: 'own' }],
+    ['creatineDoses', { id: 'c1', date: '2026-02-03', grams: 5 }],
+  ])('copies a database with nothing but %s, before a restore replaces it', async (table, row) => {
+    await db.table(table).put(row);
+    const { restoreBackup } = await import('./backup');
+    const file = { app: 'training', version: SCHEMA_VERSION, exportedAt: '', data: { workouts: [workout('w1')], sets: [] } };
+    await restoreBackup(JSON.stringify(file));
+    expect(await db.table(table).count()).toBe(0);
+    const [copy] = await listCopies();
+    expect(copy.tables[table]).toEqual([row]);
+  });
+
   it('restores a copy and keeps what it replaced', async () => {
     await db.workouts.put(workout('first') as never);
     await saveCurrentCopy();

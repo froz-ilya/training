@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { exportBackup, restoreBackup } from './db/backup';
 import { SAFETY_DB_NAME } from './db/safety';
 import { db, DB_NAME } from './db/schema';
-import { DEFAULT_PLAN, defaultMode, defaultSettings, loadSettings, normalizePlan, normalizeSettings, saveSettings, settings } from './settings.svelte';
-import type { PlanSettings, Settings } from './types';
+import { DEFAULT_NUTRITION, DEFAULT_PLAN, defaultMode, defaultSettings, loadSettings, normalizeNutrition, normalizePlan, normalizeSettings, saveSettings, settings } from './settings.svelte';
+import type { NutritionSettings, PlanSettings, Settings } from './types';
 
 beforeEach(async () => {
   db.close({ disableAutoOpen: false });
@@ -91,6 +91,126 @@ describe('normalizePlan', () => {
     const plan = normalizePlan(undefined);
     plan.locks.push({ slot: 'A', exerciseId: 'squat' });
     expect(DEFAULT_PLAN.locks).toEqual([]);
+  });
+});
+
+describe('normalizeNutrition', () => {
+  it('reads missing or broken nutrition settings as the default', () => {
+    for (const value of [undefined, null, 'on', 3, []]) expect(normalizeNutrition(value)).toEqual(DEFAULT_NUTRITION);
+    expect(normalizeSettings(oldRow()).nutrition).toEqual(DEFAULT_NUTRITION);
+  });
+
+  it('keeps a partial nutrition’s fields and fills the rest', () => {
+    expect(normalizeNutrition({ protein: true, quick: [5, 15, 25] })).toEqual({ ...DEFAULT_NUTRITION, protein: true, quick: [5, 15, 25] });
+    expect(normalizeSettings({ ...oldRow(), nutrition: { creatine: true } } as never).nutrition).toEqual({ ...DEFAULT_NUTRITION, creatine: true });
+  });
+
+  it('reads full settings as they were saved, with fields it doesn’t know', () => {
+    const nutrition: NutritionSettings = {
+      protein: true,
+      creatine: true,
+      target: { kind: 'perKg', gPerKg: 2 },
+      quick: [10, 25, 50],
+      creatineRoutine: {
+        slots: [
+          { id: 'a', when: 'morning', days: 'every', grams: 5, remindAt: '07:45' },
+          { id: 'b', when: 'preWorkout', days: 'workout', grams: 3 },
+        ],
+        cycle: { onDays: 30, offDays: 30, from: '2026-03-01' },
+      },
+      onlineLookup: true,
+    };
+    expect(normalizeNutrition(nutrition)).toEqual(nutrition);
+    expect(normalizeNutrition({ ...nutrition, later: 1 })).toEqual({ ...nutrition, later: 1 });
+  });
+
+  it('reads switches as on only when they are true', () => {
+    expect(normalizeNutrition({ protein: 'yes', creatine: 1, onlineLookup: 'true' })).toEqual(DEFAULT_NUTRITION);
+  });
+
+  it.each([
+    [{ kind: 'perKg', gPerKg: 4 }],
+    [{ kind: 'perKg', gPerKg: 0.4 }],
+    [{ kind: 'perKg', gPerKg: '1.8' }],
+    [{ kind: 'fixed', grams: 1000 }],
+    [{ kind: 'fixed', grams: 5 }],
+    [{ kind: 'lean', grams: 120 }],
+    [{ gPerKg: 1.8 }],
+    ['fixed'],
+  ])('reads the target %o as the default', (target) => {
+    expect(normalizeNutrition({ target }).target).toEqual(DEFAULT_NUTRITION.target);
+  });
+
+  it('keeps a target within bounds, g/kg rounded to 0.1, and only its own fields', () => {
+    expect(normalizeNutrition({ target: { kind: 'perKg', gPerKg: 1.84 } }).target).toEqual({ kind: 'perKg', gPerKg: 1.8 });
+    expect(normalizeNutrition({ target: { kind: 'perKg', gPerKg: 3 } }).target).toEqual({ kind: 'perKg', gPerKg: 3 });
+    expect(normalizeNutrition({ target: { kind: 'fixed', grams: 400, gPerKg: 2 } }).target).toEqual({ kind: 'fixed', grams: 400 });
+    expect(normalizeNutrition({ target: { kind: 'fixed', grams: 10 } }).target).toEqual({ kind: 'fixed', grams: 10 });
+  });
+
+  it('reads a quick chip that isn’t a whole 1–100 as its default', () => {
+    expect(normalizeNutrition({ quick: [0, 20, 30] }).quick).toEqual([10, 20, 30]);
+    expect(normalizeNutrition({ quick: [15, 101, 2.5] }).quick).toEqual([15, 20, 30]);
+    expect(normalizeNutrition({ quick: [100] }).quick).toEqual([100, 20, 30]);
+    expect(normalizeNutrition({ quick: '10,20,30' }).quick).toEqual([10, 20, 30]);
+  });
+
+  it('drops a creatine slot it can’t read, and a reminder that isn’t a time', () => {
+    const slots = [
+      { id: 'a', when: 'morning', days: 'every', grams: 5, remindAt: '25:00', later: 1 },
+      { id: '', when: 'any', days: 'every', grams: 5 },
+      { id: 'c', when: 'lunch', days: 'every', grams: 5 },
+      { id: 'd', when: 'any', days: 'weekends', grams: 5 },
+      { id: 'e', when: 'any', days: 'every', grams: 0 },
+      { id: 'f', when: 'any', days: 'every', grams: 11 },
+      'g',
+      { id: 'h', when: 'evening', days: 'workout', grams: 10, remindAt: '21:30' },
+    ];
+    expect(normalizeNutrition({ creatineRoutine: { slots } }).creatineRoutine).toEqual({
+      slots: [
+        { id: 'a', when: 'morning', days: 'every', grams: 5, later: 1 },
+        { id: 'h', when: 'evening', days: 'workout', grams: 10, remindAt: '21:30' },
+      ],
+    });
+  });
+
+  it('keeps the first slot of an id and drops a later one, so a dose’s slot names one slot', () => {
+    const slots = [
+      { id: 'a', when: 'morning', days: 'every', grams: 5 },
+      { id: 'b', when: 'preWorkout', days: 'workout', grams: 3 },
+      { id: 'a', when: 'evening', days: 'every', grams: 5 },
+    ];
+    expect(normalizeNutrition({ creatineRoutine: { slots } }).creatineRoutine.slots).toEqual(slots.slice(0, 2));
+    // A bad slot doesn't take an id from a good one after it.
+    const bad = [{ id: 'a', when: 'lunch', days: 'every', grams: 5 }, slots[0]];
+    expect(normalizeNutrition({ creatineRoutine: { slots: bad } }).creatineRoutine.slots).toEqual([slots[0]]);
+  });
+
+  it('reads a routine with no slots it can read as the default', () => {
+    for (const creatineRoutine of [undefined, {}, { slots: [] }, { slots: [{ id: 'a', when: 'any', days: 'every', grams: 20 }] }]) {
+      expect(normalizeNutrition({ creatineRoutine }).creatineRoutine).toEqual(DEFAULT_NUTRITION.creatineRoutine);
+    }
+  });
+
+  it.each([
+    [{ onDays: 0, offDays: 30, from: '2026-03-01' }],
+    [{ onDays: 30, offDays: 181, from: '2026-03-01' }],
+    [{ onDays: 30.5, offDays: 30, from: '2026-03-01' }],
+    [{ onDays: 30, offDays: 30, from: '2026-02-30' }],
+    [{ onDays: 30, offDays: 30 }],
+    ['30/30'],
+  ])('drops the cycle %o', (cycle) => {
+    const slots = DEFAULT_NUTRITION.creatineRoutine.slots;
+    expect(normalizeNutrition({ creatineRoutine: { slots, cycle } }).creatineRoutine).toEqual({ slots });
+  });
+
+  it('never shares the default object', () => {
+    const nutrition = normalizeNutrition(undefined);
+    nutrition.quick[0] = 50;
+    nutrition.creatineRoutine.slots.push({ id: 'b', when: 'evening', days: 'every', grams: 5 });
+    expect(DEFAULT_NUTRITION.quick).toEqual([10, 20, 30]);
+    expect(DEFAULT_NUTRITION.creatineRoutine.slots).toHaveLength(1);
+    expect(normalizeNutrition({ creatineRoutine: {} }).creatineRoutine.slots).not.toBe(DEFAULT_NUTRITION.creatineRoutine.slots);
   });
 });
 

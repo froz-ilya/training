@@ -43,6 +43,7 @@ import {
   choseFewer,
   derivedSets,
   FAILURE_USER_SESSIONS,
+  firstTimeSets,
   latestSetChoice,
   mainPlace,
   rangePlace,
@@ -1079,7 +1080,8 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     }
     planned.push(...sets.map((set) => ({ ...set, exerciseId: id, entry: position })));
   }
-  // Something new starts with the count worked out from the week, in place of a single empty set.
+  // Something new starts with the count worked out from the week, in place of a single empty set, and
+  // no more than FIRST_TIME_SETS: the first time is for finding a working weight.
   for (const item of list) {
     if (item.sets.length || item.startSets !== undefined) continue;
     const region = regionsOf(item.exercise).main[0];
@@ -1092,7 +1094,7 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
       return weight < 1 ? sum + workOf(e) * weight : sum;
     }, 0);
     const weekNeed = regionRange(region, settings.regionGoals[region]).low;
-    item.startSets = derivedSets(weekNeed, regionSessions(region, sets, exercises, today), sharing, helperWork);
+    item.startSets = firstTimeSets(derivedSets(weekNeed, regionSessions(region, sets, exercises, today), sharing, helperWork));
   }
   // Something new counts at the sets it starts with, so a light day of new presses still reads as its own.
   const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: e.sets.length ? namingSets(e.sets) : (e.startSets ?? 0) })));
@@ -1395,7 +1397,9 @@ async function slotExercises(slot: SlotState): Promise<SlotExercise[]> {
     const held = !!suggestion && (HOLDS_BACK.includes(suggestion.reason) || !!suggestion.params.fewerSets);
     const suggested = suggestion ? suggestion.sets.filter((set) => set.kind === 'work').length : undefined;
     const careful = limits.careful.get(exercise.id);
-    const { count, extra } = slotCount(item, suggested, held, !careful && takesMore(view));
+    // Planned as a first time on Monday but done since: its usual count now, not the first time's.
+    const counted = item.setSource === 'first' && suggestion ? { ...item, sets: setCount(view.setting, view.allSessions).sets } : item;
+    const { count, extra } = slotCount(counted, suggested, held, !careful && takesMore(view));
     const draft = slotSets(suggestion?.sets ?? [], count, extra);
     list.push({
       exercise,

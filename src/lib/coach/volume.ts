@@ -3,7 +3,9 @@ import type { ExerciseSettings, Load, StallRecord } from '../types';
 import type { SetRange } from './balance';
 import { MAX_WORK_SETS } from './plateau';
 import { doneWork, leadSet, type Session } from './strength';
-import { settledSessions, usualWorkSets } from './suggest';
+import { FIRST_TIME_SETS, settledSessions, usualWorkSets } from './suggest';
+
+export { FIRST_TIME_SETS };
 
 /**
  * How many work sets an exercise gets, and what the user's own sets say about that count
@@ -46,11 +48,19 @@ export function derivedSets(weekNeed: number, sessions: number, exercisesForRegi
   return clamp(Math.round(left / Math.max(1, exercisesForRegion)), MIN_EXERCISE_SETS, MAX_EXERCISE_SETS);
 }
 
-export type SetSource = 'own' | 'usual' | 'derived';
+/** Where a count came from. Not stored: `first` is an exercise the user has never done (FIRST_TIME_SETS). */
+export type SetSource = 'own' | 'usual' | 'derived' | 'first';
 
-/** The count used, first that applies: the user's own, else their usual, else `derived` for something new. */
-export function setCount(setting: Pick<ExerciseSettings, 'workSets'> | undefined, history: Session[], derived?: number): { sets: number; source: SetSource } {
+/** A count for an exercise the user has never done: FIRST_TIME_SETS at most. */
+export const firstTimeSets = (sets: number) => Math.min(sets, FIRST_TIME_SETS);
+
+/**
+ * The count used, first that applies: the user's own, else FIRST_TIME_SETS at most for an exercise
+ * `neverDone` (on any machine), else their usual, else `derived` for something new here.
+ */
+export function setCount(setting: Pick<ExerciseSettings, 'workSets'> | undefined, history: Session[], derived?: number, neverDone = false): { sets: number; source: SetSource } {
   if (setting?.workSets !== undefined) return { sets: setting.workSets, source: 'own' };
+  if (neverDone) return { sets: firstTimeSets(derived ?? usualWorkSets(history)), source: 'first' };
   if (!history.some((s) => doneWork(s).length) && derived !== undefined) return { sets: derived, source: 'derived' };
   return { sets: usualWorkSets(history), source: 'usual' };
 }

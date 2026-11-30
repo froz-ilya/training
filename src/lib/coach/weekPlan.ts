@@ -5,7 +5,7 @@ import type { BodyRegion, Exercise, PlanWeek } from '../types';
 import { lastMainWork } from './focus';
 import type { RotationWorkout } from './next';
 import { chainLoad, isSpineLift, MAX_SPINE_LIFTS, PAIR_REST_DAYS, recoveringRegions } from './pairing';
-import { MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, SHORT_MIN, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlanSlot } from './planner';
+import { firstTimeCredit, MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, SHORT_MIN, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlanSlot } from './planner';
 import { weekStart } from './summary';
 import { SESSION_REGION_SETS } from './volume';
 
@@ -272,7 +272,10 @@ export function weekState(input: WeekPlanInput): WeekState {
   };
   for (const slot of slots) if (slot.core && (slot.status === 'open' || slot === next)) count(slot.items);
   const need = new Map(planned.targets.map((t) => [t.region, t.need]));
-  const left = (region: BodyRegion) => (need.get(region) ?? 0) - (doneWork.get(region) ?? 0) - (toCome.get(region) ?? 0);
+  // What the core slots' first times leave out counts as planned: lighter on purpose, not short (planner.ts).
+  const credit: Sets = new Map();
+  for (const slot of slots) if (slot.core) for (const item of slot.items) addWork(credit, exercises.get(item.exerciseId), firstTimeCredit(item));
+  const left = (region: BodyRegion) => (need.get(region) ?? 0) - (doneWork.get(region) ?? 0) - (toCome.get(region) ?? 0) - (credit.get(region) ?? 0);
   let daysForReserve = daysLeft - slots.filter((s) => s.core && s.status === 'open').length;
   // As the planner read it: a normal day's sets, within the room of the week's longest planned workout,
   // so a reserve the plan offered isn't closed before anything is done.

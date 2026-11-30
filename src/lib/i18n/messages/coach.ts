@@ -187,6 +187,7 @@ export const en = {
   'coach.volume.source.own': 'Work sets: {n}, your choice',
   'coach.volume.source.usual': 'Work sets: {n}, your usual',
   'coach.volume.source.derived': 'Work sets: {n}, worked out from the week',
+  'coach.volume.source.first': 'Work sets: {n}, fewer the first time to find a working weight',
   'coach.volume.automatic': 'Automatic',
   'coach.volume.automatic.done': 'Work sets follow your usual again',
 } as const;
@@ -377,6 +378,7 @@ export const de: Translation<typeof en> = {
   'coach.volume.source.own': 'Arbeitssätze: {n}, deine Wahl',
   'coach.volume.source.usual': 'Arbeitssätze: {n}, wie üblich bei dir',
   'coach.volume.source.derived': 'Arbeitssätze: {n}, aus der Woche berechnet',
+  'coach.volume.source.first': 'Arbeitssätze: {n}, beim ersten Mal weniger, um ein Arbeitsgewicht zu finden',
   'coach.volume.automatic': 'Automatisch',
   'coach.volume.automatic.done': 'Arbeitssätze wieder wie üblich',
 };
@@ -571,6 +573,7 @@ export const ru: RuTranslation<typeof en> = {
   'coach.volume.source.own': 'Рабочих подходов: {n}, ваш выбор',
   'coach.volume.source.usual': 'Рабочих подходов: {n}, как обычно у вас',
   'coach.volume.source.derived': 'Рабочих подходов: {n}, рассчитано по неделе',
+  'coach.volume.source.first': 'Рабочих подходов: {n}, в первый раз меньше, чтобы подобрать рабочий вес',
   'coach.volume.automatic': 'Автоматически',
   'coach.volume.automatic.done': 'Рабочие подходы снова как обычно',
 };

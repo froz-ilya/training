@@ -59,8 +59,53 @@ describe('muscle groups', () => {
   });
 
   it('still picks which groups to name by their sets', () => {
-    const work = [w('shoulders', 4), w('legs', 4), w('back', 3), w('chest', 5)];
+    const work = [w('shoulders', 4), w('legs', 4), w('biceps', 3), w('chest', 5)];
     expect(mainGroups([...work])).toEqual(['chest', 'legs', 'shoulders']);
+  });
+
+  it('names chest, back or legs whenever it had medium or hard work, whatever its share', () => {
+    // A full-body day: a main lift of three sets is under a fifth of the day, and still in the title.
+    const day = [w('chest', 4), w('back', 3), w('legs', 3), w('glutes', 3, true), w('abs', 4), w('legs', 3, true)];
+    expect(mainGroups(day)).toEqual(['chest', 'back', 'legs']);
+    // Ahead of a group with more sets that only rounds the day off, within three.
+    expect(mainGroups([w('shoulders', 4), w('legs', 4), w('back', 3), w('chest', 5)])).toEqual(['chest', 'back', 'legs']);
+    // A single set doesn't name it on its own, and light work still doesn't.
+    expect(mainGroups([w('chest', 9), w('back', 1)])).toEqual(['chest']);
+    expect(mainGroups([w('chest', 9), w('back', 3, true)])).toEqual(['chest']);
+  });
+
+  it("doesn't name back for a back extension that rounds off a leg day", () => {
+    const legDay = [c('back-extension'), c('plate-loaded-leg-press'), c('leg-extension'), c('standing-calf-raise', 4), c('machine-lateral-raise', 4)];
+    expect(mainGroups(legDay)).toEqual(['legs', 'shoulders']);
+    // A deadlift still does: it isn't lower back alone.
+    expect(mainGroups([c('smith-squat'), c('leg-press'), c('leg-extension'), c('deadlift', 2), c('machine-lateral-raise', 4)])).toEqual(['back', 'legs', 'shoulders']);
+    // And a back extension's sets still count by their share, as before.
+    expect(mainGroups([c('back-extension', 4), c('smith-squat', 3), c('seated-calf-raise', 2)])).toEqual(['back', 'legs']);
+  });
+
+  it('leaves the rotation reading a day by share alone', () => {
+    // The title names the 2-set row; the group the rotation goes by is still the one with most sets that its share names.
+    const armDay = [w('biceps', 6), w('triceps', 5), w('back', 2)];
+    expect(mainGroups(armDay)).toEqual(['back', 'arms']);
+    expect(leadingGroup(armDay)).toBe('arms');
+    const busy = [w('shoulders', 5), w('chest', 4), w('back', 3), w('legs', 3)];
+    expect(mainGroups(busy)).toEqual(['chest', 'back', 'legs']);
+    expect(leadingGroup(busy)).toBe('shoulders');
+  });
+
+  it('names a planned slot by its main lifts, a first time at its fewer sets included', () => {
+    // Invented: a slot as the week plan builds it, before and after the press's first time is cut to two sets.
+    for (const press of [4, 2]) {
+      const slot = [
+        c('neutral-grip-dumbbell-press', press),
+        c('neutral-grip-pulldown', 3),
+        c('plate-loaded-leg-press', 3),
+        c('hip-abductor', 3),
+        c('decline-crunch', 4),
+        c('lying-leg-curl', 3),
+      ];
+      expect(mainGroups(slot)).toEqual(['chest', 'back', 'legs']);
+    }
   });
 
   describe('light work for chest, back or legs', () => {

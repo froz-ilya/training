@@ -14,7 +14,7 @@ import { HEAVY_HELPER_SETS, isSpineLift, MAX_SPINE_LIFTS, orderForDay, PAIRED_RE
 import { MAX_WORK_SETS } from './plateau';
 import { median } from './position';
 import type { Session } from './strength';
-import { derivedSets, MIN_EXERCISE_SETS, rangePlace, SESSION_REGION_SETS, setCount, type SetSource } from './volume';
+import { derivedSets, firstTimeSets, MIN_EXERCISE_SETS, rangePlace, SESSION_REGION_SETS, setCount, type SetSource } from './volume';
 
 /**
  * The planner (docs/plan-week.md, phase 5): a week of workouts built from the user's goals, the time
@@ -326,8 +326,14 @@ export type PlanReason =
 export interface PlanItem {
   exerciseId: string;
   sets: number;
-  /** Where the count came from: the user's own, their usual, or worked out from the week. */
+  /** Where the count came from: the user's own, their usual, worked out from the week, or a first time (FIRST_TIME_SETS). */
   setSource: SetSource;
+  /**
+   * A first time (`setSource` 'first'): the count it would have had otherwise. The week counts it at
+   * this (`firstTimeCredit()`): the first time is lighter on purpose, and making the difference up
+   * with other work, more days or longer ones would undo that. Its time and the slot's caps go by `sets`.
+   */
+  firstTimeOf?: number;
   /** Of `sets`, those added as a set more for a short region, and the region. */
   extraSets?: number;
   extraFor?: BodyRegion;
@@ -580,12 +586,26 @@ function addSets(slot: WorkSlot, exercise: Exercise, sets: number, remaining: Ma
   }
 }
 
+/** The sets a first time leaves out but the week counts it for (`PlanItem.firstTimeOf`). */
+export const firstTimeCredit = (item: Pick<PlanItem, 'sets' | 'firstTimeOf'>) => Math.max(0, (item.firstTimeOf ?? item.sets) - item.sets);
+
+/** Counts `sets` more (or fewer) of `exercise` for the week only: a first time's credit. */
+function creditSets(exercise: Exercise, sets: number, remaining: Map<BodyRegion, number>): void {
+  if (!sets) return;
+  const work = regionsOf(exercise);
+  for (const region of BODY_REGIONS) {
+    const weight = weightOf(work, region);
+    if (weight) remaining.set(region, (remaining.get(region) ?? 0) - sets * weight);
+  }
+}
+
 function place(ctx: Context, slot: WorkSlot, exercise: Exercise, item: Omit<PlanItem, 'exerciseId' | 'careful' | 'maybe'>, remaining: Map<BodyRegion, number>): void {
   const careful = ctx.input.limits.careful.get(exercise.id);
   slot.items.push({ exerciseId: exercise.id, ...item, ...(careful && { careful }), ...(ctx.input.gear.maybe.has(exercise.id) && { maybe: true as const }) });
   slot.points += difficultyPoints(exercise);
   if (isSpineLift(exercise)) slot.spine++;
   addSets(slot, exercise, item.sets, remaining);
+  creditSets(exercise, firstTimeCredit(item), remaining);
 }
 
 /** Pick order: done before, at the gym for sure before maybe, then by `then`, then catalogue order. */
@@ -625,9 +645,20 @@ function headroom(ctx: Context, exercise: Exercise, pool: Exercise[]): Exercise 
   return [...fits].sort((a, b) => Number(family.includes(b.id)) - Number(family.includes(a.id)))[0];
 }
 
-function setsFor(ctx: Context, exercise: Exercise, derived: number): { sets: number; source: SetSource } {
-  return setCount(ctx.input.settings?.get(exercise.id), ctx.input.sessions?.get(exercise.id) ?? [], derived);
+/**
+ * An exercise's count (setCount()): something the user has never done gets FIRST_TIME_SETS at most;
+ * `firstTimeOf` keeps the count it would have had, which the week counts it at.
+ */
+function setsFor(ctx: Context, exercise: Exercise, derived: number): { sets: number; source: SetSource; firstTimeOf?: number } {
+  const count = setCount(ctx.input.settings?.get(exercise.id), ctx.input.sessions?.get(exercise.id) ?? [], derived, !ctx.done.has(exercise.id));
+  return count.source === 'first' ? { ...count, firstTimeOf: derived } : count;
 }
+
+/** What an item keeps of its count's source (setsFor()); a first time's other count within the `room` it was placed in. */
+const sourceOf = (count: { source: SetSource; firstTimeOf?: number }, room = Infinity) => ({
+  setSource: count.source,
+  ...(count.firstTimeOf !== undefined && { firstTimeOf: Math.min(count.firstTimeOf, Math.max(1, room)) }),
+});
 
 /** Slots in an option that may train `region` at weight 1. */
 const slotsTraining = (slots: WorkSlot[], region: BodyRegion) => Math.max(1, slots.filter((slot) => allows(slot, region)).length);
@@ -653,7 +684,7 @@ function tryPlace(
     const count = setsFor(ctx, exercise, derived);
     const sets = Math.min(count.sets, roomFor(slot, exercise));
     if (sets < Math.min(MIN_EXERCISE_SETS, count.sets)) continue;
-    place(ctx, slot, exercise, { sets, setSource: count.source, main, reason: alt ? { code: 'headroom', instead: first.id } : reason(exercise) }, remaining);
+    place(ctx, slot, exercise, { sets, ...sourceOf(count, roomFor(slot, exercise)), main, reason: alt ? { code: 'headroom', instead: first.id } : reason(exercise) }, remaining);
     return exercise;
   }
   return undefined;
@@ -691,7 +722,7 @@ function placeLocks(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, 
     const region = regionsOf(exercise).main[0];
     const derived = region ? derivedSets(ctx.targets.get(region)!.need, slotsTraining(slots, region), 1) : MIN_EXERCISE_SETS;
     const count = setsFor(ctx, exercise, derived);
-    place(ctx, slot, exercise, { sets: count.sets, setSource: count.source, main: exercise.compound, reason: lock.reason }, remaining);
+    place(ctx, slot, exercise, { sets: count.sets, ...sourceOf(count), main: exercise.compound, reason: lock.reason }, remaining);
   }
 }
 
@@ -716,12 +747,17 @@ function applySwaps(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, 
     slot.points -= difficultyPoints(outExercise);
     if (isSpineLift(outExercise)) slot.spine--;
     addSets(slot, outExercise, -out.sets, remaining);
+    creditSets(outExercise, -firstTimeCredit(out), remaining);
     slot.items.splice(at, 1);
     const careful = ctx.input.limits.careful.get(exercise.id);
+    // Something the user has never done starts with FIRST_TIME_SETS at most, here too.
+    const first = !ctx.done.has(exercise.id) && ctx.input.settings?.get(exercise.id)?.workSets === undefined;
+    const sets = first ? firstTimeSets(out.sets) : out.sets;
     const item: PlanItem = {
       exerciseId: exercise.id,
-      sets: out.sets,
-      setSource: out.setSource,
+      sets,
+      setSource: first ? 'first' : out.setSource,
+      ...(first && { firstTimeOf: out.firstTimeOf ?? out.sets }),
       main: out.main,
       reason: { code: 'swapped', instead: out.exerciseId },
       ...(careful && { careful }),
@@ -730,7 +766,8 @@ function applySwaps(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, 
     slot.items.splice(at, 0, item);
     slot.points += difficultyPoints(exercise);
     if (isSpineLift(exercise)) slot.spine++;
-    addSets(slot, exercise, out.sets, remaining);
+    addSets(slot, exercise, sets, remaining);
+    creditSets(exercise, firstTimeCredit(item), remaining);
   }
 }
 
@@ -784,7 +821,8 @@ function setMore(ctx: Context, slots: WorkSlot[], at: number, region: BodyRegion
   for (const item of slot.items) {
     const exercise = ctx.input.exercises.get(item.exerciseId)!;
     if (!regionsOf(exercise).main.includes(region) || item.sets >= MAX_WORK_SETS || difficultyOf(exercise) === 'hard') continue;
-    if (ctx.input.lastSetDrop?.has(exercise.id) || ctx.input.limits.careful.has(exercise.id) || roomFor(slot, exercise) < 1) continue;
+    // Never on a first time: that's for finding a working weight (FIRST_TIME_SETS).
+    if (item.setSource === 'first' || ctx.input.lastSetDrop?.has(exercise.id) || ctx.input.limits.careful.has(exercise.id) || roomFor(slot, exercise) < 1) continue;
     if (target.need <= 0) continue;
     item.sets++;
     item.extraSets = (item.extraSets ?? 0) + 1;
@@ -909,14 +947,15 @@ function placeSometimes(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegi
         const outExercise = ctx.input.exercises.get(out.exerciseId)!;
         slot.points -= difficultyPoints(outExercise);
         addSets(slot, outExercise, -out.sets, remaining);
+        creditSets(outExercise, -firstTimeCredit(out), remaining);
         const count = setsFor(ctx, exercise, out.sets);
-        place(ctx, slot, exercise, { sets: Math.min(count.sets, Math.max(1, roomFor(slot, exercise))), setSource: count.source, main: false, reason }, remaining);
+        place(ctx, slot, exercise, { sets: Math.min(count.sets, Math.max(1, roomFor(slot, exercise))), ...sourceOf(count, roomFor(slot, exercise)), main: false, reason }, remaining);
         return;
       }
       if (slot.items.length < MAX_SLOT_EXERCISES && roomFor(slot, exercise) >= MIN_EXERCISE_SETS) {
         const region = main[0];
         const count = setsFor(ctx, exercise, derivedSets(Math.max(0, remaining.get(region) ?? 0), 1, 1));
-        place(ctx, slot, exercise, { sets: Math.min(count.sets, roomFor(slot, exercise)), setSource: count.source, main: false, reason }, remaining);
+        place(ctx, slot, exercise, { sets: Math.min(count.sets, roomFor(slot, exercise)), ...sourceOf(count, roomFor(slot, exercise)), main: false, reason }, remaining);
         return;
       }
     }
@@ -986,14 +1025,15 @@ function fillWeek(ctx: Context, templates: SlotTemplate[], core: number, maxSets
 /**
  * Worth the trip, as a limitation's light day reads it (next.ts): at least MIN_LIGHT_EXERCISES
  * exercises for what the slot is for (`own`), with at least LIGHT_DAY_SHARE of a normal day's work
- * sets on them (`normal`: `PlannedWeek.daySets`, within the slot's room).
+ * sets on them (`normal`: `PlannedWeek.daySets`, within the slot's room). A first time counts at the
+ * sets it would have had (`firstTimeOf`): a week of new exercises isn't a week of light days.
  */
-export function worthTheTrip(items: readonly Pick<PlanItem, 'exerciseId' | 'sets'>[], own: readonly BodyRegion[], normal: number, exercises: ReadonlyMap<string, Exercise>): boolean {
+export function worthTheTrip(items: readonly Pick<PlanItem, 'exerciseId' | 'sets' | 'firstTimeOf'>[], own: readonly BodyRegion[], normal: number, exercises: ReadonlyMap<string, Exercise>): boolean {
   const mine = items.filter((item) => {
     const exercise = exercises.get(item.exerciseId);
     return !!exercise && regionsOf(exercise).main.some((region) => own.includes(region));
   });
-  const sets = mine.reduce((sum, item) => sum + item.sets, 0);
+  const sets = mine.reduce((sum, item) => sum + item.sets + firstTimeCredit(item), 0);
   return mine.length >= MIN_LIGHT_EXERCISES && sets + 1e-9 >= LIGHT_DAY_SHARE * normal;
 }
 

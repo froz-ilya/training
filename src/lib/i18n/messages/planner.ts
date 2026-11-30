@@ -39,6 +39,7 @@ export const en = {
   'planner.sets.own': 'Your choice',
   'planner.sets.usual': 'Your usual',
   'planner.sets.derived': 'Worked out from the week',
+  'planner.sets.first': 'First time: fewer sets to find a working weight',
 
   'planner.held.paused': 'Paused by a limitation',
   'planner.held.waiting': 'Waits until chest pressing is back',
@@ -90,6 +91,7 @@ export const de: Translation<typeof en> = {
   'planner.sets.own': 'Deine Wahl',
   'planner.sets.usual': 'Wie üblich',
   'planner.sets.derived': 'Aus der Woche errechnet',
+  'planner.sets.first': 'Erstes Mal: weniger Sätze, um ein Arbeitsgewicht zu finden',
 
   'planner.held.paused': 'Pausiert durch eine Einschränkung',
   'planner.held.waiting': 'Wartet, bis Brustdrücken wieder geht',
@@ -145,6 +147,7 @@ export const ru: RuTranslation<typeof en> = {
   'planner.sets.own': 'Ваш выбор',
   'planner.sets.usual': 'Как обычно',
   'planner.sets.derived': 'Рассчитано по неделе',
+  'planner.sets.first': 'Впервые: меньше подходов, чтобы подобрать рабочий вес',
 
   'planner.held.paused': 'На паузе из-за ограничения',
   'planner.held.waiting': 'Ждёт, пока вернутся жимы на грудь',

@@ -37,7 +37,7 @@ import {
   type PlanSlot,
 } from './planner';
 import type { Session } from './strength';
-import { MAX_EXERCISE_SETS, MIN_EXERCISE_SETS, SESSION_REGION_SETS } from './volume';
+import { FIRST_TIME_SETS, MAX_EXERCISE_SETS, MIN_EXERCISE_SETS, SESSION_REGION_SETS } from './volume';
 
 /** All data here is invented. */
 const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
@@ -506,7 +506,7 @@ describe('fill', () => {
       const key = item.reason.code === 'short' ? 'planner.reason.short.other' : item.reason.code === 'sometimes' ? 'planner.reason.sometimes' : `planner.reason.${item.reason.code}`;
       expect(catalogs.en[key as keyof typeof catalogs.en]).toBeTruthy();
     }
-    for (const code of ['own', 'usual', 'derived']) expect(catalogs.ru[`planner.sets.${code}` as keyof typeof catalogs.ru]).toBeTruthy();
+    for (const code of ['own', 'usual', 'derived', 'first']) expect(catalogs.ru[`planner.sets.${code}` as keyof typeof catalogs.ru]).toBeTruthy();
   });
 
   it('main lifts lead each slot, compounds before isolation', () => {
@@ -528,12 +528,31 @@ describe('fill', () => {
     expect(dayOf(own.options[0], 'push').items[0]).toMatchObject({ exerciseId: 'barbell-bench-press', sets: 4, setSource: 'own' });
   });
 
-  it('something new gets sets worked out from the week, 2 to 4', () => {
+  it('something new starts with FIRST_TIME_SETS, and the week counts it at the sets worked out from the week, 2 to 4', () => {
     const week = planWeek(input({ workouts: [], sessions: new Map(), split: 'fullBody' }));
     for (const item of allItems(week)) {
-      expect(item.setSource).toBe('derived');
-      expect(item.sets - (item.extraSets ?? 0)).toBeGreaterThanOrEqual(MIN_EXERCISE_SETS);
-      expect(item.sets - (item.extraSets ?? 0)).toBeLessThanOrEqual(MAX_EXERCISE_SETS);
+      expect(item.setSource).toBe('first');
+      expect(item.extraSets).toBeUndefined();
+      expect(item.sets).toBeLessThanOrEqual(FIRST_TIME_SETS);
+      expect(item.firstTimeOf).toBeGreaterThanOrEqual(item.sets);
+      expect(item.firstTimeOf).toBeLessThanOrEqual(MAX_EXERCISE_SETS);
+    }
+    // Counted at that: the week's cover reads the sets worked out, not the first time's.
+    const option = week.options[week.recommended];
+    const planned = (region: BodyRegion) => option.cover.find((c) => c.region === region)!.planned;
+    const actual = items(option).reduce((sum, item) => sum + item.sets * weightOf(regionsOf(get(item.exerciseId)), 'chest'), 0);
+    expect(planned('chest')).toBeGreaterThan(actual);
+  });
+
+  it('a first time never changes an exercise the user has done, and a set more never goes on one', () => {
+    const fresh = planWeek(input({ workouts: [], sessions: new Map(), split: 'fullBody', goals: Object.fromEntries(BODY_REGIONS.map((r) => [r, 'focus'])) }));
+    for (const item of allItems(fresh)) expect(item.extraSets).toBeUndefined();
+    // With history, what the user has done keeps its count; only what's new to them is a first time.
+    const known = planWeek(input({ split: 'pushPullLegs' }));
+    expect(dayOf(known.options[0], 'push').items[0]).toMatchObject({ exerciseId: 'barbell-bench-press', sets: 3, setSource: 'usual' });
+    for (const item of allItems(known)) {
+      if (item.setSource === 'first') expect(item.sets).toBeLessThanOrEqual(FIRST_TIME_SETS);
+      else expect(item.firstTimeOf).toBeUndefined();
     }
   });
 

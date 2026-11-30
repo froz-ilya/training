@@ -1,5 +1,6 @@
 import type { BodyRegion, Exercise, Muscle } from '../types';
 import { difficultyOf } from './difficulty';
+import { regionsOf } from './regions';
 
 /** The broad body parts that workout titles and the Progress tab go by. */
 export type MuscleGroup = 'chest' | 'back' | 'legs' | 'shoulders' | 'arms' | 'core' | 'cardio' | 'fullBody';
@@ -43,7 +44,7 @@ export const CHAINS: Record<'push' | 'pull' | 'spine', readonly BodyRegion[]> = 
 export const ANY_DAY_REGIONS: readonly BodyRegion[] = ['sideDelts', 'rearDelts', 'calves', 'abs', 'forearms'];
 
 /** What reading a day's groups needs to know of an exercise. */
-export type GroupExercise = Pick<Exercise, 'id' | 'muscle' | 'compound' | 'equipment'>;
+export type GroupExercise = Pick<Exercise, 'id' | 'muscle' | 'compound' | 'equipment' | 'helpers'>;
 
 /** Light work for chest, back or legs. On another of them's day it only rounds the day off. */
 export function lightDayWork(exercise: GroupExercise): boolean {
@@ -76,6 +77,18 @@ const LARGE: readonly MuscleGroup[] = ['chest', 'back', 'legs', 'shoulders'];
 const LARGE_SHARE = 0.2;
 const SMALL_SHARE = 0.5;
 const MAX_GROUPS = 3;
+/** Work sets of medium or hard work for chest, back or legs that name its group whatever its share. */
+const MAIN_NAMED_SETS = 2;
+
+/**
+ * Work that names its group whatever its share: medium or hard, for chest, back or legs, and not lower
+ * back alone. A back extension that rounds off a leg day doesn't make it a back day.
+ */
+function namesItsGroup(exercise: GroupExercise): boolean {
+  if (!ROTATION_GROUPS.includes(groupOf(exercise.muscle)) || lightDayWork(exercise)) return false;
+  const main = regionsOf(exercise).main;
+  return !main.length || main.some((region) => region !== 'lowerBack');
+}
 
 export interface GroupWork {
   exercise: GroupExercise;
@@ -85,29 +98,43 @@ export interface GroupWork {
 
 const groupOrder = (group: MuscleGroup) => MUSCLE_GROUPS.indexOf(group);
 
-/** The groups worth naming, most sets first; equal sets go by the fixed order of groups. */
-function rankedGroups(exercises: GroupWork[]): MuscleGroup[] {
+/**
+ * The groups worth naming, most sets first; equal sets go by the fixed order of groups. With `nameMain`
+ * (titles), work that namesItsGroup(), MAIN_NAMED_SETS or more, names its group whatever its share, so
+ * a main lift of three sets in a full-body day is in the title; those groups come first when there are
+ * more than MAX_GROUPS. Without it (the rotation), share alone decides.
+ */
+function rankedGroups(exercises: GroupWork[], nameMain: boolean): MuscleGroup[] {
   const totals = new Map<MuscleGroup, number>();
+  const main = new Set<MuscleGroup>();
   for (const { exercise, sets } of dayWork(exercises)) {
     const group = groupOf(exercise.muscle);
     totals.set(group, (totals.get(group) ?? 0) + Math.max(1, sets));
+    if (nameMain && namesItsGroup(exercise)) main.add(group);
   }
+  for (const group of main) if ((totals.get(group) ?? 0) < MAIN_NAMED_SETS) main.delete(group);
   const ranked = [...totals].sort((a, b) => b[1] - a[1] || groupOrder(a[0]) - groupOrder(b[0]));
   const all = ranked.reduce((sum, [, sets]) => sum + sets, 0);
-  const named = ranked.filter(([group, sets]) => sets / all >= (LARGE.includes(group) ? LARGE_SHARE : SMALL_SHARE));
-  return (named.length ? named : ranked.slice(0, 1)).slice(0, MAX_GROUPS).map(([group]) => group);
+  const named = ranked.filter(([group, sets]) => main.has(group) || sets / all >= (LARGE.includes(group) ? LARGE_SHARE : SMALL_SHARE));
+  const kept = new Set([...named.filter(([group]) => main.has(group)), ...named.filter(([group]) => !main.has(group))].slice(0, MAX_GROUPS).map(([group]) => group));
+  return named.length ? ranked.filter(([group]) => kept.has(group)).map(([group]) => group) : ranked.slice(0, 1).map(([group]) => group);
 }
 
 /**
  * What a workout trained: at most three groups. One triceps exercise after a chest day doesn't make
- * it an arms day, and a leg curl on a chest day doesn't make it a leg day (dayWork()). They're listed in the fixed order of groups, so a split keeps one name however its
+ * it an arms day, and a leg curl on a chest day doesn't make it a leg day (dayWork()), but a medium or
+ * hard lift for chest, back or legs (not lower back alone) always names its group. They're listed in the fixed order of groups, so a split keeps one name however its
  * sets fall on the day. Empty for a workout with no known exercises.
  */
 export function mainGroups(exercises: GroupWork[]): MuscleGroup[] {
-  return rankedGroups(exercises).sort((a, b) => groupOrder(a) - groupOrder(b));
+  return rankedGroups(exercises, true).sort((a, b) => groupOrder(a) - groupOrder(b));
 }
 
-/** The named group with the most sets, which is what the rotation goes by. */
+/**
+ * The group with the most sets among those its share names, which is what the rotation goes by. It
+ * reads by share alone, as before titles named every medium or hard chest, back or legs lift, so that
+ * change never moves the rotation.
+ */
 export function leadingGroup(exercises: GroupWork[]): MuscleGroup | undefined {
-  return rankedGroups(exercises)[0];
+  return rankedGroups(exercises, false)[0];
 }

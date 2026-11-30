@@ -8,10 +8,12 @@ import type { StallRecord, WorkoutSet } from '../types';
 import { chooseStallAction, loadExerciseView, loadNextWorkout, undoStallAction } from './data';
 import { capOptions, MAX_WORK_SETS, plateauOptions } from './plateau';
 import { sinceBaseline, type Session } from './strength';
+import { usualWorkSets } from './suggest';
 import {
   choseFewer,
   derivedSets,
   dismissHint,
+  FIRST_TIME_SETS,
   HINT_KEY,
   hintQuiet,
   MAX_EXERCISE_SETS,
@@ -74,6 +76,24 @@ describe('which count is used', () => {
     expect(setCount({ workSets: 2 }, history, 3)).toEqual({ sets: 2, source: 'own' });
     expect(setCount(undefined, history, 3)).toEqual({ sets: 4, source: 'usual' });
     expect(setCount(undefined, [], 3)).toEqual({ sets: 3, source: 'derived' });
+  });
+
+  it('gives something never done FIRST_TIME_SETS at most, unless the user chose a count', () => {
+    expect(FIRST_TIME_SETS).toBeLessThanOrEqual(3);
+    expect(setCount(undefined, [], 4, true)).toEqual({ sets: FIRST_TIME_SETS, source: 'first' });
+    expect(setCount(undefined, [], 1, true)).toEqual({ sets: 1, source: 'first' });
+    expect(setCount({ workSets: 4 }, [], 3, true)).toEqual({ sets: 4, source: 'own' });
+    // Done on another machine isn't never done: the derived count, as before.
+    expect(setCount(undefined, [], 4)).toEqual({ sets: 4, source: 'derived' });
+  });
+
+  it('doesn’t let a first time of FIRST_TIME_SETS set the usual count, so the next time isn’t stuck there', () => {
+    expect(usualWorkSets([session(9, [10, 10])])).toBe(3);
+    expect(usualWorkSets([session(9, [10, 10]), session(6, [10, 10, 10, 10])])).toBe(3);
+    // Done once with another count, or more than once: the usual reading, unchanged.
+    expect(usualWorkSets([session(9, [10, 10, 10, 10])])).toBe(4);
+    expect(usualWorkSets([session(9, [10])])).toBe(1);
+    expect(usualWorkSets([session(9, [10, 10]), session(6, [10, 10])])).toBe(2);
   });
 });
 
@@ -246,13 +266,15 @@ describe('in the app', () => {
     expect(next.extraSets.map((e) => e.exercise.id)).toEqual(['lateral-raise']);
   });
 
-  it('starts something new with the count worked out from the week', async () => {
+  it('starts something new with the count worked out from the week, FIRST_TIME_SETS at most', async () => {
     await history();
     settings.regionGoals = { sideDelts: 'focus' };
     const next = (await loadNextWorkout())!;
     const fresh = next.exercises.find((e) => !e.suggestion)!;
-    expect(fresh.startSets).toBeGreaterThanOrEqual(MIN_EXERCISE_SETS);
-    expect(fresh.startSets).toBeLessThanOrEqual(MAX_EXERCISE_SETS);
+    expect(fresh.startSets).toBeGreaterThanOrEqual(Math.min(MIN_EXERCISE_SETS, FIRST_TIME_SETS));
+    expect(fresh.startSets).toBeLessThanOrEqual(FIRST_TIME_SETS);
+    // What the user has done keeps its usual count.
+    for (const e of next.exercises.filter((e) => e.suggestion)) expect(e.sets.filter((set) => set.kind === 'work' && !set.extra).length).toBe(3);
   });
 
   it('adds no Focus set while the last set adds little', async () => {

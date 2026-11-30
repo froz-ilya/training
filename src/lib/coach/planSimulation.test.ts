@@ -183,6 +183,15 @@ const PEOPLE: Person[] = [
 
 /** How far a region's weekly sets may move between plain weeks: a family member taking turns, or a tie between two splits. */
 const STEADY_SETS = 3;
+
+/** What a week's first times leave out of `region` (FIRST_TIME_SETS): lighter on purpose, so not short. */
+function firstTimeWithheld(week: { planned: PlannedWeek; option: number }, region: BodyRegion): number {
+  const option = week.planned.options[week.option];
+  return option.plan.flatMap((slot) => slot.items).reduce((sum, item) => {
+    if (item.firstTimeOf === undefined) return sum;
+    return sum + Math.max(0, item.firstTimeOf - item.sets) * weightOf(regionsOf(exercises.get(item.exerciseId)!), region);
+  }, 0);
+}
 /** Work sets of a history workout: four exercises of three sets. */
 const USUAL_DAY_SETS = 12;
 
@@ -215,13 +224,15 @@ describe.each(PEOPLE)('eight weeks following the plan: $name', (person) => {
         expect(sets, `${week.monday} ${region}`).toBeLessThanOrEqual(range.high + 1e-9);
         // A full week (no missed or late days) reaches the low of the range, unless the plan said it stays short.
         if (week.event === 'miss' || week.event === 'late' || target.need === 0 || short.has(region) || paused.has(region)) continue;
-        expect(sets, `${week.monday} ${region}`).toBeGreaterThanOrEqual(range.low - 1);
+        expect(sets, `${week.monday} ${region}`).toBeGreaterThanOrEqual(range.low - 1 - firstTimeWithheld(week, region));
       }
     }
   });
 
   it('holds each region steady across the weeks that went as planned: the plan never feeds its own inputs', () => {
-    const plain = weeks.filter((w) => w.event === undefined || w.event === 'sunday');
+    // A week with a first time is lighter on purpose (FIRST_TIME_SETS), and the plan fills around it.
+    const plain = weeks.filter((w) => (w.event === undefined || w.event === 'sunday') && !BODY_REGIONS.some((region) => firstTimeWithheld(w, region) > 0));
+    expect(plain.length).toBeGreaterThanOrEqual(2);
     for (const region of BODY_REGIONS) {
       const totals = plain.map((w) => w.sets.get(region) ?? 0);
       expect(Math.max(...totals) - Math.min(...totals), `${region}: ${totals.join(' ')}`).toBeLessThanOrEqual(STEADY_SETS);

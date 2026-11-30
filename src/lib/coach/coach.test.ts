@@ -893,7 +893,8 @@ describe('exercise order', () => {
     it('takes reps off back-off sets too', () => {
       const history: Session[] = [{ ...session('2026-02-27', [60, 8], [50, 12]), position: 1 }];
       const s = suggestSets(press, history, { today, position: 2 })!;
-      expect(s.sets.filter((x) => x.kind === 'work').map((x) => x.reps)).toEqual([7, 11]);
+      // A first session of FIRST_TIME_SETS alone doesn't set the count: the usual three, the last repeated.
+      expect(s.sets.filter((x) => x.kind === 'work').map((x) => x.reps)).toEqual([7, 11, 11]);
     });
 
     it('leaves a break, a lighter week and a maintain goal in charge', () => {

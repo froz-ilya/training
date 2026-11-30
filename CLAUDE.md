@@ -147,7 +147,12 @@ migration that is tested.
 - Workout titles are derived from the muscle groups trained (src/lib/workout/title.ts) and never
   stored, so they follow the interface language. They read a day as the rotation does (`dayWork()` in
   src/lib/catalog/groups.ts): light work for chest, back or legs is left out, sets and all, when another
-  of them had medium or hard work. A day of only light work for them is read in full. Focus's extra
+  of them had medium or hard work. A day of only light work for them is read in full. Medium or hard
+  work for chest, back or legs (2 sets or more) always names its group, whatever its share of the day,
+  ahead of groups that only round it off (at most three); lower-back work alone (a back extension)
+  doesn't, so a leg day stays a leg day. Only titles read it so: the rotation (`leadingGroup()`) goes by
+  share alone. Today's card, the «Или» chips and the started workout read a planned slot's sets the
+  same way. Focus's extra
   sets don't count towards a title or the rotation's reading (`namingSets()`), so a set more never
   changes a day's name.
 - Sets: a new set starts with last time's `failure` mark, so someone who always trains to failure only
@@ -197,7 +202,12 @@ migration that is tested.
   region in any kind of lift, then the same kind of lift for the muscle. It also sets how the replaced
   exercise comes back in plans, the same Suggest / Sometimes / Don't suggest as its page.
 - Set counts (src/lib/coach/volume.ts): the user's own `workSets`, else their usual, else worked out
-  from the week for something new. Signals from the stored sets only lead to a logger hint with its
+  from the week for something new. Something never done (on any machine) gets `FIRST_TIME_SETS` (2) at
+  most, in Plan and History mode alike, to find a working weight; no set more goes on it. A first
+  session of exactly that many alone doesn't set the usual (`usualWorkSets()`), so the next time isn't
+  stuck there. The planner counts a first time for the week at the sets it would have had
+  (`firstTimeOf`): it's lighter on purpose, so nothing else, no extra day and no light-day verdict makes
+  up the difference; its time and slot caps go by the real sets. Signals from the stored sets only lead to a logger hint with its
   reason; taking it is a `moreSets`/`fewerSets` choice (a `stallRecord`, undoable) and the reading starts
   again after it. No hint while the plan eases off, or while a limitation touches the exercise or ended
   under 4 weeks ago; one on other work for its region leaves the region's place unread. Focus adds no set while the last set adds little or the user chose one fewer.

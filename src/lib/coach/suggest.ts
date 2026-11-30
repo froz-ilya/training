@@ -153,6 +153,11 @@ const FATIGUE_HOLD = 0.02;
 const FATIGUE_DROP = 0.05;
 const DEFAULT_WORK_SETS = 3;
 /**
+ * Work sets for an exercise the user has never done, at most (setCount() in volume.ts): the first time
+ * is for finding a working weight, not for volume. A starting value; 3 at most.
+ */
+export const FIRST_TIME_SETS = 2;
+/**
  * At a machine's cap, reps climb no further than this unless the user's own range goes higher: past
  * about 20 reps a set gets long and tiring for little extra. A starting value.
  */
@@ -216,6 +221,10 @@ const atLevel = (level: number | undefined) => (level === undefined ? {} : { lev
 /** How many work sets this user usually does for this exercise. Sets Focus added don't count. */
 export function usualWorkSets(history: Session[]): number {
   const counts = history.slice(-USUAL_SETS_SESSIONS).map((s) => doneWork(s).filter((set) => !set.extra).length).filter(Boolean);
+  // A first session alone of FIRST_TIME_SETS was finding a weight: it doesn't set the count,
+  // or the next time would copy it and the exercise would stay at the first time's sets.
+  const done = history.filter((s) => doneWork(s).length);
+  if (done.length === 1 && doneWork(done[0]).filter((set) => !set.extra).length === FIRST_TIME_SETS) return DEFAULT_WORK_SETS;
   return counts.length ? Math.max(1, Math.round(median(counts))) : DEFAULT_WORK_SETS;
 }
 

@@ -183,6 +183,11 @@ migration that is tested.
   Replace prefer a sibling (Replace puts the one easiest on a limited joint first), the rotation's pool
   swap does too, and the exercise page shows them as chips. Single-limb versions are never members.
   Grips differ in joints.ts where the joint does, and families.test.ts holds every family to that.
+- Pairing (src/lib/coach/pairing.ts, `CHAINS` in src/lib/catalog/groups.ts): push or pull muscles go on
+  the same day or `PAIR_REST_DAYS` apart, legs and shoulders share a day freely. In History mode it's only
+  note lines on the next-workout card (a muscle worked hard yesterday, lower-back lifts, isolation before
+  the compound it helps, a hard overhead press straight after squats); the rotation's type, exercises and
+  order never change. Focus adds nothing for a muscle worked hard yesterday unless today's type trains it.
 - Sometimes: `sometimes` in `exerciseSettings` is for a hard exercise the user wants to do now and then
   (src/lib/coach/sometimes.ts). `avoid` wins if a row has both. It goes by the date last done, not the
   rotation's window, so skipping it never makes it drop out. From 21 days after it was last done, or if

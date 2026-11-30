@@ -306,6 +306,11 @@ export interface FocusPlan {
   today?: string;
   /** When each region last had main work: see lastMainWork. */
   lastMain?: ReadonlyMap<BodyRegion, string>;
+  /**
+   * Regions worked hard, main or helper, under PAIR_REST_DAYS ago (recoveringRegions() in pairing.ts).
+   * Focus brings in nothing for them unless today's type trains them: no curls the day after rows.
+   */
+  recovering?: ReadonlySet<BodyRegion>;
   /** The groups of the type the rotation expects after this one. Unknown, only the rest days count. */
   nextGroups?: MuscleGroup[];
   /** The partner muscles of that type. */
@@ -605,13 +610,18 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
   const byPriority = (a: BodyRegion, b: BodyRegion) =>
     tierOf(a) - tierOf(b) || Number(waiting(b)) - Number(waiting(a)) || lately(a) - lately(b) || shortBy(b) - shortBy(a);
   const order = short.sort(byPriority);
+  /** Worked hard yesterday, and not by this day's type: it waits (see pairing.ts). */
+  const resting = (region: BodyRegion) => {
+    const muscle = MUSCLE_OF[region];
+    return !!plan.recovering?.has(region) && !plan.groups.includes(groupOf(muscle)) && !plan.partners.includes(muscle);
+  };
   // Only a big muscle can be waiting, so room is never kept for a small one.
   first = order.find(waiting);
   let otherDayDone = false;
   for (const region of order) {
     if (picks.length >= MAX_FOCUS) break;
     // A pick for an earlier muscle may have covered this one.
-    if (shortBy(region) <= 0) continue;
+    if (shortBy(region) <= 0 || resting(region)) continue;
     if (own.has(region)) {
       for (const id of candidates) if (canPick(id, region) && tryPick(id, region, sameWork(id, region))) break;
     } else if (!otherDayDone && otherDayFor(region)) {
@@ -640,7 +650,7 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
   const free = (id: string) => !extraCounts(exercises.get(id)!, goals);
   let shareUsed = false;
   while (extra.length < MAX_EXTRA_SETS) {
-    const next = BODY_REGIONS.filter((region) => goals[region] === 'focus' && shortBy(region) > 0)
+    const next = BODY_REGIONS.filter((region) => goals[region] === 'focus' && shortBy(region) > 0 && !resting(region))
       .sort(byPriority)
       .map((region) => ({ region, exerciseId: lightestFor(region) }))
       .find((candidate) => candidate.exerciseId !== undefined && (!shareUsed || free(candidate.exerciseId)));

@@ -801,6 +801,30 @@ never an overhead press straight after a hard squat. Legs and shoulders share a 
 pressing was 2 or more days earlier. History mode keeps the rotation's order and only adds the hint.
 groups.test.ts checks that every region in `CHAINS` and `ANY_DAY_REGIONS` exists.
 
+**Built (3.4).** Where the code settles what's above:
+
+- Rule 1 watches `PAIRED_REGIONS`: the push and pull chains less `ANY_DAY_REGIONS` (chest, front delts,
+  triceps, lats, upper back, biceps). `chainLoad()` reads the days 1 to `PAIR_REST_DAYS - 1` before
+  today, so with 2 only yesterday. One `'recovering'` reason a region, in that order, naming at most two
+  of the earlier day's exercises (`from`, the most first), and an exercise only once.
+- The lower back is read by stress, not by rule 1: `isSpineLift()` is `lowerBack: 'high'` stress on an
+  exercise that works the region (so not the dragon flag). `'spineStack'` is more than
+  `MAX_SPINE_LIFTS` in today's plan. History mode can't know which day comes tomorrow, so "no heavy
+  lower-back work the day before legs" is read from today's side: `'spineAfter'` when today has a spine
+  lift and one was done under `PAIR_REST_DAYS` ago. A leg day with only a leg press gets nothing.
+- Rule 4 in a day (`dayIssues()`): `'isolationFirst'` when an isolation exercise comes before a compound
+  that has one of its main regions at 0.5, so a leg extension before squats (quads at 1) is fine.
+  `'pressAfterSquat'` when a hard compound shoulders exercise comes straight after a hard compound with
+  a leg region at 1 and high knee or lower-back stress.
+- `planNextType()` returns `pairing` (absent when empty, and without a date); the card shows each as a
+  note line. There's no separate dismiss: like the other notes, they go when the plan changes.
+- Focus (`recovering` in `FocusPlan`): no new exercise and no set more for a region in
+  `recoveringRegions()` unless today's type trains it as a chest, back or legs muscle (tier 1).
+- For the planner: `orderForDay()` puts each isolation after the compounds it helps and puts something
+  between a hard squat and a hard overhead press, otherwise keeping the order. Rule 3's front-delt
+  isolation, refusing a split, and moving work between slots are phase 5's, with their tests. The region
+  check lives in pairing.test.ts.
+
 ---
 
 ## Phase 4. Week screen, the two modes and the calendar week
@@ -1136,7 +1160,7 @@ A or C. At workout time, when the slot comes up, a region whose last main work (
 src/lib/coach/focus.ts) or heavy helper work (`chainLoad()`, at least `HEAVY_HELPER_SETS`) was under
 `PAIR_REST_DAYS` ago has its exercises moved. They go to the end, or to a later slot when one is left
 this week. The same applies to a `lowerBack: 'high'` lift the day before a legs slot. The card says
-why (`'recovering'`, `'spine'`).
+why (`'recovering'`, `'spineAfter'`).
 
 ### Step 4. Options and labels
 
@@ -1181,7 +1205,7 @@ Each item has `reason: { code, params }`, turned into text by coach.ts keys:
 `'focus' { region }`, `'topUp' { region }` (reserve), `'standIn' { instead, joint? }`,
 `'careful' { joint }`, `'maybe'` ("if available"), `'headroom' { machine }`, `'sometimes' { last }`,
 `'moved' { region, hours }`, `'locked'`, `'recovering' { region, days }` ("biceps worked hard as a
-helper yesterday"), `'spine'` ("lower back rests before legs"), `'sets' { source }` (your usual /
+helper yesterday"), `'spineAfter'` ("lower back rests before legs"), `'sets' { source }` (your usual /
 worked out from the week / your choice). Reasons describe the plan and never promise a result.
 
 ### Modules that change

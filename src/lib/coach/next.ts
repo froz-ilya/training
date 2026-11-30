@@ -11,6 +11,7 @@ import { median } from './position';
 import { sometimesState, type SometimesPick } from './sometimes';
 import { USUAL_SETS_SESSIONS } from './suggest';
 import { replaceAvoided, type StandIn, type StandInCause } from './standIn';
+import { chainLoad, pairingReasons, recoveringRegions, type PairingReason } from './pairing';
 
 /** A finished workout, newest last, as the rotation sees it. */
 export interface RotationWorkout {
@@ -88,6 +89,11 @@ export interface PlannedType {
   pausedTypes: PausedType[];
   /** What a limitation took out of the base workout with no stand-in. */
   limited: LimitedOut[];
+  /**
+   * Why some of it may come out weaker: a muscle worked hard yesterday, the lower back, or the order
+   * (pairing.ts). Only reasons: the type, the exercises and their order stay. Absent when none apply.
+   */
+  pairing?: PairingReason[];
 }
 
 /** A type the rotation skips for now: most of its latest workout is paused, with nothing to stand in. */
@@ -772,6 +778,7 @@ function planType(
       full: (id) => heldEnough(exercises.get(id)!, active, week) || fit.reached(exercises.get(id)!.muscle),
       today: pace?.today,
       lastMain: pace ? lastMainWork(workouts, exercises) : undefined,
+      recovering: pace ? new Set(recoveringRegions(chainLoad(workouts, exercises, pace.today)).keys()) : undefined,
       nextGroups: afterKey === null ? undefined : typeGroups(afterKey),
       nextPartners: afterKey === null ? undefined : partners[afterKey],
       upcoming,
@@ -797,7 +804,9 @@ function planType(
   // A new stand-in was never the user's own, so its going is no news to them.
   const isNew = (id: string) => standIns.some((s) => s.fresh && s.exerciseId === id);
   const back = focus.sometimes;
+  const pairing = pace ? pairingReasons(workouts, exercises, pace.today, focus.exerciseIds) : [];
   return {
+    ...(pairing.length && { pairing }),
     key,
     exerciseIds: focus.exerciseIds,
     // What came back for being due is in the plan after all.

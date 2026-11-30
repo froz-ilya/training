@@ -1,4 +1,4 @@
-import type { Exercise, Muscle } from '../types';
+import type { BodyRegion, Exercise, Muscle } from '../types';
 import { difficultyOf } from './difficulty';
 
 /** The broad body parts that workout titles and the Progress tab go by. */
@@ -27,6 +27,20 @@ export function groupOf(muscle: Muscle): MuscleGroup {
 
 /** The groups a rotation type can be. Shoulders, arms and core round a day off rather than define it. */
 export const ROTATION_GROUPS: readonly MuscleGroup[] = ['chest', 'back', 'legs'];
+
+/**
+ * Regions that work together in pressing or pulling, and the lower back that holds the big lifts:
+ * trained on the same day or PAIR_REST_DAYS apart (src/lib/coach/pairing.ts). Regions, not muscles,
+ * because `Muscle` puts all three delts under shoulders.
+ */
+export const CHAINS: Record<'push' | 'pull' | 'spine', readonly BodyRegion[]> = {
+  push: ['chest', 'frontDelts', 'triceps'],
+  pull: ['lats', 'upperBack', 'biceps', 'rearDelts'],
+  spine: ['lowerBack'],
+};
+
+/** Regions that can join any day: little overlap with the big lifts, and quick to recover. Rear delts are in both. */
+export const ANY_DAY_REGIONS: readonly BodyRegion[] = ['sideDelts', 'rearDelts', 'calves', 'abs', 'forearms'];
 
 /** What reading a day's groups needs to know of an exercise. */
 export type GroupExercise = Pick<Exercise, 'id' | 'muscle' | 'compound' | 'equipment'>;

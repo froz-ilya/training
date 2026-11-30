@@ -12,7 +12,7 @@
   import Icon, { type IconName } from '../Icon.svelte';
   import { loadNextWorkout, loadPausedRotation, type NextWorkout, type TypeName } from '../../lib/coach/data';
   import type { NextPick } from '../../lib/coach/next';
-  import { fmtDate } from '../../lib/dates';
+  import { daysBetween, fmtDate, toISODate } from '../../lib/dates';
   import { db } from '../../lib/db/schema';
   import { nameOf } from '../../lib/exercises.svelte';
   import { t, tn } from '../../lib/i18n.svelte';
@@ -146,6 +146,28 @@
     return [...byJoint].map(([j, names]) => t('coach.next.limit.careful', { joint: joint(j), names: names.join(', ') }));
   }
 
+  /** Why some of the plan may come out weaker: a muscle worked hard yesterday, the lower back, or the order. */
+  function pairingLine(item: NextWorkout['pairing'][number]): string {
+    const names = item.exercises.map(nameOf).join(', ');
+    const from = item.from.map(nameOf).join(', ');
+    const yesterday = item.date === undefined || daysBetween(item.date, toISODate()) <= 1;
+    const date = item.date ? fmtDate(item.date, { day: 'numeric', month: 'short' }) : '';
+    switch (item.kind) {
+      case 'recovering': {
+        const region = t(`exercises.region.${item.region!}`);
+        return yesterday ? t('coach.next.pair.recovering', { region, from, names }) : t('coach.next.pair.recoveringDate', { region, from, names, date });
+      }
+      case 'spineAfter':
+        return yesterday ? t('coach.next.pair.spineAfter', { from, names }) : t('coach.next.pair.spineAfterDate', { from, names, date });
+      case 'spineStack':
+        return t('coach.next.pair.spineStack', { names });
+      case 'isolationFirst':
+        return t('coach.next.pair.isolationFirst', { name: names, other: from });
+      case 'pressAfterSquat':
+        return t('coach.next.pair.pressAfterSquat', { name: names, other: from });
+    }
+  }
+
   /** The heaviest work set: what the suggestion is really about. */
   const topOf = (sets: SetPlan[]) =>
     sets.filter((s) => s.kind === 'work').reduce<SetPlan | undefined>((top, s) => (!top || s.weightKg > top.weightKg ? s : top), undefined);
@@ -163,7 +185,7 @@
   {@const reasons = [plan.week.behind, plan.typeReason, plan.reason].filter(Boolean).length}
   {@const careful = carefulLines(plan.exercises)}
   {@const limited = limitedLines(plan.limited)}
-  {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length || plan.pausedTypes.length || careful.length || limited.length}
+  {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length || plan.pausedTypes.length || careful.length || limited.length || plan.pairing.length}
   {@const switches = [plan.otherTypes, plan.otherVariants].filter((options) => options.length).length}
   <section class="card next">
     <div class="plan">
@@ -232,6 +254,9 @@
             {/each}
             {#each careful as line (line)}
               {@render note('flame', line)}
+            {/each}
+            {#each plan.pairing as item, i (i)}
+              {@render note(item.kind === 'isolationFirst' || item.kind === 'pressAfterSquat' ? 'list' : 'calendar', pairingLine(item))}
             {/each}
             {#if plan.leftOut.length}
               {@render note('minus', t('coach.next.budget.leftOut', { names: plan.leftOut.map(nameOf).join(', ') }))}
@@ -420,6 +445,7 @@
     display: grid;
     grid-template-columns: 14px minmax(0, 1fr);
     gap: 8px;
+    overflow-wrap: anywhere;
   }
   .icon {
     display: flex;

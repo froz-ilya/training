@@ -1,7 +1,7 @@
 import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
 import { combinedWork, regionsOf, weightOf, type RegionWork } from '../catalog/regions';
-import { daysBetween, toISODate } from '../dates';
+import { daysBetween, fromISODate, toISODate } from '../dates';
 import { effectiveHistory, lastPerformance, loadMachineIndex } from '../db/repo';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
@@ -19,6 +19,7 @@ import { priorWork, type WorkoutRow } from './fatigue';
 import type { FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
 import { activeOn, limitEffect, limitState, NO_LIMITS, painHint, unsuggested, type LimitEffect, type LimitState } from './limits';
+import type { PairingReason } from './pairing';
 import { pausedRotation, planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
 import { alternateRange, capOptions, capRange, lighterWeekActive, MAX_WORK_SETS, needsOptions, resolveOutcomes } from './plateau';
 import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
@@ -934,6 +935,47 @@ export interface NextWorkout {
   pausedTypes: (TypeName & { joint: Joint })[];
   /** The exercise marked Sometimes that's in because it's due, when it was last done and what it replaced. */
   sometimes?: { exercise: Exercise; last?: string; replaced?: Exercise };
+  /**
+   * Why some of it may come out weaker (src/lib/coach/pairing.ts), only to read: nothing moves.
+   * `exercises` are today's; `from` is the earlier day's work, or the compound or squat they come before or after.
+   */
+  pairing: PairingNote[];
+}
+
+export interface PairingNote {
+  kind: PairingReason['kind'];
+  region?: BodyRegion;
+  /** The date of the earlier day's work. */
+  date?: string;
+  exercises: Exercise[];
+  from: Exercise[];
+}
+
+const daysBefore = (date: string, days: number) => {
+  const day = fromISODate(date);
+  day.setDate(day.getDate() - days);
+  return toISODate(day);
+};
+
+/** A pairing reason with exercises in place of ids, and a date in place of days ago. */
+function pairingNote(reason: PairingReason, exercises: Map<string, Exercise>, today: string): PairingNote | null {
+  const get = (ids: string[]) => ids.flatMap((id) => exercises.get(id) ?? []);
+  const note = (ids: string[], from: string[], rest: Partial<PairingNote> = {}): PairingNote | null => {
+    const list = get(ids);
+    return list.length ? { kind: reason.kind, ...rest, exercises: list, from: get(from) } : null;
+  };
+  switch (reason.kind) {
+    case 'recovering':
+      return note(reason.exerciseIds, reason.from, { region: reason.region, date: daysBefore(today, reason.days) });
+    case 'spineAfter':
+      return note(reason.exerciseIds, reason.from, { date: daysBefore(today, reason.days) });
+    case 'spineStack':
+      return note(reason.exerciseIds, []);
+    case 'isolationFirst':
+      return note([reason.exerciseId], [reason.before]);
+    case 'pressAfterSquat':
+      return note([reason.exerciseId], [reason.after]);
+  }
 }
 
 /** Reasons the plan holds back today, which a set more would go against. */
@@ -1059,7 +1101,8 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
   const pausedTypes = plan.pausedTypes.map(({ key, joint }) => ({ ...typeName(key), joint }));
   const back = plan.sometimes;
   const sometimes = back && { exercise: exercises.get(back.exerciseId)!, last: back.last, replaced: back.replaced ? exercises.get(back.replaced) : undefined };
-  return { groups, partners, exercises: list, week: weekProgress(dates, today, perWeek), typeReason, otherTypes: plan.otherTypes.map(typeName), reason, otherVariants, leftOut: plan.leftOut.map((id) => exercises.get(id)!), added: plan.added, focus, extraSets, focusHeld: plan.focusHeld, standIns, limited, pausedTypes, sometimes };
+  const pairing = (plan.pairing ?? []).flatMap((r) => pairingNote(r, exercises, today) ?? []);
+  return { groups, partners, exercises: list, week: weekProgress(dates, today, perWeek), typeReason, otherTypes: plan.otherTypes.map(typeName), reason, otherVariants, leftOut: plan.leftOut.map((id) => exercises.get(id)!), added: plan.added, focus, extraSets, focusHeld: plan.focusHeld, standIns, limited, pausedTypes, sometimes, pairing };
 }
 
 /**

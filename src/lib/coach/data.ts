@@ -16,7 +16,7 @@ import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Gy
 import { bodyLoad, hasEnoughHistory, keptTrainingUntil, regionRange, type BodyLoad } from './balance';
 import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
-import type { FocusHeld } from './focus';
+import { weekSets, type FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
 import { activeOn, limitEffect, limitState, NO_LIMITS, painHint, unsuggested, type LimitEffect, type LimitState } from './limits';
 import type { PairingReason } from './pairing';
@@ -34,6 +34,7 @@ import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, type CalendarDay, type NewBest, type WeekVolume } from './summary';
+import { regionWeek, weekStrip, type RegionWeekRow, type StripDay } from './week';
 import {
   choseFewer,
   derivedSets,
@@ -1147,6 +1148,52 @@ export async function loadPausedRotation(): Promise<(TypeName & { joint: Joint; 
     joint,
     plannable: !!plan({ type: key }, limits),
   }));
+}
+
+/** What the Week screen (Неделя) shows. Nothing in it is stored. */
+export interface WeekView {
+  strip: StripDay[];
+  progress: WeekProgress;
+  /** Sets this week per region against its range; ignored regions left out. */
+  regions: RegionWeekRow[];
+  /** The types the rotation expects after the next workout, before next Monday. */
+  ahead: TypeName[];
+}
+
+export async function loadWeek(): Promise<WeekView> {
+  const today = toISODate();
+  const [{ sets, workouts }, stored, exercises, training, notes] = await Promise.all([
+    finishedSets(),
+    readStored(),
+    exerciseMap(),
+    loadTraining(),
+    db.exerciseNotes.toArray(),
+  ]);
+  const dates = [...workouts.values()].map((w) => w.date);
+  const rotation = toRotation(sets, workouts);
+  const limits = limitsToday(stored, exercises, today, sets, notes);
+  const gear = gearAt(stored, exercises, sets, workouts, today);
+  const coach = coachGoals(settings.planMode, settings.regionGoals);
+  const plan = planNextType(rotation, exercises, { today, perWeek: training.perWeek }, {}, coach.goals, notWanted(stored, gear), sometimesIds(stored.settings), limits, gear.maybe, coach.picks);
+  const ahead = (plan?.aheadThisWeek ?? []).map((key): TypeName => ({ key, groups: typeGroups(key), partners: plan!.partners[key] ?? [] }));
+  return {
+    strip: weekStrip(today, dates),
+    progress: weekProgress(dates, today, training.perWeek),
+    regions: regionWeek(weekSets(rotation, exercises, today), settings.regionGoals, limits.regions),
+    ahead,
+  };
+}
+
+/** Regions a limitation leaves nothing to train today: their goals wait, and they're never short. */
+export async function loadPausedRegions(): Promise<Set<BodyRegion>> {
+  const today = toISODate();
+  const [{ sets }, stored, exercises, notes] = await Promise.all([finishedSets(), readStored(), exerciseMap(), db.exerciseNotes.toArray()]);
+  return limitsToday(stored, exercises, today, sets, notes).regions;
+}
+
+/** Workouts a week as the coach reads them now (`weeklyFrequency()`): what a plan with no days set goes by. */
+export async function loadPerWeek(): Promise<number> {
+  return (await loadTraining()).perWeek;
 }
 
 /** What the limitation sheet, the start screen and Settings show. */

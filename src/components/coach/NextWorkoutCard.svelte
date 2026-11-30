@@ -22,12 +22,14 @@
 
   /**
    * The workout the user's rotation points to. `onstart` starts it as it is; `onedit`, when given,
-   * opens the same draft for changes first. Shows nothing for someone with no history.
+   * opens the same draft for changes first. Shows nothing for someone with no history. The week line
+   * opens the Week screen, unless `weekLink` is false (on that screen itself).
    */
   let {
     onstart,
     onedit,
-  }: { onstart: (draft: WorkoutDraft) => void; onedit?: (draft: WorkoutDraft) => void } = $props();
+    weekLink = true,
+  }: { onstart: (draft: WorkoutDraft) => void; onedit?: (draft: WorkoutDraft) => void; weekLink?: boolean } = $props();
 
   let next = $state<NextWorkout | null>(null);
   /** With nothing planned: the types a limitation pauses, all of them, to pick one by hand. */
@@ -187,14 +189,17 @@
   {@const limited = limitedLines(plan.limited)}
   {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length || plan.pausedTypes.length || careful.length || limited.length || plan.pairing.length}
   {@const switches = [plan.otherTypes, plan.otherVariants].filter((options) => options.length).length}
+  {@const weekLine = plan.week.done < plan.week.total ? t('coach.week.progress', { done: plan.week.done, total: plan.week.total }) : tn('coach.week.count', plan.week.done)}
   <section class="card next">
     <div class="plan">
       <div class="head">
         <span class="muted small">{t('coach.next.title')}</span>
         {#if plan.groups.length}<h2>{typeTitle(plan.groups, plan.partners)}</h2>{/if}
-        <span class="muted small week">
-          {plan.week.done < plan.week.total ? t('coach.week.progress', { done: plan.week.done, total: plan.week.total }) : tn('coach.week.count', plan.week.done)}
-        </span>
+        {#if weekLink}
+          <a class="muted small week week-link" href="#/week" aria-label={`${weekLine}. ${t('week.open')}`}>{weekLine}<Icon name="chevron" size={14} /></a>
+        {:else}
+          <span class="muted small week">{weekLine}</span>
+        {/if}
       </div>
       <ul class="exercises">
         {#each plan.exercises as item (item.exercise.id)}
@@ -336,6 +341,16 @@
   }
   .week {
     margin-left: auto;
+  }
+  /* A tap target as tall as a row, without making the head any taller. */
+  .week-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 44px;
+    margin-block: -12px;
+    color: var(--muted);
+    text-decoration: none;
   }
   .exercises {
     list-style: none;

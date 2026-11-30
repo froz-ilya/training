@@ -168,6 +168,12 @@ migration that is tested.
   tag ids are in src/lib/notes/tags.ts and never change; a user's own tags are in
   `settings.customTags`. A session with an off-day tag doesn't count against an exercise, but a new
   best in it still counts, and `pain` blocks an increase at the next session.
+- Modes (`settings.planMode`, src/lib/coach/mode.ts): derived silently from Focus goals, shown only as
+  the chip on the Week screen (`/week`, reached from the next-workout card's week line), which opens
+  Plan setup (`/plan-setup`). History mode freezes Focus through `coachGoals()`: no new exercises, a set
+  more only for small muscles (`SMALL`); the Progress goal picker says so for any other Focus muscle and
+  offers the switch. Plan mode runs today's coach, Focus and all, until the planner.
+  `settings.plan` stays whatever the mode and is saved through `normalizePlan()`.
 - Avoided exercises: `avoid` in `exerciseSettings` means the coach never suggests the exercise, while the
   user can still add it by hand. History, the rotation and Progress keep reading it. A plan swaps it for a
   stand-in (src/lib/coach/standIn.ts) that trains the same main region, what the user has done first, or

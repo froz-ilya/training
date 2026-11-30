@@ -94,6 +94,8 @@ export interface PlannedType {
    * (pairing.ts). Only reasons: the type, the exercises and their order stay. Absent when none apply.
    */
   pairing?: PairingReason[];
+  /** The types the rotation expects after this one before next Monday, in order. Absent when none. */
+  aheadThisWeek?: string[];
 }
 
 /** A type the rotation skips for now: most of its latest workout is paused, with nothing to stand in. */
@@ -821,8 +823,10 @@ function planType(
   const isNew = (id: string) => standIns.some((s) => s.fresh && s.exerciseId === id);
   const back = focus.sometimes;
   const pairing = pace ? pairingReasons(workouts, exercises, pace.today, focus.exerciseIds) : [];
+  const later = (ahead ?? []).filter(({ days }) => days <= daysLeftInWeek(pace!.today)).map(({ type }) => type);
   return {
     ...(pairing.length && { pairing }),
+    ...(later.length && { aheadThisWeek: later }),
     key,
     exerciseIds: focus.exerciseIds,
     // What came back for being due is in the plan after all.

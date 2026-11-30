@@ -913,7 +913,11 @@ mode `perWeek` for pace and breaks is the chosen slot count (`pinned` when set);
   switches back to History at any time with nothing lost.
 - History mode with a Focus goal the user sets later: the Progress goal picker says in one line that
   Focus on chest, back or legs works in Plan mode, with a link to Настройка плана. It never switches
-  by itself.
+  by itself. As built, the line shows for every Focus region outside `SMALL` (delts and glutes too),
+  since those are what History mode freezes. It stands in for the Focus hint (which would promise an
+  exercise), with a «Перейти на «План недели»» button that switches in place and a link to Настройка
+  плана: a goal set while the stored mode is History (any row saved before its first Focus goal) would
+  otherwise do nothing. A small muscle on Focus in History mode gets a hint that promises a set only.
 
 ### Mode gating
 
@@ -930,10 +934,12 @@ The gate is `coachGoals(mode, goals)` in src/lib/coach/mode.ts: the goals `planN
 whether Focus may pick (`FocusPlan.picks`, threaded through `planNextType()`'s last argument; false
 means `applyFocus()` adds extra sets only). In Plan mode it drops the Focus goals, so `applyFocus()`
 has nothing to add until the planner replaces the rotation there. It's switched off per mode by
-`MODE_GATING` (`{ history: false, plan: false }` in step 4.1): both modes run today's coach, Focus and all, because until 4.3
-there's no way to switch modes and until phase 5 there's no planner, so freezing Focus would leave a
-goal doing nothing. 4.3 turns History's gate on with the mode chip and the goal picker's line; Plan
-mode's (`applyFocus()` not running) waits for the planner (5.4). Plan mode's `perWeek` from the slot
+`MODE_GATING`. In step 4.1 it was `{ history: false, plan: false }`: both modes ran today's coach,
+Focus and all, because there was no way to switch modes and no planner, so freezing Focus would have
+left a goal doing nothing. Step 4.3 turned History's gate on (`{ history: true, plan: false }`) with the
+mode chip and the goal picker's line. Plan mode's (`applyFocus()` not running) waits for the planner
+(5.4), so until then Plan mode runs today's coach, Focus and all, and a user whose Focus goals put them
+in Plan mode sees no change. Plan mode's `perWeek` from the slot
 count and `days` 0 from `weeklyFrequency()` are read by the planner, so they come with phase 5.
 
 ### One week for the whole app
@@ -1024,19 +1030,28 @@ Tests that change (their wording and what they check):
 
 ### Week screen (Неделя), route `/week`
 
-Reached from a week line on Today's card (it already shows `weekProgress()`).
+Reached from a week line on Today's card (it already shows `weekProgress()`). Today stays the start
+tab: the active workout, the next-workout card, limitation cards, the pain hint and the recent list
+stay there as they were, and the Week screen is a page of its own (src/routes/Week.svelte, data from
+`loadWeek()` in data.ts and the pure `weekStrip()`/`regionWeek()` in src/lib/coach/week.ts).
 
 - Mode chip ("History" / "Plan"): shows the current mode and opens Настройка плана. It's the only
   place the mode is shown. The derived mode comes with no notice.
-- Mon–Sun strip (`weekStart()` in src/lib/coach/summary.ts): days trained, today.
-- History mode: the rotation's next types for the rest of the week (`upcomingKeys()`).
-  Plan mode: slots A, B, C… done / next / left, with "reserve" on reserve slots.
-- Sets this week per region against the range (`regionRange()`), paused regions grey; in History
-  mode a soft line for a Focus region that's short ("Back: 4 sets short this week").
-- Active limitations and the current gym, each opening its screen.
-- Links to Настройка плана and, in Plan mode, План недели.
+- Mon–Sun strip (`weekStart()` in src/lib/coach/summary.ts): days trained, today; "N of X this week"
+  from `weekProgress()`.
+- The next-workout card as on Today (or the open workout to resume), its week line not a link there.
+- History mode: the rotation's next types for the rest of the week (`upcomingKeys()`, as
+  `PlannedType.aheadThisWeek`: those due before next Monday).
+  Plan mode: slots A, B, C… done / next / left, with "reserve" on reserve slots (phase 5). Until the
+  planner, Plan mode shows the same as History mode with one line saying the week plan isn't built
+  yet; no slots are shown.
+- Sets this week per region against the range (`regionRange()`), ignored regions left out, Focus first,
+  paused regions grey ("paused", never short); in History mode a soft line for each Focus region that's
+  short ("Back: 4 sets short this week").
+- Links to Настройка плана, the gym, and, in Plan mode, План недели (phase 5). Limitations stay on
+  Today.
 
-### Plan setup (Настройка плана)
+### Plan setup (Настройка плана), route `/plan-setup`
 
 Mode switch with one line on each mode (the plan's settings below stay filled in either mode);
 days: a range (two steppers, at most 6, and "more if needed") or "a fixed number a week" (one
@@ -1044,6 +1059,14 @@ stepper, 1–6), the range kept for when the user goes back to it; longest worko
 steps of 15; region
 goals (the same `settings.regionGoals` the Progress picker edits); split for 3 slots; gym. Changing
 a value redraws Сколько ходить. Seven days a week isn't offered: at least one rest day.
+
+As built in 4.3 (src/routes/PlanSetup.svelte): the mode with a line on each, and in Plan mode a line
+that until the week plan is ready the rotation and Focus run as before; days as «Диапазон» (two
+steppers 1–6; with `days` at 0 they show the usual week and say so, and «По истории» sets 0 again) or
+«Ровно» (`pinned`, 1–6); «Больше, если нужно для целей» under the range; longest workout as a
+stepper; region goals read-only, grouped by goal, paused ones marked, with «Изменить» opening
+Progress. Every change saves `normalizePlan()` of the whole object. Split, gym and Сколько ходить
+come with the planner (phase 5), which is the first to read them.
 
 ### Tests
 
@@ -1057,6 +1080,10 @@ a value redraws Сколько ходить. Seven days a week isn't offered: at
   old backup with a Focus goal restores in Plan mode.
 - next/focus tests: History mode adds no Focus picks and only small-muscle extra sets; Maintain
   still drops fillers in History mode; the calendar-week cases above.
+  As built: src/lib/coach/mode.test.ts ("the rotation in each mode"); the Focus cases that load the
+  next workout from the database set `planMode: 'plan'`, as a user with Focus goals has.
+- week.test.ts: the strip runs Monday to Sunday with days trained and today; sets per region against
+  the range, ignored left out, paused never short.
 - i18n area: new src/lib/i18n/messages/week.ts for Неделя, Настройка плана, Сколько ходить and
   План недели; registered in src/lib/i18n/messages.ts.
 

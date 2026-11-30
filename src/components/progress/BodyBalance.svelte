@@ -3,6 +3,9 @@
   import BodyMap from './BodyMap.svelte';
   import { hasEnoughHistory, regionRange, regionStatus, type BodyLoad, type RegionStatus } from '../../lib/coach/balance';
   import { MANY_FOCUS } from '../../lib/coach/focus';
+  import { SMALL } from '../../lib/coach/budget';
+  import { MUSCLE_OF } from '../../lib/catalog/regions';
+  import { go } from '../../lib/router.svelte';
   import { nameOf } from '../../lib/exercises.svelte';
   import { fmtNumber, t, tn } from '../../lib/i18n.svelte';
   import { saveSettings, settings } from '../../lib/settings.svelte';
@@ -41,6 +44,24 @@
     picked = region;
     allOthers = false;
     open = true;
+  }
+
+  /**
+   * History mode freezes Focus on a muscle outside `SMALL` (src/lib/coach/mode.ts), so a goal set there
+   * would do nothing: the sheet says so and offers the switch, which the user makes, never the app.
+   */
+  const frozen = $derived(row?.goal === 'focus' && settings.planMode === 'history' && !SMALL.includes(MUSCLE_OF[row.region]));
+  /** History mode keeps Focus on a small muscle to a set more, with no new exercise. */
+  const setOnly = $derived(row?.goal === 'focus' && settings.planMode === 'history' && SMALL.includes(MUSCLE_OF[row.region]));
+
+  function usePlanMode() {
+    settings.planMode = 'plan';
+    void saveSettings();
+  }
+
+  function openSetup() {
+    open = false;
+    go('/plan-setup');
   }
 
   function setGoal(region: BodyRegion, goal: RegionGoal | 'usual') {
@@ -96,7 +117,15 @@
             <button role="radio" aria-checked={active} class:active onclick={() => setGoal(row.region, goal)}>{t(`progress.body.goal.${goal}`)}</button>
           {/each}
         </div>
-        <p class="muted small reason">{t(`progress.body.goalHint.${row.goal ?? 'usual'}`)}</p>
+        {#if frozen}
+          <p class="muted small reason">{t('week.goalHistory')}</p>
+          <div class="setup">
+            <button class="btn btn-primary" onclick={usePlanMode}>{t('week.goalSwitch')}</button>
+            <button class="btn btn-ghost" onclick={openSetup}>{t('week.setup')}</button>
+          </div>
+        {:else}
+          <p class="muted small reason">{setOnly ? t('week.goalHintSmall') : t(`progress.body.goalHint.${row.goal ?? 'usual'}`)}</p>
+        {/if}
         {#if row.goal === 'focus' && focusCount > MANY_FOCUS}
           <p class="muted small reason">{t('progress.body.goalShared')}</p>
         {/if}
@@ -218,6 +247,12 @@
     flex: 1 1 auto;
     padding: 0 2px;
     font-size: 13px;
+  }
+  .setup {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
   }
   .share {
     flex: 1;

@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { regionWeek, weekStrip } from './week';
+
+describe('weekStrip', () => {
+  it('runs Monday to Sunday of today’s week, with the days trained and today', () => {
+    // A Wednesday; the Sunday before and the Monday after belong to other weeks.
+    const strip = weekStrip('2026-03-04', ['2026-03-01', '2026-03-02', '2026-03-04', '2026-03-09']);
+    expect(strip.map((d) => d.date)).toEqual(['2026-03-02', '2026-03-03', '2026-03-04', '2026-03-05', '2026-03-06', '2026-03-07', '2026-03-08']);
+    expect(strip.filter((d) => d.trained).map((d) => d.date)).toEqual(['2026-03-02', '2026-03-04']);
+    expect(strip.filter((d) => d.today).map((d) => d.date)).toEqual(['2026-03-04']);
+    expect(strip.filter((d) => d.ahead).map((d) => d.date)).toEqual(['2026-03-05', '2026-03-06', '2026-03-07', '2026-03-08']);
+  });
+
+  it('starts afresh on Monday and ends on Sunday', () => {
+    expect(weekStrip('2026-03-09', ['2026-03-08'])[0]).toEqual({ date: '2026-03-09', trained: false, today: true, ahead: false });
+    expect(weekStrip('2026-03-08', ['2026-03-08']).at(-1)).toEqual({ date: '2026-03-08', trained: true, today: true, ahead: false });
+  });
+
+  it('crosses a month and the change to summer time', () => {
+    expect(weekStrip('2026-03-31', []).map((d) => d.date)).toEqual(['2026-03-30', '2026-03-31', '2026-04-01', '2026-04-02', '2026-04-03', '2026-04-04', '2026-04-05']);
+    expect(weekStrip('2026-10-25', []).map((d) => d.date)[0]).toBe('2026-10-19');
+  });
+});
+
+describe('regionWeek', () => {
+  const week = new Map([
+    ['chest', 5],
+    ['triceps', 2.5],
+    ['quads', 30],
+    ['biceps', 6],
+  ] as const);
+
+  it('reads each region against the range for its goal', () => {
+    const rows = regionWeek(week, { chest: 'focus' }, new Set());
+    const chest = rows.find((r) => r.region === 'chest')!;
+    expect(chest).toEqual({ region: 'chest', sets: 5, range: { low: 12, high: 30 }, goal: 'focus', state: 'short', short: 7 });
+    expect(rows.find((r) => r.region === 'triceps')).toMatchObject({ state: 'short', short: 4 });
+    expect(rows.find((r) => r.region === 'biceps')).toMatchObject({ state: 'within', short: 0 });
+    expect(rows.find((r) => r.region === 'quads')).toMatchObject({ state: 'over', short: 0 });
+  });
+
+  it('puts Focus first and leaves ignored regions out', () => {
+    const rows = regionWeek(week, { calves: 'focus', chest: 'ignore' }, new Set());
+    expect(rows[0].region).toBe('calves');
+    expect(rows.some((r) => r.region === 'chest')).toBe(false);
+    expect(rows).toHaveLength(14);
+  });
+
+  it('reads a paused region as paused, never short', () => {
+    const chest = regionWeek(week, { chest: 'focus' }, new Set(['chest']))[0];
+    expect(chest).toMatchObject({ region: 'chest', state: 'paused', short: 0 });
+  });
+
+  it('uses Maintain’s lower range', () => {
+    expect(regionWeek(new Map([['lats', 3]]), { lats: 'maintain' }, new Set()).find((r) => r.region === 'lats')).toMatchObject({ range: { low: 3, high: 10 }, state: 'within' });
+  });
+});

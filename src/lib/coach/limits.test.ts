@@ -530,9 +530,12 @@ describe('the stored limitation', () => {
 
   afterEach(() => {
     settings.regionGoals = {};
+    settings.planMode = 'history';
   });
 
   it('reaches the next workout: no high shoulder stress, and the push day waits', async () => {
+    // Plan mode, where Focus may pick, so the empty Focus below is the limitation's doing (mode.ts).
+    settings.planMode = 'plan';
     settings.regionGoals = { chest: 'focus', sideDelts: 'focus' };
     const next = (await loadNextWorkout())!;
     for (const { exercise } of next.exercises) expect(stressOn(exercise, 'shoulder')).not.toBe('high');

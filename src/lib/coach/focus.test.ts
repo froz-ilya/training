@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { difficultyOf } from '../catalog/difficulty';
 import { CATALOG } from '../catalog/exercises';
 import { regionsOf } from '../catalog/regions';
@@ -1306,8 +1306,13 @@ describe('Focus’s share with a type trained twice in one week', () => {
 });
 
 describe('the Today card', () => {
+  // A user with a Focus goal starts in Plan mode, which runs today's Focus until the planner comes (mode.ts).
+  beforeEach(() => {
+    settings.planMode = 'plan';
+  });
   afterEach(() => {
     settings.regionGoals = {};
+    settings.planMode = 'history';
   });
 
   it('names the day after its type, not after a light exercise brought in for another day', async () => {
@@ -1361,5 +1366,33 @@ describe('the Today card', () => {
     const next = (await loadNextWorkout())!;
     expect(next.focus).toEqual([]);
     expect(next.focusHeld).toBe('time');
+  });
+
+  it('in History mode brings nothing in for a big muscle, and holds nothing back for it either', async () => {
+    await db.delete();
+    await db.open();
+    const now = new Date();
+    const ago = (days: number) => toISODate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days));
+    const chest = ['barbell-bench-press', 'incline-dumbbell-press', 'lateral-raise', 'rope-pushdown'];
+    const order = [chest, BACK, LEGS];
+    let n = 0;
+    for (const [i, daysAgo] of [20, 18, 16, 14, 12, 10, 8, 6, 4].entries()) {
+      const id = `w${i}`;
+      const date = ago(daysAgo);
+      await db.workouts.add({ id, date, status: 'done', source: 'app', updatedAt: 1 });
+      const sets = order[i % 3].flatMap((exerciseId, entry) =>
+        [1, 2, 3].map((o): WorkoutSet => ({ id: `s${n++}`, workoutId: id, exerciseId, date, entry: entry + 1, order: o, kind: 'work', weightKg: 40, reps: 8, done: true })),
+      );
+      await db.sets.bulkAdd(sets);
+    }
+    settings.regionGoals = { hamstrings: 'focus' };
+    expect((await loadNextWorkout())!.focus).not.toEqual([]);
+    settings.planMode = 'history';
+    const frozen = (await loadNextWorkout())!;
+    expect(frozen.focus).toEqual([]);
+    expect(frozen.extraSets).toEqual([]);
+    expect(frozen.focusHeld).toBeUndefined();
+    settings.regionGoals = {};
+    expect((await loadNextWorkout())!.exercises.map((e) => e.exercise.id)).toEqual(frozen.exercises.map((e) => e.exercise.id));
   });
 });

@@ -8,7 +8,7 @@ type RegionGoals = Partial<Record<BodyRegion, RegionGoal>>;
  * Whether each mode changes what the coach does yet. History's goes on with the mode switch (step
  * 4.3), Plan's with the planner (step 5.4): until then both modes run today's coach, Focus and all.
  */
-export const MODE_GATING: Readonly<Record<PlanMode, boolean>> = { history: false, plan: false };
+export const MODE_GATING: Readonly<Record<PlanMode, boolean>> = { history: true, plan: false };
 
 /** The goals the rotation and Focus read in a mode, and whether Focus may bring in new exercises. */
 export interface CoachGoals {

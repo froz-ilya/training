@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { toISODate } from '../dates';
 import { db } from '../db/schema';
 import { settings } from '../settings.svelte';
@@ -195,8 +195,13 @@ describe('dismissed hints', () => {
 });
 
 describe('in the app', () => {
+  // A user with a Focus goal starts in Plan mode, which runs today's Focus until the planner comes (mode.ts).
+  beforeEach(() => {
+    settings.planMode = 'plan';
+  });
   afterEach(() => {
     settings.regionGoals = {};
+    settings.planMode = 'history';
   });
 
   const CHEST = ['barbell-bench-press', 'incline-dumbbell-press', 'lateral-raise', 'rope-pushdown'];

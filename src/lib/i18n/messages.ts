@@ -9,6 +9,7 @@ import * as notes from './messages/notes';
 import * as progress from './messages/progress';
 import * as settings from './messages/settings';
 import * as shell from './messages/shell';
+import * as week from './messages/week';
 import * as workout from './messages/workout';
 
 /** One flat catalog per language, made of one file per area of the app. */
@@ -24,6 +25,7 @@ const en = {
   ...notes.en,
   ...limits.en,
   ...gym.en,
+  ...week.en,
 };
 
 export type Messages = typeof en;
@@ -41,6 +43,7 @@ const de: Record<MsgKey, string> = {
   ...notes.de,
   ...limits.de,
   ...gym.de,
+  ...week.de,
 };
 
 const ru: Record<MsgKey, string> = {
@@ -55,6 +58,7 @@ const ru: Record<MsgKey, string> = {
   ...notes.ru,
   ...limits.ru,
   ...gym.ru,
+  ...week.ru,
 };
 
 export const catalogs: Record<UiLang, Record<MsgKey, string>> = { en, de, ru };

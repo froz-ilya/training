@@ -207,22 +207,28 @@ migration that is tested.
   place, or waits if that muscle has had its week, or goes on top, or takes another filler's place, with no
   limit on difficulty. Until then it rests: out of the plan, the pool and Focus, unless it leads its variant.
 - Limitations: the `limitations` table stores only the user's choices (joint, level, dates, exceptions
-  per exercise); src/lib/coach/limits.ts works out the rest. src/lib/catalog/joints.ts rates each
-  catalogue exercise's stress per joint: general starting values, never advice. A pause pauses high
-  stress on its joint and asks for care on medium; careful asks for care on both. Paused counts as
-  avoided, and its stand-in puts less stress on that joint first. Under a pause, medium stress stays
-  careful where it already is in the plan, but nothing brings it in (a stand-in, Replace, a Focus pick,
-  Sometimes, grip chips, `notOffered()`) unless the user chose careful or allowed for it on the
-  limitation; the sheet lists those as replacements to switch on. So a medium exercise never brings a
-  paused day back by itself, and a region whose only work left is medium the user neither does nor
-  switched on reads as paused. Chest work is never low on the shoulder: full-range presses, dips, flyes
-  and push-ups are high, and only presses that stop short of the end of the range (neutral grip, floor)
-  are medium. A user's own chest exercise reads as high. Careful never adds weight; reps
-  climb to the top of the range at most. A paused exercise added by hand gets the same care. A region
-  with nothing left to train it is paused: its goal reads as ignore, and the body map shows it paused,
-  never short. The rotation skips a type when half or more of its latest workout's work sets are
-  paused with no stand-in, and it's never overdue. When a shoulder pause ends, overhead presses and
-  front-delt raises wait until the chest press has been done `SHOULDER_RETURN_SESSIONS` times with no
+  per exercise; level `pause` reads «Не нагружать» / "Spare it", `careful` «Осторожно»);
+  src/lib/coach/limits.ts works out the rest. A limitation acts only on exercises; muscles and days
+  are consequences, worked out each time. src/lib/catalog/joints.ts rates each catalogue exercise's
+  stress per joint: general starting values, never advice. Under a pause, high stress is out (avoided:
+  a stand-in that loads the joint less, or dropped) and medium is careful where the user already does
+  it, but nothing brings new medium work in (a stand-in, Replace, a Focus pick, Sometimes, grip chips,
+  `notOffered()`) until the user chose careful or allowed for it; the sheet lists those as replacements
+  to switch on. Careful asks for care on high and medium. Per-exercise choices win. Chest work is never
+  low on the shoulder: only presses that stop short of the end of the range are medium; a user's own
+  chest exercise reads as high. Careful never adds weight; reps climb to the top of the range at most.
+  A paused exercise added by hand gets the same care. A region is paused only when nothing allowed
+  trains it (a muscle the joint doesn't load never is): its goal reads as ignore, the body map shows
+  it paused, never short, and the card offers its gentle medium options with «Разрешить», which
+  stores them as careful choices (`allowOnLimitation()`, undoable). There's no paused day: the rotation
+  keeps its order and a day a limitation touches is rebuilt (`limitedDays()` in next.ts). It stays as
+  a light day with at least `MIN_LIGHT_EXERCISES` exercises and `LIGHT_DAY_SHARE` of the type's usual
+  work sets; otherwise the rotation skips it, never overdue, and its leftover moves into other days as
+  plain work (`moved`): at most `MOVED_PER_WORKOUT` a workout, within the workout's usual length, each
+  once in the rotation's usual wait for a type, not the day after its muscle's main work; small muscles
+  anywhere, chest, back and legs only light and per pairing, never changing how the rotation reads
+  that day, and never counted as Focus's (`focusWeek()` leaves the skipped types' leftover out). When a shoulder pause ends, overhead presses
+  and front-delt raises wait until the chest press has been done `SHOULDER_RETURN_SESSIONS` times with no
   `pain` tag. `painHint()` offers a limitation after `pain` on a joint's medium or high exercises on 2
   days within 28. Dismissing it (localStorage `limits.painHint`) keeps it away for 28 days.
 - Gyms and machines (src/lib/gyms.ts, src/lib/machines.ts): a workout's gym is its `gymId`, else the

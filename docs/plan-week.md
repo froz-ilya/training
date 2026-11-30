@@ -59,10 +59,11 @@ into v5 through the same `normalizeTables()`: a table it doesn't have comes back
   user's choice.
 - Paused exercises leave the plan; a stand-in takes their place. Careful ones stay, never get a
   heavier weight, and carry a joint mark in the plan and the logger.
-- A rotation type that's mostly paused (a chest and shoulders day with a shoulder pause) pauses
-  too: it isn't suggested and isn't overdue.
-- Region goals for regions with nothing left to train them pause; the body map shows those regions
-  grey, "on pause", never "short".
+- A limitation acts only on exercises; muscles and days follow from that, worked out each time and
+  never stored (see "Days" under Rules). A day it touches stays as a lighter day when enough is left;
+  otherwise it's skipped for now and its leftover work moves into the other days.
+- Region goals for regions nothing allowed trains pause; the body map shows those regions grey,
+  "on pause", never "short".
 - When the limitation ends, the usual break ramp brings the weights back.
 - After `pain` on exercises that stress the same joint on 2 days within 28, Today offers to add a
   limitation for that joint.
@@ -187,14 +188,40 @@ strongest effect wins, pause over careful; the reason names its joint.
   careful exercise and for a paused one added by hand, and `ExerciseView.limit` carries the effect.
   `'careful'` joins `HOLDS_BACK` (src/lib/coach/data.ts), and a careful exercise never gets a Focus
   set more whatever its reason; `NextWorkout.exercises[].careful` gives the joint mark.
-- **Paused types.** A type is paused when, in its latest workout, at least half of the work sets
-  were on exercises that are paused and got no stand-in. Type keys come from the rotation's own
-  reading, so `planNextType()` works them out itself from the paused exercises:
-  `nextKey()`, `keyChoices()`, `overdueKey()`, `typeReason()` and the upcoming types skip them, and
-  `otherTypes` leaves them out. A type picked by hand is still planned. `pausedTypes` (key and joint)
-  is on the plan, so the card says "Push paused: shoulder". What waits after a shoulder pause
-  doesn't pause a type, so the chest day comes back with its presses. When no type is left,
-  `planNextType()` returns null; the card telling the user so, with an empty workout, is step 1.4.
+- **The model.** A limitation is about a joint and acts only on exercises; muscles and days are
+  consequences, computed each time, never stored.
+  1. *Exercise.* High stress under a pause («Не нагружать», stored `pause`) is out of plans: a
+     stand-in or dropped. Medium («Осторожно») stays where the user already does it, or anything the
+     user allowed, with no weight increase; new medium work comes in only once allowed. Low stress is
+     normal. Per-exercise choices win. Stored values keep their meaning.
+  2. *Muscle.* A region is paused only when nothing allowed trains it at all. One the joint doesn't
+     load (triceps under a shoulder pause) never is.
+  3. *Day.* There's no paused day. The rotation keeps its order, and a day a limitation touches
+     (its latest full workout has paused work) is rebuilt by `limitedDays()` (next.ts): paused
+     exercises give way to stand-ins or go, everything else stays (a rope pushdown, abs). If the
+     rebuilt day keeps at least `MIN_LIGHT_EXERCISES = 3` exercises (or all it had, if fewer) and
+     `LIGHT_DAY_SHARE = 0.6` of the type's usual work sets (the median of its recent workouts; a
+     stand-in counts the sets of what it replaces), it stays as a light day (`lightDay`, with the
+     joint). Otherwise the rotation skips it (`skippedTypes`): `nextKey()`, `keyChoices()`,
+     `overdueKey()`, `typeReason()` and the upcoming types pass it by, it's never overdue and
+     `otherTypes` leaves it out; a type picked by hand is still planned. Its leftover moves into the
+     next other days (`moved`, plain planned work that counts as usual): at most
+     `MOVED_PER_WORKOUT = 2` a workout, on top, within the workout's usual length as Focus's limit
+     reads it (`maxWorkoutSets()`), each exercise once in the rotation's usual wait for a type
+     (`expectedGapDays()`), never the day after its muscle's last main work (`PAIR_REST_DAYS`). Small
+     muscles go anywhere, as long as the rotation still reads the day as its own type (a calf
+     raise never makes a shoulders day a legs day), and Focus's share never counts it; chest, back and legs work only when it's light (so it never makes the day's
+     type) and its muscle isn't recovering (pairing.ts) or due the next day. Nothing moves once the
+     day comes back. What only waits after a shoulder pause touches no day. With every type skipped,
+     `planNextType()` returns null and the card says so (`skippedRotation()`).
+  4. *Focus.* A goal waits only while its region is paused (rule 2).
+  5. *End.* Unchanged: the break ramp, and on the shoulder chest presses before delt work.
+- **Card.** It says what changed: what's out (with its joint), stand-ins, "Chest is lighter today",
+  "Pushdowns moved here from the chest day", "Chest day skipped: too little left without what loads
+  the joint". A region nothing trains, with gentle medium options on its limitation's sheet
+  (`loadAllowOffers()`), gets one line naming them and an «Разрешить» button: `allowOnLimitation()`
+  stores them as careful choices, and the toast's Undo puts the row back as it was
+  (`restoreLimitation()`).
 - **Paused regions.** A region is paused when no exercise that has it as a main region (catalogue
   and own exercises) is allowed or careful. `regionStatus()` (src/lib/coach/balance.ts) gets the
   new status `'paused'` from `RegionLoad.paused`, which `loadProgress()` sets and which wins over
@@ -243,7 +270,8 @@ strongest effect wins, pause over careful; the reason names its joint.
   - a v2 tab overtaken by v3 data stops (existing pattern).
 - limits.test.ts: the table above; user choice wins; strongest of several; inclusive dates.
 - In limits.test.ts too (step 1.3), standIn, suggest, next, balance, focus and Sometimes cases: pause acts as avoid; lower-stress stand-in first;
-  careful never raises the weight; a half-paused type is skipped and never overdue; a paused region
+  careful never raises the weight; a day with too little left is skipped, never overdue, and its
+  leftover moves within the limits, while one with enough left stays light; a paused region
   reads `'paused'` and Focus adds nothing for it; after `until`, the break ramp applies; after a
   shoulder limitation, overhead presses and front raises wait for `SHOULDER_RETURN_SESSIONS` chest
   presses without `pain`, and an "Allowed" choice skips the wait.

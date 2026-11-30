@@ -199,14 +199,14 @@ describe('limitation summary', () => {
 
   it('says the joint, the level and since when, then what it does', () => {
     const shoulder = { id: 'l', joint: 'shoulder' as const, level: 'pause' as const, from: `${thisYear}-11-20` };
-    expect(limitationTitle(shoulder, today)).toBe('Shoulder: pause since 20 Nov');
-    expect(limitationTitle({ ...shoulder, until: `${thisYear}-12-05` }, today)).toBe('Shoulder: pause since 20 Nov · until 5 Dec');
+    expect(limitationTitle(shoulder, today)).toBe('Shoulder: spared since 20 Nov');
+    expect(limitationTitle({ ...shoulder, until: `${thisYear}-12-05` }, today)).toBe('Shoulder: spared since 20 Nov · until 5 Dec');
     expect(limitationTitle({ ...shoulder, from: `${thisYear}-12-02`, level: 'careful' }, today)).toBe('Shoulder: careful from 2 Dec');
     expect(limitationTitle({ ...shoulder, until: `${thisYear}-11-25` }, today)).toBe('Shoulder: ended 25 Nov');
     expect(limitationCounts(shoulder, done)).toBe('1 exercise paused · 1 exercise careful');
     expect(limitationCounts({ ...shoulder, joint: 'knee' }, done)).toBe('None of your exercises touched');
     setUiLang('ru');
-    expect(limitationTitle(shoulder, today)).toBe('Плечо — пауза с 20 нояб.');
+    expect(limitationTitle(shoulder, today)).toBe('Плечо — не нагружать с 20 нояб.');
     expect(limitationCounts({ ...shoulder, exercises: { 'lat-pulldown': 'pause' } }, done)).toBe('убрано 2 упражнения');
   });
 });

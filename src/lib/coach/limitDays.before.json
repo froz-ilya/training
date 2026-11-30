@@ -1,0 +1,330 @@
+{
+ "plain": {
+  "aheadThisWeek": [
+   "chest",
+   "back"
+  ],
+  "key": "legs",
+  "exerciseIds": [
+   "barbell-squat",
+   "leg-press",
+   "lying-leg-curl",
+   "overhead-press",
+   "lateral-raise",
+   "standing-calf-raise"
+  ],
+  "leftOut": [],
+  "added": [],
+  "focus": [],
+  "extraSets": [],
+  "standIns": [],
+  "partners": {
+   "chest": [
+    "triceps"
+   ],
+   "back": [
+    "biceps"
+   ],
+   "legs": [
+    "shoulders"
+   ]
+  },
+  "typeReason": {
+   "kind": "usual",
+   "types": [
+    "chest",
+    "back",
+    "legs"
+   ]
+  },
+  "otherTypes": [
+   "chest",
+   "back"
+  ],
+  "pausedTypes": [],
+  "limited": [],
+  "reason": null,
+  "otherLeads": []
+ },
+ "chest": {
+  "aheadThisWeek": [
+   "legs"
+  ],
+  "key": "chest",
+  "exerciseIds": [
+   "barbell-bench-press",
+   "incline-dumbbell-press",
+   "dips",
+   "overhead-triceps-extension",
+   "crunch"
+  ],
+  "leftOut": [],
+  "added": [],
+  "focus": [],
+  "extraSets": [],
+  "standIns": [],
+  "partners": {
+   "chest": [
+    "triceps"
+   ],
+   "back": [
+    "biceps"
+   ],
+   "legs": [
+    "shoulders"
+   ]
+  },
+  "typeReason": null,
+  "otherTypes": [
+   "legs",
+   "back"
+  ],
+  "pausedTypes": [],
+  "limited": [],
+  "reason": null,
+  "otherLeads": []
+ },
+ "focus": {
+  "aheadThisWeek": [
+   "chest",
+   "back"
+  ],
+  "key": "legs",
+  "exerciseIds": [
+   "barbell-squat",
+   "leg-press",
+   "lying-leg-curl",
+   "overhead-press",
+   "lateral-raise",
+   "crunch"
+  ],
+  "leftOut": [],
+  "added": [],
+  "focus": [
+   {
+    "exerciseId": "crunch",
+    "region": "abs",
+    "fresh": false,
+    "replaced": "standing-calf-raise"
+   }
+  ],
+  "extraSets": [],
+  "focusHeld": "time",
+  "standIns": [],
+  "partners": {
+   "chest": [
+    "triceps"
+   ],
+   "back": [
+    "biceps"
+   ],
+   "legs": [
+    "shoulders"
+   ]
+  },
+  "typeReason": {
+   "kind": "usual",
+   "types": [
+    "chest",
+    "back",
+    "legs"
+   ]
+  },
+  "otherTypes": [
+   "chest",
+   "back"
+  ],
+  "pausedTypes": [],
+  "limited": [],
+  "reason": null,
+  "otherLeads": []
+ },
+ "focusBack": {
+  "aheadThisWeek": [
+   "legs",
+   "chest"
+  ],
+  "key": "back",
+  "exerciseIds": [
+   "pull-up",
+   "lat-pulldown",
+   "seated-cable-row",
+   "barbell-curl",
+   "hammer-curl",
+   "lateral-raise"
+  ],
+  "leftOut": [],
+  "added": [],
+  "focus": [
+   {
+    "exerciseId": "lateral-raise",
+    "region": "sideDelts",
+    "fresh": false
+   }
+  ],
+  "extraSets": [
+   {
+    "exerciseId": "lateral-raise",
+    "region": "sideDelts"
+   }
+  ],
+  "standIns": [],
+  "partners": {
+   "chest": [
+    "triceps"
+   ],
+   "back": [
+    "biceps"
+   ],
+   "legs": [
+    "shoulders"
+   ]
+  },
+  "typeReason": null,
+  "otherTypes": [
+   "legs",
+   "chest"
+  ],
+  "pausedTypes": [],
+  "limited": [],
+  "reason": null,
+  "otherLeads": []
+ },
+ "noPace": {
+  "key": "legs",
+  "exerciseIds": [
+   "barbell-squat",
+   "leg-press",
+   "lying-leg-curl",
+   "overhead-press",
+   "lateral-raise",
+   "standing-calf-raise"
+  ],
+  "leftOut": [],
+  "added": [],
+  "focus": [],
+  "extraSets": [],
+  "standIns": [],
+  "partners": {
+   "chest": [
+    "triceps"
+   ],
+   "back": [
+    "biceps"
+   ],
+   "legs": [
+    "shoulders"
+   ]
+  },
+  "typeReason": {
+   "kind": "usual",
+   "types": [
+    "chest",
+    "back",
+    "legs"
+   ]
+  },
+  "otherTypes": [
+   "chest",
+   "back"
+  ],
+  "pausedTypes": [],
+  "limited": [],
+  "reason": null,
+  "otherLeads": []
+ },
+ "elbowCareful": {
+  "aheadThisWeek": [
+   "chest",
+   "back"
+  ],
+  "key": "legs",
+  "exerciseIds": [
+   "barbell-squat",
+   "leg-press",
+   "lying-leg-curl",
+   "overhead-press",
+   "lateral-raise",
+   "standing-calf-raise"
+  ],
+  "leftOut": [],
+  "added": [],
+  "focus": [],
+  "extraSets": [],
+  "standIns": [],
+  "partners": {
+   "chest": [
+    "triceps"
+   ],
+   "back": [
+    "biceps"
+   ],
+   "legs": [
+    "shoulders"
+   ]
+  },
+  "typeReason": {
+   "kind": "usual",
+   "types": [
+    "chest",
+    "back",
+    "legs"
+   ]
+  },
+  "otherTypes": [
+   "chest",
+   "back"
+  ],
+  "pausedTypes": [],
+  "limited": [],
+  "reason": null,
+  "otherLeads": []
+ },
+ "ended": {
+  "aheadThisWeek": [
+   "chest",
+   "back"
+  ],
+  "key": "legs",
+  "exerciseIds": [
+   "barbell-squat",
+   "leg-press",
+   "lying-leg-curl",
+   "overhead-press",
+   "lateral-raise",
+   "standing-calf-raise"
+  ],
+  "leftOut": [],
+  "added": [],
+  "focus": [],
+  "extraSets": [],
+  "standIns": [],
+  "partners": {
+   "chest": [
+    "triceps"
+   ],
+   "back": [
+    "biceps"
+   ],
+   "legs": [
+    "shoulders"
+   ]
+  },
+  "typeReason": {
+   "kind": "usual",
+   "types": [
+    "chest",
+    "back",
+    "legs"
+   ]
+  },
+  "otherTypes": [
+   "chest",
+   "back"
+  ],
+  "pausedTypes": [],
+  "limited": [],
+  "reason": null,
+  "otherLeads": []
+ }
+}

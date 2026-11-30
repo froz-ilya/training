@@ -10,11 +10,13 @@
 
 <script lang="ts">
   import Icon, { type IconName } from '../Icon.svelte';
-  import { loadNextWorkout, loadPausedRotation, type NextWorkout, type TypeName } from '../../lib/coach/data';
+  import { loadAllowOffers, loadNextWorkout, loadSkippedRotation, type AllowOffer, type NextWorkout, type TypeName } from '../../lib/coach/data';
   import type { NextPick } from '../../lib/coach/next';
   import { daysBetween, fmtDate, toISODate } from '../../lib/dates';
   import { db } from '../../lib/db/schema';
   import { nameOf } from '../../lib/exercises.svelte';
+  import { allowOnLimitation, restoreLimitation } from '../../lib/limitations';
+  import { showToast } from '../../lib/ui/dialogs.svelte';
   import { t, tn } from '../../lib/i18n.svelte';
   import { live } from '../../lib/live.svelte';
   import { typeTitle } from '../../lib/workout/title';
@@ -32,8 +34,10 @@
   }: { onstart: (draft: WorkoutDraft) => void; onedit?: (draft: WorkoutDraft) => void; weekLink?: boolean } = $props();
 
   let next = $state<NextWorkout | null>(null);
-  /** With nothing planned: the types a limitation pauses, all of them, to pick one by hand. */
+  /** With nothing planned: the types a limitation skips, all of them, to pick one by hand. */
   let allPaused = $state.raw<(TypeName & { joint: Joint; plannable: boolean })[]>([]);
+  /** Muscles nothing allowed trains, with gentler exercises the user can switch on. */
+  let offers = $state.raw<AllowOffer[]>([]);
   /** The type or variant tapped on the card. Only for now: the rotation decides next time. */
   let picked = $state.raw<NextPick>({});
   let shown = $state.raw<NextPick | null>(null);
@@ -48,10 +52,11 @@
     let stale = false;
     const pick = picked;
     void loadNextWorkout(pick).then(async (plan) => {
-      const paused = plan ? [] : await loadPausedRotation();
+      const [paused, allow] = await Promise.all([plan ? [] : loadSkippedRotation(), loadAllowOffers()]);
       if (stale) return;
       next = plan;
       allPaused = paused;
+      offers = allow;
       shown = pick;
     });
     return () => {
@@ -148,6 +153,27 @@
     return [...byJoint].map(([j, names]) => t('coach.next.limit.careful', { joint: joint(j), names: names.join(', ') }));
   }
 
+  /** Moved work, one line per skipped type it comes from. */
+  function movedLines(list: NextWorkout['moved']): string[] {
+    const byType = new Map<string, { from: TypeName; names: string[] }>();
+    for (const { exercise, from } of list) {
+      const line = byType.get(from.key) ?? { from, names: [] };
+      line.names.push(nameOf(exercise));
+      byType.set(from.key, line);
+    }
+    return [...byType.values()].map(({ from, names }) => t('coach.next.limit.moved', { names: names.join(', '), type: typeTitle(from.groups, from.partners) }));
+  }
+
+  /** Switches an offer's exercises on in its limitation, careful; the toast undoes it. The sheet's live rows plan again. */
+  async function allow(offer: AllowOffer) {
+    const before = await allowOnLimitation(offer.limitationId, offer.exercises);
+    if (!before) return;
+    showToast(t('coach.next.limit.allowed', { names: offer.exercises.map(nameOf).join(', ') }), {
+      actionLabel: t('common.undo'),
+      onAction: () => void restoreLimitation(before),
+    });
+  }
+
   /** Why some of the plan may come out weaker: a muscle worked hard yesterday, the lower back, or the order. */
   function pairingLine(item: NextWorkout['pairing'][number]): string {
     const names = item.exercises.map(nameOf).join(', ');
@@ -182,12 +208,23 @@
   </li>
 {/snippet}
 
+{#snippet offerLines()}
+  {#each offers as offer (offer.region)}
+    <li class="note">
+      <span class="icon"><Icon name="flame" size={14} /></span>
+      <span>{t('coach.next.limit.offer', { region: t(`exercises.region.${offer.region}`), joint: joint(offer.joint), names: offer.exercises.map(nameOf).join(', ') })}</span>
+      <button class="tap allow" onclick={() => allow(offer)}><span class="chip">{t('coach.next.limit.allow')}</span></button>
+    </li>
+  {/each}
+{/snippet}
+
 {#if next}
   {@const plan = next}
   {@const reasons = [plan.week.behind, plan.typeReason, plan.reason].filter(Boolean).length}
   {@const careful = carefulLines(plan.exercises)}
   {@const limited = limitedLines(plan.limited)}
-  {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length || plan.pausedTypes.length || careful.length || limited.length || plan.pairing.length}
+  {@const moved = movedLines(plan.moved)}
+  {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length || plan.skippedTypes.length || plan.lightDay || moved.length || offers.length || careful.length || limited.length || plan.pairing.length}
   {@const switches = [plan.otherTypes, plan.otherVariants].filter((options) => options.length).length}
   {@const weekLine = plan.week.done < plan.week.total ? t('coach.week.progress', { done: plan.week.done, total: plan.week.total }) : tn('coach.week.count', plan.week.done)}
   <section class="card next">
@@ -248,9 +285,16 @@
             {#if plan.focusHeld}
               {@render note('target', t(HELD_KEYS[plan.focusHeld]))}
             {/if}
-            {#each plan.pausedTypes as type (type.key)}
-              {@render note('minus', t('coach.next.limit.pausedType', { joint: joint(type.joint), type: typeTitle(type.groups, type.partners) }))}
+            {#if plan.lightDay}
+              {@render note('flame', t('coach.next.limit.light', { joint: joint(plan.lightDay), type: typeTitle(plan.groups, plan.partners) }))}
+            {/if}
+            {#each plan.skippedTypes as type (type.key)}
+              {@render note('minus', t('coach.next.limit.skipped', { joint: joint(type.joint), type: typeTitle(type.groups, type.partners) }))}
             {/each}
+            {#each moved as line (line)}
+              {@render note('swap', line)}
+            {/each}
+            {@render offerLines()}
             {#each plan.standIns as swap (swap.instead.id)}
               {@render note('swap', standInReason(swap))}
             {/each}
@@ -303,8 +347,9 @@
     <div class="tray">
       <ul class="notes">
         {#each allPaused as type (type.key)}
-          {@render note('minus', t('coach.next.limit.pausedType', { joint: joint(type.joint), type: typeTitle(type.groups, type.partners) }))}
+          {@render note('minus', t('coach.next.limit.skipped', { joint: joint(type.joint), type: typeTitle(type.groups, type.partners) }))}
         {/each}
+        {@render offerLines()}
       </ul>
       {#if allPaused.some((type) => type.plannable)}
         <div class="switch" role="group" aria-label={t('coach.next.allPaused.pick')}>
@@ -461,6 +506,10 @@
     grid-template-columns: 14px minmax(0, 1fr);
     gap: 8px;
     overflow-wrap: anywhere;
+  }
+  .allow {
+    grid-column: 2;
+    justify-self: start;
   }
   .icon {
     display: flex;

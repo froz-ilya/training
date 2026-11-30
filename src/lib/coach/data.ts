@@ -18,9 +18,9 @@ import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
 import { weekSets, type FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
-import { activeOn, limitEffect, limitState, NO_LIMITS, notOffered, painHint, type LimitEffect, type LimitState } from './limits';
+import { activeOn, limitEffect, limitState, NO_LIMITS, notOffered, offerPreview, painHint, type LimitEffect, type LimitState } from './limits';
 import type { PairingReason } from './pairing';
-import { pausedRotation, planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
+import { planNextType, skippedRotation, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
 import { coachGoals } from './mode';
 import { alternateRange, capOptions, capRange, lighterWeekActive, MAX_WORK_SETS, needsOptions, resolveOutcomes } from './plateau';
 import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
@@ -942,8 +942,12 @@ export interface NextWorkout {
   standIns: { exercise: Exercise; instead: Exercise; fresh: boolean; joint?: Joint; waits?: true; missing?: true }[];
   /** Exercises a limitation took out with nothing to stand in. `waits`: until chest pressing is back after a shoulder pause. */
   limited: { exercise: Exercise; joint: Joint; waits?: true }[];
-  /** Types the rotation skips while a limitation pauses most of them. */
-  pausedTypes: (TypeName & { joint: Joint })[];
+  /** Types the rotation skips: a limitation leaves too little of them. */
+  skippedTypes: (TypeName & { joint: Joint })[];
+  /** This type is lighter today: a limitation on this joint took some of it out. */
+  lightDay?: Joint;
+  /** Exercises moved in from a skipped type, and that type. */
+  moved: { exercise: Exercise; from: TypeName }[];
   /** The exercise marked Sometimes that's in because it's due, when it was last done and what it replaced. */
   sometimes?: { exercise: Exercise; last?: string; replaced?: Exercise };
   /**
@@ -1086,7 +1090,8 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     const weekNeed = regionRange(region, settings.regionGoals[region]).low;
     item.startSets = derivedSets(weekNeed, regionSessions(region, sets, exercises, today), sharing, helperWork);
   }
-  const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: namingSets(e.sets) })));
+  // Something new counts at the sets it starts with, so a light day of new presses still reads as its own.
+  const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: e.sets.length ? namingSets(e.sets) : (e.startSets ?? 0) })));
   const dates = [...workouts.values()].map((w) => w.date);
   const reason = plan.reason && { kind: plan.reason.kind, after: exercises.get(plan.reason.after)!, lead: exercises.get(plan.reason.lead)! };
   const otherVariants = plan.otherLeads.map((id) => exercises.get(id)!);
@@ -1110,18 +1115,22 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     ...(missing(instead, rest.joint) && { missing: true as const }),
   }));
   const limited = plan.limited.map(({ exerciseId, ...cause }) => ({ exercise: exercises.get(exerciseId)!, ...cause }));
-  const pausedTypes = plan.pausedTypes.map(({ key, joint }) => ({ ...typeName(key), joint }));
+  const skippedTypes = plan.skippedTypes.map(({ key, joint }) => ({ ...typeName(key), joint }));
+  const moved = plan.moved.flatMap(({ exerciseId, from }) => {
+    const exercise = exercises.get(exerciseId);
+    return exercise ? [{ exercise, from: typeName(from) }] : [];
+  });
   const back = plan.sometimes;
   const sometimes = back && { exercise: exercises.get(back.exerciseId)!, last: back.last, replaced: back.replaced ? exercises.get(back.replaced) : undefined };
   const pairing = (plan.pairing ?? []).flatMap((r) => pairingNote(r, exercises, today) ?? []);
-  return { groups, partners, exercises: list, week: weekProgress(dates, today, perWeek), typeReason, otherTypes: plan.otherTypes.map(typeName), reason, otherVariants, leftOut: plan.leftOut.map((id) => exercises.get(id)!), added: plan.added, focus, extraSets, focusHeld: plan.focusHeld, standIns, limited, pausedTypes, sometimes, pairing };
+  return { groups, partners, exercises: list, week: weekProgress(dates, today, perWeek), typeReason, otherTypes: plan.otherTypes.map(typeName), reason, otherVariants, leftOut: plan.leftOut.map((id) => exercises.get(id)!), added: plan.added, focus, extraSets, focusHeld: plan.focusHeld, standIns, limited, skippedTypes, ...(plan.lightDay && { lightDay: plan.lightDay }), moved, sometimes, pairing };
 }
 
 /**
- * The rotation's types when a limitation pauses every one of them, so the card can say so and let
+ * The rotation's types when a limitation skips every one of them, so the card can say so and let
  * the user pick one by hand. Empty when the rotation has something to suggest, or nothing at all.
  */
-export async function loadPausedRotation(): Promise<(TypeName & { joint: Joint; plannable: boolean })[]> {
+export async function loadSkippedRotation(): Promise<(TypeName & { joint: Joint; plannable: boolean })[]> {
   const today = toISODate();
   const [{ sets, workouts }, stored, exercises, training, notes] = await Promise.all([
     finishedSets(),
@@ -1141,13 +1150,58 @@ export async function loadPausedRotation(): Promise<(TypeName & { joint: Joint; 
   const plan = (pick: NextPick, state: LimitState) => planNextType(rotation, exercises, pace, pick, coach.goals, avoid, sometimes, state, gear.maybe, coach.picks);
   if (plan({}, limits) || !plan({}, NO_LIMITS)) return [];
   // A type picked by hand is still planned, unless the limitation leaves it nothing at all.
-  return pausedRotation(rotation, exercises, avoid, limits).map(({ key, joint, partners }) => ({
+  return skippedRotation(rotation, exercises, avoid, limits).map(({ key, joint, partners }) => ({
     key,
     groups: typeGroups(key),
     partners,
     joint,
     plannable: !!plan({ type: key }, limits),
   }));
+}
+
+/** Exercises the user has done, the latest first. */
+function doneByLatest(sets: WorkoutSet[], workouts: Map<string, WorkoutInfo>, exercises: Map<string, Exercise>): Exercise[] {
+  const last = new Map<string, string>();
+  for (const set of sets) {
+    const date = workouts.get(set.workoutId)?.date ?? '';
+    if (date > (last.get(set.exerciseId) ?? '')) last.set(set.exerciseId, date);
+  }
+  return [...last.keys()].sort((a, b) => last.get(b)!.localeCompare(last.get(a)!)).flatMap((id) => exercises.get(id) ?? []);
+}
+
+/** A muscle nothing allowed trains under a pause, and gentler exercises the user could switch on for it. */
+export interface AllowOffer {
+  limitationId: string;
+  joint: Joint;
+  region: BodyRegion;
+  exercises: Exercise[];
+}
+
+/** Most exercises one offer names and switches on. */
+const ALLOW_SHOWN = 3;
+
+/**
+ * For the next-workout card: each region a pause leaves nothing to train, with the medium exercises
+ * its limitation sheet lists as replacements to switch on (`offerPreview()`), still off, that train
+ * it. Switching them on (`allowOnLimitation()`) brings the region back. One offer per region.
+ */
+export async function loadAllowOffers(): Promise<AllowOffer[]> {
+  const today = toISODate();
+  const [{ sets, workouts }, stored, exercises, notes] = await Promise.all([finishedSets(), readStored(), exerciseMap(), db.exerciseNotes.toArray()]);
+  const limits = limitsToday(stored, exercises, today, sets, notes);
+  if (!limits.regions.size) return [];
+  const done = doneByLatest(sets, workouts, exercises);
+  const avoid = notWanted(stored, gearAt(stored, exercises, sets, workouts, today));
+  const offers: AllowOffer[] = [];
+  for (const limitation of activeOn(stored.limitations, today)) {
+    const off = offerPreview(limitation, done, exercises).filter((o) => !o.offered && !avoid.has(o.exercise.id) && !limits.paused.has(o.exercise.id));
+    for (const region of limits.regions) {
+      if (offers.some((o) => o.region === region)) continue;
+      const list = off.filter((o) => regionsOf(o.exercise).main.includes(region)).map((o) => o.exercise);
+      if (list.length) offers.push({ limitationId: limitation.id, joint: limitation.joint, region, exercises: list.slice(0, ALLOW_SHOWN) });
+    }
+  }
+  return offers;
 }
 
 /** What the Week screen (Неделя) shows. Nothing in it is stored. */
@@ -1212,14 +1266,7 @@ export interface LimitationsData {
 export async function loadLimitations(): Promise<LimitationsData> {
   const today = toISODate();
   const [all, { sets, workouts }, exercises, notes] = await Promise.all([db.limitations.toArray(), finishedSets(), exerciseMap(), db.exerciseNotes.toArray()]);
-  const last = new Map<string, string>();
-  for (const set of sets) {
-    const date = workouts.get(set.workoutId)?.date ?? '';
-    if (date > (last.get(set.exerciseId) ?? '')) last.set(set.exerciseId, date);
-  }
-  const done = [...last.keys()]
-    .sort((a, b) => last.get(b)!.localeCompare(last.get(a)!))
-    .flatMap((id) => exercises.get(id) ?? []);
+  const done = doneByLatest(sets, workouts, exercises);
   const active = activeOn(all, today);
   return {
     all: [...all].sort((a, b) => b.from.localeCompare(a.from)),

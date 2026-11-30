@@ -1,9 +1,9 @@
 import { JOINTS } from './catalog/joints';
-import { isActiveOn } from './coach/limits';
+import { isActiveOn, withChoice } from './coach/limits';
 import { fromISODate, toISODate } from './dates';
 import { isDay } from './db/safety';
 import { db, newId } from './db/schema';
-import type { Joint, Limitation } from './types';
+import type { Exercise, Joint, Limitation } from './types';
 
 /**
  * Stored limitations: what the user set, nothing worked out. What a limitation does to exercises
@@ -40,6 +40,31 @@ export async function endLimitation(id: string, today = toISODate()): Promise<vo
     if (row.from > until) await db.limitations.delete(id);
     else if (row.until === undefined || row.until > until) await db.limitations.put({ ...row, until });
   });
+}
+
+/**
+ * Switches `exercises` on in a limitation, as careful: the shortcut on the next-workout card for a
+ * muscle nothing allowed trains. Returns the row as it was, for `restoreLimitation()` to undo it, or
+ * undefined when there's no such limitation.
+ */
+export async function allowOnLimitation(id: string, exercises: Pick<Exercise, 'id' | 'muscle' | 'compound'>[]): Promise<Limitation | undefined> {
+  return db.transaction('rw', db.limitations, async () => {
+    const row = await db.limitations.get(id);
+    if (!row) return undefined;
+    let next: Limitation = row;
+    for (const exercise of exercises) {
+      const choices = withChoice(next, exercise, 'careful');
+      const { exercises: _, ...rest } = next;
+      next = choices ? { ...rest, exercises: choices } : rest;
+    }
+    await db.limitations.put(next);
+    return row;
+  });
+}
+
+/** Puts a limitation back exactly as it was. */
+export async function restoreLimitation(row: Limitation): Promise<void> {
+  await db.limitations.put(row);
 }
 
 /** Deletes a limitation for good. The caller asks the user first. */

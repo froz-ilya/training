@@ -9,7 +9,7 @@ import { dismissPainHint, readPainHintDismissed } from '../limitations';
 import { settings } from '../settings.svelte';
 import type { Exercise, ExerciseNote, Limitation, WorkoutSet } from '../types';
 import { regionStatus } from './balance';
-import { loadExerciseView, loadLimitations, loadNextWorkout, loadPausedRotation, loadProgress, unsuggestedIds } from './data';
+import { loadExerciseView, loadLimitations, loadNextWorkout, loadSkippedRotation, loadProgress, unsuggestedIds } from './data';
 import {
   activeOn,
   choiceOf,
@@ -197,7 +197,7 @@ describe('stand-ins for a paused exercise', () => {
     ]);
     // The leg extension has nothing like it that spares the knee, so it goes, and the card can say why.
     expect(next.limited).toEqual([{ exerciseId: 'leg-extension', joint: 'knee' }]);
-    expect(next.pausedTypes).toEqual([]);
+    expect(next.skippedTypes).toEqual([]);
   });
 
   it('work alongside the user’s own avoided exercises, which get no joint', () => {
@@ -211,12 +211,12 @@ describe('stand-ins for a paused exercise', () => {
   it('change nothing with no limitation', () => {
     const plain = planNextType(legsNext(), exercises, pace)!;
     expect(planNextType(legsNext(), exercises, pace, {}, {}, new Set(), new Set(), NO_LIMITS)).toEqual(plain);
-    expect(plain.pausedTypes).toEqual([]);
+    expect(plain.skippedTypes).toEqual([]);
     expect(plain.limited).toEqual([]);
   });
 });
 
-describe('a type a limitation mostly pauses', () => {
+describe('a type a limitation leaves too little of', () => {
   // Push, back, legs in turn; push comes next.
   const rotation = [24, 22, 20, 18, 16, 14, 12, 10, 8].map((daysAgo, i) => on(daysAgo, [PUSH, BACK, LEGS][i % 3]));
   const limits = () => state([shoulderPause]);
@@ -225,7 +225,7 @@ describe('a type a limitation mostly pauses', () => {
     expect(planNextType(rotation, exercises, pace)!.key).toBe('chest');
     const next = planNextType(rotation, exercises, pace, {}, {}, new Set(), new Set(), limits())!;
     expect(next.key).not.toBe('chest');
-    expect(next.pausedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
+    expect(next.skippedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
     expect(next.otherTypes).not.toContain('chest');
   });
 
@@ -234,7 +234,7 @@ describe('a type a limitation mostly pauses', () => {
     expect(planNextType(chestDays, exercises, pace)!.key).toBe('chest');
     const next = planNextType(chestDays, exercises, pace, {}, {}, new Set(), new Set(), limits())!;
     expect(next.key).toBe('legs');
-    expect(next.pausedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
+    expect(next.skippedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
   });
 
   it('is never overdue, however long it waits', () => {
@@ -269,7 +269,7 @@ describe('a type a limitation mostly pauses', () => {
   it('comes back into the rotation when the user allows most of it', () => {
     const allowed = state([{ ...shoulderPause, exercises: { 'barbell-bench-press': 'allowed', 'pec-deck': 'careful', 'cable-crossover': 'careful' } }]);
     const next = planNextType(rotation, exercises, pace, {}, {}, new Set(), new Set(), allowed)!;
-    expect(next.pausedTypes).toEqual([]);
+    expect(next.skippedTypes).toEqual([]);
     expect(next.key).toBe('chest');
     expect(next.exerciseIds).toEqual(expect.arrayContaining(['barbell-bench-press', 'pec-deck', 'cable-crossover']));
     expect(next.exerciseIds).not.toContain('overhead-press');
@@ -286,14 +286,14 @@ describe('a type a limitation mostly pauses', () => {
     const next = planNextType(pushOnly, exercises, pace, { type: 'chest' }, {}, new Set(), new Set(), allowed)!;
     expect(next.key).toBe('chest');
     expect(next.exerciseIds).toContain('barbell-bench-press');
-    expect(next.pausedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
+    expect(next.skippedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
     expect(next.otherTypes).toEqual([]);
     expect(next.typeReason).toBeNull();
   });
 
   it('stays in the rotation when stand-ins cover most of it', () => {
     const history = [20, 18, 16, 14, 12, 10].map((daysAgo, i) => on(daysAgo, i % 2 ? BACK : LEGS));
-    expect(planNextType(history, exercises, pace, {}, {}, new Set(), new Set(), state([offerMedium(kneePause)]))!.pausedTypes).toEqual([]);
+    expect(planNextType(history, exercises, pace, {}, {}, new Set(), new Set(), state([offerMedium(kneePause)]))!.skippedTypes).toEqual([]);
   });
 });
 
@@ -345,14 +345,14 @@ describe('medium stress under a pause', () => {
   it('keeps a chest day paused with nothing switched on', () => {
     const next = planNextType(chestDays(['barbell-bench-press', 'dumbbell-bench-press', 'cable-pushdown']), exercises, pace, {}, {}, new Set(), new Set(), state([shoulderPause]))!;
     expect(next.key).toBe('legs');
-    expect(next.pausedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
+    expect(next.skippedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
   });
 
   it('brings a chest day back with the two switched on, first and careful', () => {
     const limits = state([offerTwo]);
     const next = planNextType(chestDays(['barbell-bench-press', 'dumbbell-bench-press', 'cable-pushdown']), exercises, pace, {}, {}, new Set(), new Set(), limits)!;
     expect(next.key).toBe('chest');
-    expect(next.pausedTypes).toEqual([]);
+    expect(next.skippedTypes).toEqual([]);
     expect(next.exerciseIds.slice(0, 2).sort()).toEqual(['dumbbell-floor-press', 'neutral-grip-dumbbell-press']);
     expect(next.standIns.map((s) => [s.instead, s.joint])).toEqual([
       ['barbell-bench-press', 'shoulder'],
@@ -384,10 +384,10 @@ describe('medium stress under a pause', () => {
   it('pauses a legs day whose only stand-ins load the knee medium, until they’re switched on', () => {
     const days = [20, 18, 16, 14, 12, 10].map((daysAgo, i) => on(daysAgo, i % 2 ? BACK : ['barbell-squat', 'leg-press', 'leg-extension', 'lying-leg-curl']));
     const paused = planNextType(days, exercises, pace, {}, {}, new Set(), new Set(), state([kneePause]))!;
-    expect(paused.pausedTypes).toEqual([{ key: 'legs', joint: 'knee' }]);
+    expect(paused.skippedTypes).toEqual([{ key: 'legs', joint: 'knee' }]);
     expect(state([kneePause]).regions.has('quads')).toBe(true);
     const offered = planNextType(days, exercises, pace, {}, {}, new Set(), new Set(), state([offerMedium(kneePause)]))!;
-    expect(offered.pausedTypes).toEqual([]);
+    expect(offered.skippedTypes).toEqual([]);
     expect(offered.standIns.length).toBeGreaterThan(0);
   });
 
@@ -672,7 +672,7 @@ describe('the stored limitation', () => {
     settings.regionGoals = { chest: 'focus', sideDelts: 'focus' };
     const next = (await loadNextWorkout())!;
     for (const { exercise } of next.exercises) expect(stressOn(exercise, 'shoulder')).not.toBe('high');
-    expect(next.pausedTypes.map((t) => [t.key, t.joint])).toEqual([['chest', 'shoulder']]);
+    expect(next.skippedTypes.map((t) => [t.key, t.joint])).toEqual([['chest', 'shoulder']]);
     expect(next.otherTypes.map((t) => t.key)).not.toContain('chest');
     expect(next.focus).toEqual([]);
   });
@@ -785,10 +785,10 @@ describe('loading limitations', () => {
 
   it('says which types are paused when the rotation has nothing else, and a type picked by hand still plans', async () => {
     for (const daysAgo of [12, 9, 6, 3]) await finished(daysAgo, [...PUSH, 'rope-pushdown']);
-    expect(await loadPausedRotation()).toEqual([]);
+    expect(await loadSkippedRotation()).toEqual([]);
     await db.limitations.put({ id: 'l1', joint: 'shoulder', level: 'pause', from: ago(1) });
     expect(await loadNextWorkout()).toBeNull();
-    const paused = await loadPausedRotation();
+    const paused = await loadSkippedRotation();
     expect(paused.map((t) => [t.key, t.joint])).toEqual([['chest', 'shoulder']]);
     expect(paused[0].plannable).toBe(true);
     expect((await loadNextWorkout({ type: 'chest' }))!.exercises.map((e) => e.exercise.id)).toContain('rope-pushdown');

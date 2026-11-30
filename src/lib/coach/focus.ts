@@ -169,7 +169,9 @@ export function focusHistoryDays(today: string): number {
  *    has had least, while they're in fewer than half of the type's workouts in those weeks. A combined
  *    day is longer anyway, so it doesn't count this way.
  * With no workout of the type in those weeks there's nothing to go by, so only the first two count.
- * `typesOf` gives a workout's rotation types (see workoutTypes() in next.ts).
+ * `typesOf` gives a workout's rotation types (see workoutTypes() in next.ts). `moved` holds the
+ * leftover of the types a limitation skips (`moved` in next.ts): plain work wherever it's done, so
+ * only Focus's extra sets on it count.
  *
  * The share is a fifth of the usual week: the median of the last calendar weeks with workouts, this
  * week left out. With too little history, DEFAULT_WEEK_SETS. It's this week's: on Monday it starts
@@ -181,6 +183,7 @@ export function focusWeek(
   goals: RegionGoals,
   today: string,
   typesOf: (workout: RotationWorkout) => readonly string[],
+  moved: ReadonlySet<string> = new Set(),
 ): FocusWeek {
   const totals = new Map<number, number>();
   for (const workout of workouts) {
@@ -217,10 +220,12 @@ export function focusWeek(
     for (const workout of workouts.filter((w) => within(w, index, 1))) {
       const added = (id: string) => Math.min(workout.workSets[id], workout.extra?.[id] ?? 0);
       const usual = (id: string) => workout.workSets[id] - added(id);
-      const { own, otherDay } = parts(workout);
+      const all = parts(workout);
       // Sets more count for the big muscles only, so a free one for a small muscle never reads as a big one's.
-      for (const id of [...own, ...otherDay]) if (extraCounts(exercises.get(id)!, goals)) give(id, added(id), isBig);
-      for (const id of otherDay) give(id, usual(id));
+      for (const id of [...all.own, ...all.otherDay]) if (extraCounts(exercises.get(id)!, goals)) give(id, added(id), isBig);
+      const plain = (id: string) => !moved.has(id);
+      const own = all.own.filter(plain);
+      for (const id of all.otherDay.filter(plain)) give(id, usual(id));
       const types = typesOf(workout);
       const sameType = before.filter((other) => typesOf(other).some((type) => types.includes(type)));
       // With nothing of the type to go by, nothing is new.

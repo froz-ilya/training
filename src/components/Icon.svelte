@@ -28,6 +28,8 @@
     lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3',
     target: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 15a3 3 0 100-6 3 3 0 000 6z',
     barcode: 'M4 6v12M7 6v12M10 6v12M14 6v12M16 6v12M20 6v12',
+    camera: 'M4 8h3.5L9 5.5h6L16.5 8H20v11H4zM12 16.5a3 3 0 100-6 3 3 0 000 6z',
+    flash: 'M13 3L5 14h6l-1 7 8-11h-6z',
     sparkle: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6',
   } as const;
   export type IconName = keyof typeof PATHS;

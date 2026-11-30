@@ -117,6 +117,7 @@
     const names = { name: nameOf(swap.exercise), old: nameOf(swap.instead) };
     if (swap.waits) return t('coach.next.limit.standInWaits', names);
     if (swap.joint) return t(swap.fresh ? 'coach.next.limit.standInNew' : 'coach.next.limit.standIn', { ...names, joint: joint(swap.joint) });
+    if (swap.missing) return t(swap.fresh ? 'gym.standInNew' : 'gym.standIn', names);
     return t(swap.fresh ? 'coach.next.standInNew' : 'coach.next.standIn', names);
   }
 
@@ -173,6 +174,7 @@
             <a class="name" href="#/exercise/{encodeURIComponent(item.exercise.id)}">
               <span>{nameOf(item.exercise)}</span>
               {#if item.careful}<span class="mark"><Icon name="flame" size={12} />{t('limits.mark', { joint: joint(item.careful) })}</span>{/if}
+              {#if item.maybe}<span class="mark maybe">{t('gym.maybe')}</span>{/if}
             </a>
             <span class="top {top ? 'numbers' : 'muted small'}">{top ? fmtPlanned(top, item.exercise.load) : t('coach.next.first')}</span>
           </li>
@@ -332,6 +334,9 @@
     flex-direction: column;
     align-items: flex-start;
     justify-content: center;
+  }
+  .mark.maybe {
+    color: var(--muted);
   }
   .mark {
     display: inline-flex;

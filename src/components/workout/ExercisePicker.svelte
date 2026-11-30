@@ -14,15 +14,26 @@
    * Bottom sheet for choosing an exercise; search works in all three languages. With `replacing`, it
    * picks what goes in that exercise's place: the coach's picks come first, and the user can say how
    * often the replaced exercise should come back in plans. `inWorkout` isn't offered again.
+   * `onmissing` is "This gym doesn't have it": it gets the coach's first pick, if any, to swap in.
+   * What the workout's gym (`workoutId`) may not have is marked.
    */
   let {
     open = $bindable(false),
     onpick,
     replacing,
     inWorkout = [],
-  }: { open?: boolean; onpick: (exerciseId: string) => void; replacing?: Exercise; inWorkout?: string[] } = $props();
+    workoutId,
+    onmissing,
+  }: {
+    open?: boolean;
+    onpick: (exerciseId: string) => void;
+    replacing?: Exercise;
+    inWorkout?: string[];
+    workoutId?: string;
+    onmissing?: (nextId: string | undefined) => void;
+  } = $props();
 
-  let options = $state<{ exercise: Exercise; fresh: boolean }[]>([]);
+  let options = $state<{ exercise: Exercise; fresh: boolean; maybe?: true }[]>([]);
   let suggesting = $state<'yes' | 'sometimes' | 'no'>('yes');
 
   // Read once as the sheet opens: the workout reloads as the setting saves, and must not undo a tap.
@@ -32,7 +43,7 @@
     options = [];
     if (!id) return;
     const others = untrack(() => inWorkout);
-    void loadReplacements(id, others).then((found) => (options = found));
+    void loadReplacements(id, others, untrack(() => workoutId)).then((found) => (options = found));
     void db.exerciseSettings.get(id).then((saved) => {
       suggesting = saved?.avoid ? 'no' : saved?.sometimes ? 'sometimes' : 'yes';
     });
@@ -76,6 +87,11 @@
     onpick(id);
   }
 
+  function missing() {
+    open = false;
+    onmissing?.(options[0]?.exercise.id);
+  }
+
   async function create() {
     pick(await quickCustomExercise(query.trim()));
   }
@@ -96,10 +112,14 @@
           {#each options as option (option.exercise.id)}
             <button type="button" class="list-item" onclick={() => pick(option.exercise.id)}>
               <span class="name">{nameOf(option.exercise)}</span>
+              {#if option.maybe}<span class="badge unsure">{t('gym.maybe')}</span>{/if}
               {#if option.fresh}<span class="badge">{t('workout.replaceNew')}</span>{/if}
             </button>
           {/each}
         </div>
+      {/if}
+      {#if onmissing}
+        <button type="button" class="btn btn-block" onclick={missing}>{t('gym.missing.button')}</button>
       {/if}
       <div class="future">
         <span class="label" id="replace-future">{t('workout.replaceFuture', { name: nameOf(replacing) })}</span>
@@ -173,6 +193,10 @@
     color: var(--accent);
     font-size: 12px;
     font-weight: 700;
+  }
+  .badge.unsure {
+    background: var(--surface-2);
+    color: var(--muted);
   }
   .future {
     display: flex;

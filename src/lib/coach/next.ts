@@ -528,7 +528,8 @@ function typesPaused(
  * `limits` (limits.ts) adds what a limitation pauses, and what waits after a shoulder pause, to what's
  * avoided, with the joint on each stand-in. A type it mostly pauses is skipped, never overdue and left
  * out of `otherTypes`, though a type picked by hand is still planned. Goals for regions it leaves
- * nothing to train read as 'ignore'.
+ * nothing to train read as 'ignore'. `maybe` holds what the gym may not have (src/lib/coach/gym.ts):
+ * a stand-in or a new Focus pick takes what it's known to have first.
  */
 export function planNextType(
   workouts: RotationWorkout[],
@@ -539,10 +540,11 @@ export function planNextType(
   avoided: ReadonlySet<string> = new Set(),
   sometimes: ReadonlySet<string> = new Set(),
   limits: LimitState = NO_LIMITS,
+  maybe: ReadonlySet<string> = new Set(),
 ): PlannedType | null {
   const avoid = unsuggested(avoided, limits);
   const focusGoals = goalsWithPauses(goals, limits.regions);
-  const plan = (choice: NextPick) => planType(workouts, exercises, pace, choice, focusGoals, avoid, sometimes, limits);
+  const plan = (choice: NextPick) => planType(workouts, exercises, pace, choice, focusGoals, avoid, sometimes, limits, maybe);
   if (!avoid.size) return plan(pick);
 
   const planned = (choice: NextPick): PlannedType | null => {
@@ -595,6 +597,7 @@ function planType(
   avoid: ReadonlySet<string>,
   sometimes: ReadonlySet<string>,
   limits: LimitState,
+  maybe: ReadonlySet<string>,
 ): PlannedType | null {
   const usable = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id))).slice(-WINDOW);
   if (!usable.length) return null;
@@ -621,7 +624,7 @@ function planType(
   // A combined day was cut short, so a full workout of the type makes the better base.
   const full = own.filter((w) => !w.combined);
   const latest = full.length ? full[full.length - 1] : own[own.length - 1];
-  const { exerciseIds: base, standIns } = replaceAvoided(latest.exerciseIds.filter((id) => exercises.has(id)), exercises, avoid, everDone, causes);
+  const { exerciseIds: base, standIns } = replaceAvoided(latest.exerciseIds.filter((id) => exercises.has(id)), exercises, avoid, everDone, causes, maybe);
   const limited = latest.exerciseIds.flatMap((id): LimitedOut[] => {
     const cause = causes.get(id);
     return cause && exercises.has(id) && !standIns.some((s) => s.instead === id) ? [{ exerciseId: id, ...cause }] : [];
@@ -755,6 +758,7 @@ function planType(
       older: everDone.filter((id) => !recent.includes(id)),
       usualPoints: median(scope.map((workout) => workoutPoints(workout, exercises))),
       avoid: unplanned,
+      maybe,
       due,
       lastDone,
       full: (id) => heldEnough(exercises.get(id)!, active, week) || fit.reached(exercises.get(id)!.muscle),

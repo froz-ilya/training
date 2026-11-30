@@ -20,6 +20,7 @@
   import Import from './routes/Import.svelte';
   import BodyWeight from './routes/BodyWeight.svelte';
   import Summary from './routes/Summary.svelte';
+  import Gym from './routes/Gym.svelte';
 
   /*
    * Routes (hash based). Tab roots (show the bottom tab bar): /, /history, /progress, /exercises,
@@ -35,6 +36,7 @@
    *   /exercise/:id     One exercise: chart, records, sessions, settings
    *   /import           Import history from a JSON file
    *   /body             Body weight: log, chart, past weigh-ins
+   *   /gym              Gym and equipment: the gym trained at now, what it has
    * Any other path shows a not-found page with the tab bar, so a bad link is never a dead end.
    * Route components read route.parts / route.query themselves.
    */
@@ -49,6 +51,7 @@
     exercise: ExercisePage,
     import: Import,
     body: BodyWeight,
+    gym: Gym,
   } as const;
 
   // Backup reminder pop-up (waits for the first screen and any workout; once per launch).

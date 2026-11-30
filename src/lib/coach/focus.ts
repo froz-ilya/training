@@ -314,6 +314,8 @@ export interface FocusPlan {
   usualPoints: number;
   /** Exercises that aren't to be picked: the ones the user doesn't want suggested, and any resting. */
   avoid?: ReadonlySet<string>;
+  /** Exercises the gym may not have (src/lib/coach/gym.ts): a new pick takes what it's known to have first. */
+  maybe?: ReadonlySet<string>;
   /** Exercises marked Sometimes that are due, longest waiting first. */
   due?: string[];
   /** When each marked exercise was last done. */
@@ -424,7 +426,12 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
   const equipment = new Set(plan.recent.map((id) => exercises.get(id)!.equipment));
   const untried = [...exercises.values()]
     .filter((e) => !done.includes(e.id))
-    .sort((a, b) => Number(!equipment.has(a.equipment)) - Number(!equipment.has(b.equipment)) || Number(a.compound) - Number(b.compound))
+    .sort(
+      (a, b) =>
+        Number(!!plan.maybe?.has(a.id)) - Number(!!plan.maybe?.has(b.id)) ||
+        Number(!equipment.has(a.equipment)) - Number(!equipment.has(b.equipment)) ||
+        Number(a.compound) - Number(b.compound),
+    )
     .map((e) => e.id);
 
   const mainOf = (id: string) => regionsOf(exercises.get(id)!).main;

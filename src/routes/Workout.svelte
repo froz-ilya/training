@@ -27,15 +27,18 @@
     finishWorkout,
     isStorageFull,
     lastPerformance,
+    markMissing,
     moveExercise,
     removeExercise,
     removeSet,
     renameMachine,
     repeatWorkout,
     replaceExercise,
+    restoreSnapshot,
     saveMachineSetting,
     setEntryMachine,
     startWorkout,
+    unmarkMissing,
     updateSet,
     updateWorkout,
     workoutGymRow,
@@ -247,6 +250,30 @@
     return save(addExercise(id, exerciseId), async (entry) => {
       const sets = await db.sets.where('workoutId').equals(id).toArray();
       if (logging) openSetId = groupEntries(sets).find((e) => e.entry === entry)?.sets.find((s) => !s.done)?.id ?? null;
+    });
+  }
+
+  /** "This gym doesn't have it": the exercise is marked missing at the workout's gym, and the coach's next pick takes its place. */
+  function notInGym(nextId: string | undefined) {
+    const target = replacing;
+    if (!target) return;
+    const { entry, exerciseId } = target.entry;
+    const old = target.exercise ? nameOf(target.exercise) : t('workout.unknownExercise');
+    return save(markMissing(exerciseId, id), ({ gymId, added }) => {
+      const unmark = async () => (added ? unmarkMissing(gymId, exerciseId) : undefined);
+      if (!nextId) {
+        showToast(t('gym.missing.marked', { name: old }), { actionLabel: t('common.undo'), onAction: () => void unmark() });
+        return openPicker(target);
+      }
+      return save(replaceExercise(id, entry, nextId), async (snapshot) => {
+        const next = await getExercise(nextId);
+        showToast(t('gym.missing.replaced', { old, name: next ? nameOf(next) : '' }), {
+          actionLabel: t('common.undo'),
+          onAction: () => void restoreSnapshot(snapshot).then(unmark),
+        });
+        const sets = await db.sets.where('workoutId').equals(id).toArray();
+        if (logging) openSetId = groupEntries(sets).find((e) => e.entry === entry)?.sets.find((s) => !s.done)?.id ?? null;
+      });
     });
   }
 
@@ -497,6 +524,8 @@
       onpick={pickExercise}
       replacing={replacing?.exercise}
       inWorkout={entries.map((e) => e.exerciseId)}
+      workoutId={id}
+      onmissing={notInGym}
     />
     {#if noteTarget}
       {#key noteTarget}

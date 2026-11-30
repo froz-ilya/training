@@ -12,7 +12,7 @@ import { hasPain, isOffDay } from '../notes/tags';
 import { groupEntries } from '../workout/entries';
 import { workoutMinutes } from '../workout/format';
 import { groupWork } from '../workout/title';
-import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Joint, Limitation, Machine, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
+import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Gym, Joint, Limitation, Machine, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
 import { bodyLoad, keptTrainingUntil, type BodyLoad } from './balance';
 import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
@@ -26,6 +26,9 @@ import { adjustPoints, entryRanks, learnPositionCost } from './position';
 import { getSameMachine } from './sameMachine';
 import { replacementOptions } from './standIn';
 import { exerciseStatus, type ExerciseStatus } from './status';
+import { doneAt, gearFromHistory, gymGear, ruledOut, workoutsAt, type GymGear } from './gym';
+import { GEAR_IDS, gearOf, type GearId } from '../catalog/gear';
+import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, type CalendarDay, type NewBest, type WeekVolume } from './summary';
@@ -263,7 +266,9 @@ function capView(
   const room = machinesWithRoom(machine, exercise, maxKg, stored.index);
   const avoided = avoidedIds(stored.settings);
   const sibling = singleLimbOf(exercise.id);
-  const singleLimb = sibling && !avoided.has(sibling) ? sibling : undefined;
+  // Not one the gym is known not to have (src/lib/coach/gym.ts).
+  const gym = currentGym(stored.index.gyms, settings.gymId, toISODate());
+  const singleLimb = sibling && !avoided.has(sibling) && !ruledOut({ id: sibling }, gym) ? sibling : undefined;
   const options =
     status.state === 'atMax'
       ? capOptions({ range: repRange(exercise, setting, compared), sets: plannedSets(setting, compared), singleLimb, roomElsewhere: room.length > 0, goal: setting?.goal })
@@ -313,24 +318,45 @@ function limitsToday(stored: Stored, exercises: Map<string, Exercise>, today: st
   return limitState(stored.limitations, exercises, today, sets.filter((s) => s.kind === 'work'), notes);
 }
 
-/** What the coach doesn't suggest today: avoided, paused by a limitation, or waiting after one. */
-async function loadUnsuggested(exercises: Map<string, Exercise>): Promise<Set<string>> {
-  const [stored, { sets }, notes] = await Promise.all([readStored(), finishedSets(), db.exerciseNotes.toArray()]);
-  return unsuggested(avoidedIds(stored.settings), limitsToday(stored, exercises, toISODate(), sets, notes));
+/**
+ * What `gym` has (src/lib/coach/gym.ts), from what was done there and what the user said. Undefined
+ * `gym` is the gym the user trains at now.
+ */
+function gearAt(stored: Stored, exercises: Map<string, Exercise>, sets: WorkoutSet[], workouts: Map<string, WorkoutInfo>, today: string, gym?: Gym | null): GymGear {
+  const at = gym === undefined ? currentGym(stored.index.gyms, settings.gymId, today) : (gym ?? undefined);
+  return gymGear(exercises.values(), at, doneAt(at, stored.index.gyms, sets, workouts), exercises);
+}
+
+/** What the user doesn't want suggested, and what the gym is known not to have: the coach treats both alike. */
+const notWanted = (stored: Stored, gear: GymGear) => new Set([...avoidedIds(stored.settings), ...gear.no]);
+
+/**
+ * What the coach doesn't suggest today: avoided, missing at the gym, paused by a limitation, or
+ * waiting after one. `gym`: the gym of the workout asking, else the one the user trains at now.
+ */
+async function loadUnsuggested(exercises: Map<string, Exercise>, gym?: Gym | null): Promise<{ avoid: Set<string>; gear: GymGear; sets: WorkoutSet[]; workouts: Map<string, WorkoutInfo> }> {
+  const [stored, { sets, workouts }, notes] = await Promise.all([readStored(), finishedSets(), db.exerciseNotes.toArray()]);
+  const today = toISODate();
+  const gear = gearAt(stored, exercises, sets, workouts, today, gym);
+  return { avoid: unsuggested(notWanted(stored, gear), limitsToday(stored, exercises, today, sets, notes)), gear, sets, workouts };
 }
 
 /** The ids of what the coach doesn't suggest today, for lists of similar exercises. */
 export async function unsuggestedIds(): Promise<Set<string>> {
-  return loadUnsuggested(await exerciseMap());
+  return (await loadUnsuggested(await exerciseMap())).avoid;
 }
 
 /**
  * What the coach offers in place of `exerciseId` in a workout, best first. `inWorkout` holds the
- * workout's other exercises, which aren't offered again. What the user has done comes first.
+ * workout's other exercises, which aren't offered again. What the user has done comes first. What
+ * the workout's gym (`workoutId`; none = the gym the user trains at now) is known not to have is left
+ * out, and what it may not have is marked.
  */
-export async function loadReplacements(exerciseId: string, inWorkout: string[]): Promise<{ exercise: Exercise; fresh: boolean }[]> {
+export async function loadReplacements(exerciseId: string, inWorkout: string[], workoutId?: string): Promise<{ exercise: Exercise; fresh: boolean; maybe?: true }[]> {
   const exercises = await exerciseMap();
-  const [avoid, { sets, workouts }] = await Promise.all([loadUnsuggested(exercises), finishedSets()]);
+  const [workout, gyms] = await Promise.all([workoutId ? db.workouts.get(workoutId) : undefined, db.gyms.toArray()]);
+  const gym = workout ? (gymOf(workout, gyms) ?? null) : undefined;
+  const { avoid, gear, sets, workouts } = await loadUnsuggested(exercises, gym);
   const exercise = exercises.get(exerciseId);
   if (!exercise) return [];
   const lastUsed = new Map<string, string>();
@@ -339,7 +365,7 @@ export async function loadReplacements(exerciseId: string, inWorkout: string[]):
     if (date > (lastUsed.get(set.exerciseId) ?? '')) lastUsed.set(set.exerciseId, date);
   }
   const done = [...lastUsed.keys()].sort((a, b) => lastUsed.get(a)!.localeCompare(lastUsed.get(b)!));
-  return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done);
+  return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, 4, gear.maybe);
 }
 
 /** The exercises the user doesn't want suggested, in no particular order. */
@@ -610,7 +636,7 @@ export async function loadProgress(): Promise<ProgressData> {
   });
   const load = bodyLoad(work.filter(isMeasured), [...workouts.values()].map((w) => w.date), exercises, today);
   const limits = limitsToday(stored, exercises, today, sets, notes);
-  const avoid = unsuggested(avoidedIds(stored.settings), limits);
+  const avoid = unsuggested(notWanted(stored, gearAt(stored, exercises, sets, workouts, today)), limits);
   return {
     views,
     bests: allBests.slice(0, BESTS_SHOWN),
@@ -741,8 +767,8 @@ export interface NextWorkout {
   groups: MuscleGroup[];
   /** The muscles in it that this type's days usually train too. */
   partners: Muscle[];
-  /** `careful`: a limitation asks for care with this joint, for the joint mark. */
-  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint; machineId?: string }[];
+  /** `careful`: a limitation asks for care with this joint, for the joint mark. `maybe`: the gym may not have it. */
+  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint; machineId?: string; maybe?: true }[];
   /** How this week is going against the user's usual number of workouts. */
   week: WeekProgress;
   /** Why this type, when the rotation chose between several. */
@@ -762,8 +788,8 @@ export interface NextWorkout {
   extraSets: { exercise: Exercise; region: BodyRegion }[];
   /** Focus would have added more today, but for its share of the week, another muscle's turn or the workout's length. */
   focusHeld?: FocusHeld;
-  /** Exercises planned in place of ones the user doesn't want suggested, or that a limitation took out (`joint`). */
-  standIns: { exercise: Exercise; instead: Exercise; fresh: boolean; joint?: Joint; waits?: true }[];
+  /** Exercises planned in place of ones the user doesn't want suggested, that a limitation took out (`joint`), or the gym doesn't have (`missing`). */
+  standIns: { exercise: Exercise; instead: Exercise; fresh: boolean; joint?: Joint; waits?: true; missing?: true }[];
   /** Exercises a limitation took out with nothing to stand in. `waits`: until chest pressing is back after a shoulder pause. */
   limited: { exercise: Exercise; joint: Joint; waits?: true }[];
   /** Types the rotation skips while a limitation pauses most of them. */
@@ -797,7 +823,9 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
   const noted = noteIndex(notes);
   const { perWeek } = training;
   const limits = limitsToday(stored, exercises, today, sets, notes);
-  const plan = planNextType(toRotation(sets, workouts), exercises, { today, perWeek }, pick, settings.regionGoals, avoidedIds(stored.settings), sometimesIds(stored.settings), limits);
+  const gear = gearAt(stored, exercises, sets, workouts, today);
+  const avoided = avoidedIds(stored.settings);
+  const plan = planNextType(toRotation(sets, workouts), exercises, { today, perWeek }, pick, settings.regionGoals, notWanted(stored, gear), sometimesIds(stored.settings), limits, gear.maybe);
   if (!plan) return null;
   const perExercise = group(sets, (s) => s.exerciseId);
   const body = bodyKg(settings.bodyWeightKg);
@@ -825,7 +853,7 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     const careful = limits.careful.get(id);
     const sets = more && last && !careful && takesMore(view.suggestion!) ? [...usual, { ...last, extra: true }] : usual;
     if (sets !== usual) extraSets.push({ exercise, region: more!.region });
-    list.push({ exercise, sets, suggestion: view.suggestion, ...(careful && { careful }), ...(machineId && { machineId }) });
+    list.push({ exercise, sets, suggestion: view.suggestion, ...(careful && { careful }), ...(machineId && { machineId }), ...(gear.maybe.has(id) && { maybe: true as const }) });
     planned.push(...sets.map((set) => ({ ...set, exerciseId: id, entry: position })));
   }
   const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: namingSets(e.sets) })));
@@ -843,7 +871,14 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     overlap,
     otherDay,
   }));
-  const standIns = plan.standIns.map(({ exerciseId, instead, ...rest }) => ({ exercise: exercises.get(exerciseId)!, instead: exercises.get(instead)!, ...rest }));
+  // Out because the gym doesn't have it, not because the user or a limitation said so.
+  const missing = (id: string, joint?: Joint) => !joint && gear.no.has(id) && !avoided.has(id);
+  const standIns = plan.standIns.map(({ exerciseId, instead, ...rest }) => ({
+    exercise: exercises.get(exerciseId)!,
+    instead: exercises.get(instead)!,
+    ...rest,
+    ...(missing(instead, rest.joint) && { missing: true as const }),
+  }));
   const limited = plan.limited.map(({ exerciseId, ...cause }) => ({ exercise: exercises.get(exerciseId)!, ...cause }));
   const pausedTypes = plan.pausedTypes.map(({ key, joint }) => ({ ...typeName(key), joint }));
   const back = plan.sometimes;
@@ -868,9 +903,10 @@ export async function loadPausedRotation(): Promise<(TypeName & { joint: Joint; 
   if (!limits.paused.size) return [];
   const rotation = toRotation(sets, workouts);
   const pace = { today, perWeek: training.perWeek };
-  const avoid = avoidedIds(stored.settings);
+  const gear = gearAt(stored, exercises, sets, workouts, today);
+  const avoid = notWanted(stored, gear);
   const sometimes = sometimesIds(stored.settings);
-  const plan = (pick: NextPick, state: LimitState) => planNextType(rotation, exercises, pace, pick, settings.regionGoals, avoid, sometimes, state);
+  const plan = (pick: NextPick, state: LimitState) => planNextType(rotation, exercises, pace, pick, settings.regionGoals, avoid, sometimes, state, gear.maybe);
   if (plan({}, limits) || !plan({}, NO_LIMITS)) return [];
   // A type picked by hand is still planned, unless the limitation leaves it nothing at all.
   return pausedRotation(rotation, exercises, avoid, limits).map(({ key, joint, partners }) => ({
@@ -913,6 +949,41 @@ export async function loadLimitations(): Promise<LimitationsData> {
     done,
     exercises,
     hint: painHint(notes, exercises, active, today, readPainHintDismissed()),
+  };
+}
+
+/** What the gym screen (Зал и оборудование) shows for the gym the user trains at now. */
+export interface GymPage {
+  /** Every stored gym, the earliest first. */
+  gyms: Gym[];
+  /** The gym the user trains at now; undefined = the implicit gym, which has no row until its first edit. */
+  gym: Gym | undefined;
+  /** Finished workouts at that gym since it started. */
+  workouts: number;
+  /** Gear known from what was done there, with those exercises, in checklist order. */
+  known: { gear: GearId; exercises: Exercise[] }[];
+  /** Heaviest dumbbells used there, by history. */
+  dumbbellsUsedKg?: number;
+  /** Exercises marked "This gym doesn't have it" there. */
+  missing: Exercise[];
+}
+
+export async function loadGymPage(gymId = settings.gymId): Promise<GymPage> {
+  const today = toISODate();
+  const [{ sets, workouts }, gyms, exercises] = await Promise.all([finishedSets(), db.gyms.toArray(), exerciseMap()]);
+  const gym = currentGym(gyms, gymId, today);
+  const done = doneAt(gym, gyms, sets, workouts);
+  const fromHistory = gearFromHistory(done, exercises, gym?.missing);
+  const at = workoutsAt(gym, gyms, workouts);
+  const here = sets.filter((s) => at.has(s.workoutId));
+  const dumbbells = here.filter((s) => s.kind === 'work' && gearOf(exercises.get(s.exerciseId) ?? { id: '' }).includes('dumbbells')).map((s) => s.weightKg);
+  return {
+    gyms: [...gyms].sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id)),
+    gym,
+    workouts: new Set(here.map((s) => s.workoutId)).size,
+    known: GEAR_IDS.flatMap((id) => (fromHistory.has(id) ? [{ gear: id, exercises: fromHistory.get(id)!.flatMap((e) => exercises.get(e) ?? []) }] : [])),
+    ...(dumbbells.some((kg) => kg > 0) && { dumbbellsUsedKg: Math.max(...dumbbells) }),
+    missing: (gym?.missing ?? []).flatMap((id) => exercises.get(id) ?? []),
   };
 }
 

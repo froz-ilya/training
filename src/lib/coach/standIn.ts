@@ -36,8 +36,9 @@ export function findStandIn(
   taken: ReadonlySet<string>,
   done: string[],
   cause?: StandInCause,
+  maybe: ReadonlySet<string> = new Set(),
 ): StandIn | undefined {
-  const [first] = rankStandIns(avoided, exercises, avoid, taken, done, 'close', cause?.joint);
+  const [first] = rankStandIns(avoided, exercises, avoid, taken, done, 'close', cause?.joint, maybe);
   return first && { exerciseId: first.exercise.id, instead: avoided.id, fresh: first.fresh, ...cause };
 }
 
@@ -46,7 +47,8 @@ export function findStandIn(
  * then anything else for the same muscle that trains its first main region, whatever the kind of lift
  * or load, since the user may want a change from it. Last, the same kind of lift for the same muscle,
  * for an exercise with no main region of its own, like the adductor machine. Avoided exercises and the
- * ones in `taken` stay out.
+ * ones in `taken` stay out. Ones the gym may not have (`maybe`, src/lib/coach/gym.ts) come after the
+ * others of their kind, and say so.
  */
 export function replacementOptions(
   exercise: Exercise,
@@ -55,12 +57,14 @@ export function replacementOptions(
   taken: ReadonlySet<string>,
   done: string[],
   limit = 4,
-): { exercise: Exercise; fresh: boolean }[] {
+  maybe: ReadonlySet<string> = new Set(),
+): { exercise: Exercise; fresh: boolean; maybe?: true }[] {
   const seen = new Set<string>();
   return (['close', 'region', 'muscle'] as const)
-    .flatMap((match) => rankStandIns(exercise, exercises, avoid, taken, done, match))
+    .flatMap((match) => rankStandIns(exercise, exercises, avoid, taken, done, match, undefined, maybe))
     .filter((option) => !seen.has(option.exercise.id) && !!seen.add(option.exercise.id))
-    .slice(0, limit);
+    .slice(0, limit)
+    .map((option) => (maybe.has(option.exercise.id) ? { ...option, maybe: true as const } : option));
 }
 
 function rankStandIns(
@@ -71,10 +75,13 @@ function rankStandIns(
   done: string[],
   match: 'close' | 'region' | 'muscle',
   joint?: Joint,
+  maybe: ReadonlySet<string> = new Set(),
 ): { exercise: Exercise; fresh: boolean }[] {
   const { main } = regionsOf(avoided);
   const likeness = (exercise: Exercise) => regionsOf(exercise).main.filter((region) => main.includes(region)).length;
   const easier = (a: Exercise, b: Exercise) => stressRank(a, joint) - stressRank(b, joint);
+  // What the gym is known to have comes before what it may not.
+  const unsure = (e: Exercise) => Number(maybe.has(e.id));
   const fits = (e: Exercise) =>
     e.id !== avoided.id &&
     !avoid.has(e.id) &&
@@ -86,14 +93,14 @@ function rankStandIns(
     (match === 'muscle' || regionsOf(e).main.includes(main[0]));
 
   const doneList = done.flatMap((id) => exercises.get(id) ?? []);
-  const tried = doneList.filter(fits).reverse().sort((a, b) => likeness(b) - likeness(a) || easier(a, b));
+  const tried = doneList.filter(fits).reverse().sort((a, b) => unsure(a) - unsure(b) || likeness(b) - likeness(a) || easier(a, b));
 
   const used = new Set(doneList.map((e) => e.equipment));
   const otherGear = (e: Exercise) => Number(e.equipment !== avoided.equipment);
   const usedGear = (e: Exercise) => Number(used.has(e.equipment));
   const untried = [...exercises.values()]
     .filter((e) => fits(e) && !done.includes(e.id))
-    .sort((a, b) => likeness(b) - likeness(a) || easier(a, b) || otherGear(b) - otherGear(a) || usedGear(b) - usedGear(a));
+    .sort((a, b) => unsure(a) - unsure(b) || likeness(b) - likeness(a) || easier(a, b) || otherGear(b) - otherGear(a) || usedGear(b) - usedGear(a));
   return [...tried.map((exercise) => ({ exercise, fresh: false })), ...untried.map((exercise) => ({ exercise, fresh: true }))];
 }
 
@@ -107,12 +114,13 @@ export function replaceAvoided(
   avoid: ReadonlySet<string>,
   done: string[],
   causes: ReadonlyMap<string, StandInCause> = new Map(),
+  maybe: ReadonlySet<string> = new Set(),
 ): { exerciseIds: string[]; standIns: StandIn[] } {
   const taken = new Set(ids.filter((id) => !avoid.has(id)));
   const standIns: StandIn[] = [];
   const exerciseIds = ids.flatMap((id) => {
     if (!avoid.has(id)) return [id];
-    const standIn = findStandIn(exercises.get(id)!, exercises, avoid, taken, done, causes.get(id));
+    const standIn = findStandIn(exercises.get(id)!, exercises, avoid, taken, done, causes.get(id), maybe);
     if (!standIn) return [];
     taken.add(standIn.exerciseId);
     standIns.push(standIn);

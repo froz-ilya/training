@@ -329,29 +329,46 @@ interface Machine {
 
 ### Static table: src/lib/catalog/gear.ts
 
-`GearId` = cable station, adjustable bench, flat bench, squat rack, Smith machine, leg press, hack
-squat, leg extension, leg curl, pec deck, lat pulldown, seated row, chest press machine, shoulder
-press machine, dip bars, pull-up bar, dumbbells, barbell, kettlebells, calf machine, and so on. Each
-catalogue exercise lists the gear it needs (all of it); bodyweight floor work needs none. Drawings
-are simple line art made for the app in scripts/icons.mjs style, never manufacturer images (rule in
-CLAUDE.md). gear.test.ts: every catalogue exercise is listed or needs nothing; every GearId has a
-drawing and names in three languages.
+`GEAR_IDS` (29, stored as the keys of `gym.gear`, so they never change): dumbbells, barbell and
+plates, kettlebells, squat rack, flat, adjustable, decline and preacher benches, back extension
+bench, cable station, lat pulldown, seated cable row, Smith machine, leg press, hack squat, leg
+extension, leg curl, hip machine, calf machine, chest press, pec deck, shoulder machines, back
+machines, arm machines, ab machine, pull-up bar, dip bars, TRX, cardio machines. `GEAR_SECTIONS`
+groups them for the checklist. Each catalogue exercise lists the gear it needs (all of it);
+bodyweight floor work needs none (`NEEDS_NOTHING`), and a user's own exercise needs nothing the
+checklist can tell. Drawings (`GEAR_ICONS`) are 24 × 24 line paths made for the app, drawn inline by
+src/components/gym/GearIcon.svelte, never manufacturer images (rule in CLAUDE.md). gear.test.ts:
+every catalogue exercise is listed once; only bodyweight work needs nothing; every GearId has a
+drawing, names in three languages and one section, and is used.
 
 ### Availability (src/lib/coach/gym.ts, new)
 
 `available(exercise, gym, history): 'yes' | 'maybe' | 'no'`, first match wins:
 
-1. Done at this gym since its `since` date → `'yes'` (history is inventory).
-2. In `gym.missing` → `'no'`.
-3. Its gear: any `'no'` → `'no'`; all `'yes'` → `'yes'`; else `'maybe'`. Dumbbell exercises past
-   `dumbbellMaxKg` are fine: the cap below handles weight.
+1. In `gym.missing` → `'no'`: the mark is newer than any history it contradicts.
+2. Done at this gym since its `since` date → `'yes'` (history is inventory: `doneAt()`, by
+   `gymOf()` of each finished workout; what's marked missing adds no gear from history).
+3. Its gear (`gearAnswers()`): the user's answer, else `'yes'` when history shows it
+   (`gearFromHistory()`: the gear of what was done there), else don't know. Any `'no'` → `'no'`;
+   all `'yes'` → `'yes'`; else `'maybe'`. A gym with no checklist answer at all reads the rest as
+   `'yes'`, so with nothing said nothing is marked and the coach plans as before
+   (`gymGear()` returns `NO_GEAR`). Dumbbell exercises past `dumbbellMaxKg` are fine: the weight is
+   for the suggestion, and `dumbbellMaxKg` is only stored and shown for now.
 
-- History mode: `'no'` exercises join `avoid` for today, so stand-ins work as for avoided ones.
-  `'maybe'` ones stay; a stand-in or a new pick prefers `'yes'` over `'maybe'`, and the card marks
-  `'maybe'` "if available".
+- The gym asked about is the current gym for plans, Progress and similar exercises, and the
+  workout's own gym in Replace.
+- History mode: `'no'` exercises join `avoid` for today (data.ts, `notWanted()`), so stand-ins,
+  Focus, Sometimes, other variants and the body map's offers leave them out as for avoided ones.
+  A stand-in for one says the gym doesn't have it (`standIns[].missing`, `gym.standIn`), unless the
+  user also avoids it. `'maybe'` ones stay; a stand-in, a Replace option or a new Focus pick prefers
+  `'yes'` over `'maybe'` (`maybe` in `planNextType()`, `replaceAvoided()`, `replacementOptions()`
+  and the Focus plan), and the next-workout card and the picker mark `'maybe'` "if available".
 - Replace (`replacementOptions()`): `'no'` left out, `'maybe'` marked. "This gym doesn't have it"
-  adds the id to `gym.missing` (creating the implicit gym's row if needed) and runs
-  `replaceExercise()` (src/lib/db/repo.ts:306).
+  (`markMissing()`, src/lib/db/repo.ts) adds the id to the workout's gym's `missing` (creating the
+  implicit gym's row if needed) and runs `replaceExercise()` with the first option, with Undo for
+  both; with no option the picker stays open. If it then turns out missing too, Replace again
+  offers the next. Finishing a workout there with the exercise done clears the mark
+  (`finishWorkout()`), so it's `'yes'` again. Undo leaves a mark that was already there.
 
 ### Machines in comparisons
 
@@ -454,8 +471,15 @@ comparisons inside a machine's history (they stay per exercise).
 
 ### Screens and text
 
-- Зал и оборудование: from Settings and from the gym chip on Today. Checklist one card per gear
-  type, three-way answer, dumbbell weight. List of exercises marked missing, each removable.
+- Зал и оборудование, route `/gym` (src/routes/Gym.svelte, `loadGymPage()`), from Settings (a gym
+  chip on Today is still to come): gym chips to switch (`settings.gymId`), "New gym" (`addGym()`,
+  from today, which first gives the history before it a gym row of its own), the name (rename) and
+  the date it started; "Known from your history": the gear of what was done there, with the heaviest
+  dumbbells used; then the checklist by section, one row per gear type with its drawing and a
+  three-way answer (Yes / No / Don't know; Don't know removes the stored answer), gear history
+  already shows reads "Yes, from your history" with no question, and dumbbells take a heaviest
+  weight. List of exercises marked missing, each removable (`unmarkMissing()`). The implicit gym gets
+  its row on the first edit (`currentGymRow()`).
 - Тренировка: хват и тренажёр: machine chip on the exercise card, which opens in place (step 2.2,
   src/components/workout/MachinePicker.svelte): the machines of the exercise at the workout's gym,
   "Another machine", then rename and setting for the one in use. The chip shows on machine, cable

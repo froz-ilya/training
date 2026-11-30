@@ -9,7 +9,7 @@ import { groupEntries } from '../workout/entries';
 import { groupWork } from '../workout/title';
 import { gymOf } from '../gyms';
 import { atGym, currentGym, gymOfMachine, isPrimaryKey, keyOf, machineIndex, machineOf, primaryKey, rowOf, type MachineIndex } from '../machines';
-import type { CustomExercise, Exercise, ExerciseNote, Load, Machine, Workout, WorkoutSet, WorkoutStatus } from '../types';
+import type { CustomExercise, Exercise, ExerciseNote, GearAnswer, Gym, Load, Machine, Workout, WorkoutSet, WorkoutStatus } from '../types';
 
 /**
  * Every change is written to IndexedDB as it happens, so closing the app mid-workout loses nothing.
@@ -113,7 +113,7 @@ export function updateWorkout(
  * Returns false when nothing was left to keep, in which case the workout is gone.
  */
 export function finishWorkout(id: string, unchecked: 'done' | 'discard' = 'done'): Promise<boolean> {
-  return db.transaction('rw', db.workouts, db.sets, async () => {
+  return db.transaction('rw', db.workouts, db.sets, db.gyms, async () => {
     const sets = await db.sets.where('workoutId').equals(id).toArray();
     const open = sets.filter((s) => !s.done);
     if (unchecked === 'discard') await db.sets.bulkDelete(open.map((s) => s.id));
@@ -124,8 +124,19 @@ export function finishWorkout(id: string, unchecked: 'done' | 'discard' = 'done'
     }
     const now = Date.now();
     await db.workouts.update(id, { status: 'done', finishedAt: now, updatedAt: now });
+    await clearMissingDone(id, sets.filter((s) => s.done).map((s) => s.exerciseId));
     return true;
   });
+}
+
+/** An exercise done at a gym where it was marked "This gym doesn't have it": the gym has it after all. */
+async function clearMissingDone(workoutId: string, done: string[]): Promise<void> {
+  const workout = await db.workouts.get(workoutId);
+  const gym = workout && gymOf(workout, await db.gyms.toArray());
+  if (!gym?.missing?.some((id) => done.includes(id))) return;
+  const { missing, ...rest } = gym;
+  const left = missing.filter((id) => !done.includes(id));
+  await db.gyms.put(left.length ? { ...rest, missing: left } : rest);
 }
 
 /** A new active workout with the same exercises and numbers as a past one. */
@@ -430,6 +441,98 @@ export function workoutGymRow(workoutId: string): Promise<string> {
   return db.transaction('rw', db.gyms, db.workouts, async () => {
     const workout = await db.workouts.get(workoutId);
     return gymFor(workout ?? { date: toISODate() });
+  });
+}
+
+// ---------- Gyms and their equipment ----------
+
+/** Changes a gym's row, with `change` given the row as stored now. */
+async function changeGym(gymId: string, change: (gym: Gym) => Gym): Promise<void> {
+  await db.transaction('rw', db.gyms, async () => {
+    const gym = await db.gyms.get(gymId);
+    if (gym) await db.gyms.put(change(gym));
+  });
+}
+
+/** A gym's answer for one piece of gear; none = don't know, which drops the stored answer. */
+export function saveGearAnswer(gymId: string, gear: string, answer: GearAnswer | undefined): Promise<void> {
+  return changeGym(gymId, (gym) => {
+    const answers = { ...gym.gear };
+    if (answer) answers[gear] = answer;
+    else delete answers[gear];
+    const { gear: _old, ...rest } = gym;
+    return Object.keys(answers).length ? { ...rest, gear: answers } : rest;
+  });
+}
+
+/** The heaviest dumbbells at a gym; none or not a positive weight removes it. */
+export function saveDumbbellMax(gymId: string, kg: number | undefined): Promise<void> {
+  return changeGym(gymId, ({ dumbbellMaxKg: _old, ...rest }) => (kg !== undefined && Number.isFinite(kg) && kg > 0 ? { ...rest, dumbbellMaxKg: kg } : rest));
+}
+
+export function renameGym(gymId: string, name: string): Promise<void> {
+  return changeGym(gymId, (gym) => ({ ...gym, name: name.trim() }));
+}
+
+/**
+ * The day the user started at a gym: workouts with no gym of their own read by it. It stays after the
+ * gym before it and before the one after it (`sinceRange()`), or the gyms would swap or swallow each
+ * other's history; false when it doesn't, and nothing is saved.
+ */
+export function saveGymSince(gymId: string, since: string): Promise<boolean> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) return Promise.resolve(false);
+  return db.transaction('rw', db.gyms, async () => {
+    const gym = await db.gyms.get(gymId);
+    if (!gym) return false;
+    const { after, before } = sinceRange(await db.gyms.toArray(), gymId);
+    if ((after && since <= after) || (before && since >= before)) return false;
+    await db.gyms.put({ ...gym, since });
+    return true;
+  });
+}
+
+/** The start days of the gyms either side of one, by start day: its own must fall strictly between. */
+export function sinceRange(gyms: Gym[], gymId: string): { after?: string; before?: string } {
+  const sorted = [...gyms].sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+  const index = sorted.findIndex((g) => g.id === gymId);
+  if (index < 0) return {};
+  return { ...(index > 0 && { after: sorted[index - 1].since }), ...(index < sorted.length - 1 && { before: sorted[index + 1].since }) };
+}
+
+/** A new gym from today on, which becomes the one the user trains at. */
+export async function addGym(name: string, since = toISODate()): Promise<string> {
+  const id = newId();
+  await db.transaction('rw', db.gyms, db.workouts, async () => {
+    // The history before it stays together at the gym it was done at, as a row of its own.
+    const first = await db.workouts.orderBy('date').first();
+    if (first && first.date < since) await gymFor({ date: first.date });
+    await db.gyms.add({ id, name: name.trim(), since });
+  });
+  return id;
+}
+
+/**
+ * "This gym doesn't have it": marks an exercise missing at the gym of a workout (none: the gym the
+ * user trains at now), creating the implicit gym's row first. Returns the gym's id and whether the mark is new, for undo.
+ */
+export function markMissing(exerciseId: string, workoutId?: string): Promise<{ gymId: string; added: boolean }> {
+  return db.transaction('rw', db.gyms, db.workouts, async () => {
+    const workout = workoutId ? await db.workouts.get(workoutId) : undefined;
+    const current = workout ? undefined : currentGym(await db.gyms.toArray(), settings.gymId, toISODate());
+    const id = current?.id ?? (await gymFor(workout ?? { date: toISODate() }));
+    const gym = (await db.gyms.get(id))!;
+    // Already marked: undo must leave that earlier mark alone.
+    if (gym.missing?.includes(exerciseId)) return { gymId: id, added: false };
+    await db.gyms.put({ ...gym, missing: [...(gym.missing ?? []), exerciseId] });
+    return { gymId: id, added: true };
+  });
+}
+
+/** Takes an exercise off a gym's missing list: the coach may suggest it there again. */
+export function unmarkMissing(gymId: string, exerciseId: string): Promise<void> {
+  return changeGym(gymId, ({ missing, ...rest }) => {
+    const left = (missing ?? []).filter((id) => id !== exerciseId);
+    return left.length ? { ...rest, missing: left } : rest;
   });
 }
 

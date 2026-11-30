@@ -289,6 +289,17 @@
   </section>
 
   <section class="section">
+    <h2 class="section-title">{t('gym.page.title')}</h2>
+    <div class="list">
+      <a class="list-item" href="#/gym">
+        <span class="body grow"><span class="title">{t('gym.page.title')}</span></span>
+        <Icon name="chevron" size={16} />
+      </a>
+    </div>
+    <p class="hint small muted">{t('gym.page.settingsHint')}</p>
+  </section>
+
+  <section class="section">
     <h2 class="section-title">{t('settings.tags.title')}</h2>
     <p class="hint small muted">{t('settings.tags.hint')}</p>
     <div class="list">

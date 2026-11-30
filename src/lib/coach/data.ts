@@ -2,15 +2,16 @@ import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
 import { combinedWork, regionsOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, toISODate } from '../dates';
-import { effectiveHistory, lastPerformance } from '../db/repo';
+import { effectiveHistory, lastPerformance, loadMachineIndex } from '../db/repo';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
+import { currentGym, defaultMachine, isPrimaryKey, machineIndex, machineOf, type MachineIndex, type MachineSummary } from '../machines';
 import { settings } from '../settings.svelte';
 import { hasPain, isOffDay } from '../notes/tags';
 import { groupEntries } from '../workout/entries';
 import { workoutMinutes } from '../workout/format';
 import { groupWork } from '../workout/title';
-import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Joint, Limitation, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
+import type { Baseline, BodyRegion, Exercise, ExerciseNote, ExerciseSettings, Joint, Limitation, Machine, Muscle, StallAction, StallRecord, Workout, WorkoutSet } from '../types';
 import { bodyLoad, keptTrainingUntil, type BodyLoad } from './balance';
 import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
@@ -24,15 +25,19 @@ import { adjustPoints, entryRanks, learnPositionCost } from './position';
 import { getSameMachine } from './sameMachine';
 import { replacementOptions } from './standIn';
 import { exerciseStatus, type ExerciseStatus } from './status';
-import { atLatestLevel, bodyKg, comparableBefore, isMeasured, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type StrengthPoint } from './strength';
+import { atLatestLevel, bodyKg, comparableBefore, isMeasured, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
-import { calendarWeeks, newBests, weeklyVolume, type CalendarDay, type NewBest, type WeekVolume } from './summary';
+import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, type CalendarDay, type NewBest, type WeekVolume } from './summary';
 
 /** Everything the coach knows about one exercise. */
 export interface ExerciseView {
   exercise: Exercise;
-  /** All sessions, oldest first. */
+  /** The machine everything below reads (src/lib/machines.ts): each machine has its own numbers. */
+  machine: string;
+  /** All sessions on that machine, oldest first. */
   sessions: Session[];
+  /** All sessions on every machine, oldest first: the history as it was done. */
+  allSessions: Session[];
   /** Sessions since the latest machine or gym change, at the latest level. */
   compared: Session[];
   points: StrengthPoint[];
@@ -60,7 +65,45 @@ interface Stored {
   baselines: Map<string, Baseline[]>;
   records: Map<string, StallRecord[]>;
   limitations: Limitation[];
+  machines: Machine[];
+  index: MachineIndex;
 }
+
+/** What a set's machine is read by: the workout's date and gym. */
+type WorkoutInfo = { date: string; gymId?: string; minutes?: number };
+
+/** The key of the machine each set was done on. */
+function machineKeys(rows: WorkoutSet[], exercise: Exercise, workouts: Map<string, WorkoutInfo>, index: MachineIndex): Map<WorkoutSet, string> {
+  return new Map(rows.map((s) => [s, machineOf(s, workouts.get(s.workoutId) ?? { date: s.date }, exercise, index)]));
+}
+
+/**
+ * One machine's rows of an exercise: `wanted`, or the machine of the latest session at the gym the
+ * user trains at now, else that gym's primary machine.
+ */
+function machineRows(
+  rows: WorkoutSet[],
+  exercise: Exercise,
+  workouts: Map<string, WorkoutInfo>,
+  index: MachineIndex,
+  today: string,
+  wanted?: string,
+): { machine: string; rows: WorkoutSet[] } {
+  const keys = machineKeys(rows, exercise, workouts, index);
+  const ordered = [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.entry - b.entry);
+  const gym = currentGym(index.gyms, settings.gymId, today);
+  const machine = wanted ?? defaultMachine(exercise, ordered.map((s) => ({ machine: keys.get(s)! })), gym?.id, index);
+  return { machine, rows: rows.filter((s) => keys.get(s) === machine) };
+}
+
+/** An exercise's rows split by machine. */
+function perMachine(rows: WorkoutSet[], exercise: Exercise, workouts: Map<string, WorkoutInfo>, index: MachineIndex): Map<string, WorkoutSet[]> {
+  const keys = machineKeys(rows, exercise, workouts, index);
+  return group(rows, (s) => keys.get(s)!);
+}
+
+/** A machine's id to store on new sets: none for a primary machine. */
+const storedMachineId = (machine: string, index: MachineIndex) => (!isPrimaryKey(machine) && index.machines.has(machine) ? machine : undefined);
 
 function group<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
   const groups = new Map<string, T[]>();
@@ -125,7 +168,7 @@ const elsewhere = (sets: WorkoutSet[], exercises: Map<string, Exercise>): Elsewh
 
 function buildView(
   exercise: Exercise,
-  sessions: Session[],
+  { machine, sessions, allSessions = sessions }: { machine: string; sessions: Session[]; allSessions?: Session[] },
   stored: Stored,
   today: string,
   training: Training,
@@ -141,7 +184,8 @@ function buildView(
   const points = strengthPoints(compared, exercise.load, body);
   const ignoreFall = getSameMachine().has(exercise.id);
   const { positionCost, perWeek, expectedGapDays } = training;
-  const restartedOn = restartDate(sessions, baselines);
+  // History on another machine before the latest change still makes this a restart, not a start.
+  const restartedOn = restartDate(allSessions, baselines);
   const status = exerciseStatus(points, { today, goal: setting?.goal, ignoreFall, positionCost, expectedGapDays, restartedOn });
   const latest = compared[compared.length - 1];
   const keptUntil = latest && keptTrainingUntil(exercise, others.work, latest.date, today, others.exercises);
@@ -160,28 +204,32 @@ function buildView(
     // Paused but added by hand is the user's call, and it gets the same care as a careful one.
     careful: limit?.joint,
   });
-  return { exercise, sessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays };
+  return { exercise, machine, sessions, allSessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays };
 }
 
 async function readStored(): Promise<Stored> {
-  const [list, baselines, records, limitations] = await Promise.all([
+  const [list, baselines, records, limitations, gyms, machines] = await Promise.all([
     db.exerciseSettings.toArray(),
     db.baselines.toArray(),
     db.stallRecords.toArray(),
     db.limitations.toArray(),
+    db.gyms.toArray(),
+    db.machines.toArray(),
   ]);
   return {
     settings: new Map(list.map((s) => [s.exerciseId, s])),
     baselines: group(baselines, (b) => b.exerciseId),
     records: group(records, (r) => r.exerciseId),
     limitations,
+    machines,
+    index: machineIndex(gyms, machines),
   };
 }
 
 /** Only sets from finished workouts count, and only the ones actually done. */
-async function finishedSets(): Promise<{ sets: WorkoutSet[]; workouts: Map<string, { date: string; minutes?: number }> }> {
+async function finishedSets(): Promise<{ sets: WorkoutSet[]; workouts: Map<string, WorkoutInfo> }> {
   const finished = await db.workouts.where('status').equals('done').toArray();
-  const workouts = new Map(finished.map((w) => [w.id, { date: w.date, minutes: workoutMinutes(w) ?? undefined }]));
+  const workouts = new Map(finished.map((w) => [w.id, { date: w.date, minutes: workoutMinutes(w) ?? undefined, ...(w.gymId !== undefined && { gymId: w.gymId }) }]));
   const all = await db.sets.toArray();
   return { sets: await effectiveHistory(all.filter((s) => s.done && workouts.has(s.workoutId))), workouts };
 }
@@ -248,7 +296,7 @@ export async function sometimesExercises(): Promise<Exercise[]> {
 }
 
 /** Finished workouts in date order, as the rotation sees them. */
-function toRotation(sets: WorkoutSet[], workouts: Map<string, { date: string; minutes?: number }>): RotationWorkout[] {
+function toRotation(sets: WorkoutSet[], workouts: Map<string, WorkoutInfo>): RotationWorkout[] {
   const perWorkout = group(sets, (s) => s.workoutId);
   const rotation: RotationWorkout[] = [];
   for (const [id, workout] of workouts) {
@@ -281,13 +329,15 @@ function loadHabits(workouts: number): Promise<Habits> {
 }
 
 async function learnHabits(): Promise<Habits> {
-  const [{ sets, workouts }, exercises] = await Promise.all([finishedSets(), exerciseMap()]);
+  const [{ sets, workouts }, exercises, index] = await Promise.all([finishedSets(), exerciseMap(), loadMachineIndex()]);
   const ranks = entryRanks(sets);
   const body = bodyKg(settings.bodyWeightKg);
   const points: StrengthPoint[][] = [];
   for (const [id, rows] of group(sets, (s) => s.exerciseId)) {
     const exercise = exercises.get(id);
-    if (exercise) points.push(strengthPoints(toSessions(rows, ranks), exercise.load, body));
+    if (!exercise) continue;
+    // Each machine has its own numbers, so a lighter machine isn't a later position.
+    for (const own of perMachine(rows, exercise, workouts, index).values()) points.push(strengthPoints(toSessions(own, ranks), exercise.load, body));
   }
   return {
     positionCost: learnPositionCost(points),
@@ -349,31 +399,90 @@ export async function loadPriorWork(exerciseId: string, workoutId: string, entry
   };
 }
 
-/** One exercise, for its page, or for a place in a workout when `position` is given. */
-export async function loadExerciseView(id: string, position?: number): Promise<ExerciseView | null> {
+/**
+ * One exercise, for its page, or for a place in a workout when `position` is given. `machine` is
+ * the machine to read (src/lib/machines.ts); by default the one of the latest session at the gym
+ * the user trains at now.
+ */
+export async function loadExerciseView(id: string, position?: number, machine?: string): Promise<ExerciseView | null> {
   const exercise = catalogExercise(id) ?? (await db.customExercises.get(id));
   if (!exercise) return null;
   const [rows, finished, stored, training, notes, exercises] = await Promise.all([
     db.sets.where('exerciseId').equals(id).toArray(),
-    db.workouts.where('status').equals('done').primaryKeys(),
+    db.workouts.where('status').equals('done').toArray(),
     readStored(),
     loadTraining(),
     db.exerciseNotes.where('exerciseId').equals(id).toArray(),
     exerciseMap(),
   ]);
-  const done = new Set(finished);
-  const own = await effectiveHistory(rows.filter((s) => s.done && done.has(s.workoutId)));
+  const workouts = new Map(finished.map((w) => [w.id, w]));
+  const own = await effectiveHistory(rows.filter((s) => s.done && workouts.has(s.workoutId)));
   // Positions and earlier work depend on the other exercises in those workouts.
   const around = await db.sets.where('workoutId').anyOf([...new Set(own.map((s) => s.workoutId))]).toArray();
   const surroundings = { perWorkout: group(around, (s) => s.workoutId), exercises, body: bodyKg(settings.bodyWeightKg) };
-  const sessions = toSessions(own, entryRanks(around), noteIndex(notes), surroundings);
-  const prior = position === undefined ? null : await plannedPriorWork(exercise, position, exercises);
+  const ranks = entryRanks(around);
+  const noted = noteIndex(notes);
   const today = toISODate();
+  const mine = machineRows(own, exercise, workouts, stored.index, today, machine);
+  const sessions = toSessions(mine.rows, ranks, noted, surroundings);
+  const allSessions = mine.rows.length === own.length ? sessions : toSessions(own, ranks, noted, surroundings);
+  const prior = position === undefined ? null : await plannedPriorWork(exercise, position, exercises);
   const latest = sessions[sessions.length - 1];
   // Reading everything is only worth it when this exercise has been away.
   const away = !!latest && daysBetween(latest.date, today) >= BREAK_MIN_DAYS;
   const others = elsewhere(away ? (await finishedSets()).sets : [], exercises);
-  return buildView(exercise, sessions, stored, today, training, others, position, prior);
+  return buildView(exercise, { machine: mine.machine, sessions, allSessions }, stored, today, training, others, position, prior);
+}
+
+/** One machine of an exercise, for the list on its page: its gym, sessions and heaviest set. */
+export type MachineHistory = MachineSummary<SessionSet>;
+
+/** Every machine an exercise was done on, with its sessions. */
+export async function loadMachineHistories(id: string): Promise<MachineHistory[]> {
+  const exercise = catalogExercise(id) ?? (await db.customExercises.get(id));
+  if (!exercise) return [];
+  const [rows, finished, stored] = await Promise.all([
+    db.sets.where('exerciseId').equals(id).toArray(),
+    db.workouts.where('status').equals('done').toArray(),
+    readStored(),
+  ]);
+  const workouts = new Map(finished.map((w) => [w.id, w]));
+  const own = await effectiveHistory(rows.filter((s) => s.done && workouts.has(s.workoutId)));
+  return machineHistories(exercise, own, workouts, stored.index, stored.baselines.get(id) ?? []);
+}
+
+/**
+ * Each machine's sessions and best. A machine's records restart at the latest change inside its
+ * own sessions, so a gym left before a later change keeps its best.
+ */
+export function machineHistories(
+  exercise: Exercise,
+  own: WorkoutSet[],
+  workouts: Map<string, WorkoutInfo>,
+  index: MachineIndex,
+  baselines: Baseline[],
+): MachineHistory[] {
+  const ranks = entryRanks(own);
+  return [...perMachine(own, exercise, workouts, index)].map(([machine, list]) => {
+    const sessions = toSessions(list, ranks);
+    const row = index.machines.get(machine);
+    const latest = list.reduce((a, b) => (b.date > a.date ? b : a));
+    const gymId = row && !row.primary ? row.gymId : (gymOfKey(machine) ?? gymOfWorkout(workouts.get(latest.workoutId), index));
+    const lastDate = sessions.at(-1)?.date;
+    const inside = baselines.filter((b) => lastDate !== undefined && b.date <= lastDate);
+    const best = exerciseRecords(atLatestLevel(sinceBaseline(sessions, inside)), exercise.load, 0).heaviest;
+    return { machine, ...(gymId !== undefined && { gymId }), sessions: sessions.length, best, ...(lastDate && { lastDate }) };
+  });
+}
+
+/** The gym in a primary machine's key, when it has one. */
+function gymOfKey(machine: string): string | undefined {
+  const at = machine.indexOf(':');
+  return at >= 0 && machine.slice(at + 1) ? machine.slice(at + 1) : undefined;
+}
+
+function gymOfWorkout(workout: WorkoutInfo | undefined, index: MachineIndex): string | undefined {
+  return workout ? currentGym(index.gyms, workout.gymId ?? '', workout.date)?.id : undefined;
 }
 
 export interface ProgressData {
@@ -407,12 +516,24 @@ export async function loadProgress(): Promise<ProgressData> {
   const around = { perWorkout: group(sets, (s) => s.workoutId), exercises, body };
   const others = elsewhere(sets, exercises);
   const views: ExerciseView[] = [];
+  const machineBests: (NewBest & { exercise: Exercise })[] = [];
   for (const [id, rows] of group(sets, (s) => s.exerciseId)) {
     const exercise = exercises.get(id);
-    if (exercise) views.push(buildView(exercise, toSessions(rows, ranks, noted, around), stored, today, training, others));
+    if (!exercise) continue;
+    const mine = machineRows(rows, exercise, workouts, stored.index, today);
+    const sessions = toSessions(mine.rows, ranks, noted, around);
+    const allSessions = mine.rows.length === rows.length ? sessions : toSessions(rows, ranks, noted, around);
+    views.push(buildView(exercise, { machine: mine.machine, sessions, allSessions }, stored, today, training, others));
+    // A new best is one on its own machine, on any of them.
+    for (const [machine, own] of perMachine(rows, exercise, workouts, stored.index)) {
+      if (machine === mine.machine) continue;
+      const compared = atLatestLevel(sinceBaseline(toSessions(own, ranks), stored.baselines.get(id) ?? []));
+      machineBests.push(...newBests(compared, exercise.load, body).map((b) => ({ ...b, exercise })));
+    }
   }
   const allBests = views
     .flatMap((v) => newBests(v.compared, v.exercise.load, body).map((b) => ({ ...b, exercise: v.exercise })))
+    .concat(machineBests)
     .sort((a, b) => b.date.localeCompare(a.date));
   const work = sets.filter((s) => s.kind === 'work');
   const perDate = group(work, (s) => s.date);
@@ -479,7 +600,7 @@ export interface WorkoutSummary {
 export async function loadWorkoutSummary(id: string): Promise<WorkoutSummary | null> {
   const workout = await db.workouts.get(id);
   if (workout?.status !== 'done') return null;
-  const [{ sets: finished }, stored, notes, exercises, { positionCost }] = await Promise.all([
+  const [{ sets: finished, workouts }, stored, notes, exercises, { positionCost }] = await Promise.all([
     finishedSets(),
     readStored(),
     db.exerciseNotes.where('workoutId').equals(id).toArray(),
@@ -495,8 +616,12 @@ export async function loadWorkoutSummary(id: string): Promise<WorkoutSummary | n
       const exercise = exercises.get(exerciseId);
       const offDay = isOffDay(notes.filter((n) => n.exerciseId === exerciseId), settings.customTags);
       const row = { exerciseId, entry, exercise, sets, comparison: null, first: false, restarted: false, offDay };
-      const last = await lastPerformance(exerciseId, { before: workout.date, excludeWorkoutId: id });
-      if (!last) return { ...row, first: true };
+      // Each machine has its own numbers: a session on another machine is a restart, not a comparison.
+      const machine = exercise && machineOf(sets[0], workout, exercise, stored.index);
+      const last = await lastPerformance(exerciseId, { before: workout.date, excludeWorkoutId: id, machine });
+      const anyBefore = last ?? (machine === undefined ? null : await lastPerformance(exerciseId, { before: workout.date, excludeWorkoutId: id }));
+      if (!anyBefore) return { ...row, first: true };
+      if (!last) return { ...row, restarted: true };
       if (!comparableBefore<{ date: string }>(workout, last, stored.baselines.get(exerciseId) ?? [])) return { ...row, restarted: true };
       const work = sets.filter((s) => s.kind === 'work');
       const before = pairSets(work, last.sets).filter((s) => s !== undefined);
@@ -520,8 +645,14 @@ export async function loadWorkoutSummary(id: string): Promise<WorkoutSummary | n
   const bests = [...new Set(entries.map((e) => e.exerciseId))].flatMap((exerciseId) => {
     const exercise = exercises.get(exerciseId);
     if (!exercise) return [];
-    const compared = atLatestLevel(sinceBaseline(toSessions(perExercise.get(exerciseId) ?? [], ranks), stored.baselines.get(exerciseId) ?? []));
-    return newBests(compared, exercise.load, body).filter((b) => b.workoutId === id).map((b) => ({ ...b, exercise }));
+    // A best on its own machine, for each machine the exercise was on today.
+    const machines = perMachine(perExercise.get(exerciseId) ?? [], exercise, workouts, stored.index);
+    const today = new Set(sets.filter((s) => s.exerciseId === exerciseId).map((s) => machineOf(s, workout, exercise, stored.index)));
+    return [...machines].flatMap(([machine, rows]) => {
+      if (!today.has(machine)) return [];
+      const compared = atLatestLevel(sinceBaseline(toSessions(rows, ranks), stored.baselines.get(exerciseId) ?? []));
+      return newBests(compared, exercise.load, body).filter((b) => b.workoutId === id).map((b) => ({ ...b, exercise }));
+    });
   });
   return {
     workout,
@@ -547,7 +678,7 @@ export interface NextWorkout {
   /** The muscles in it that this type's days usually train too. */
   partners: Muscle[];
   /** `careful`: a limitation asks for care with this joint, for the joint mark. */
-  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint }[];
+  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint; machineId?: string }[];
   /** How this week is going against the user's usual number of workouts. */
   week: WeekProgress;
   /** Why this type, when the rotation chose between several. */
@@ -616,7 +747,13 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     if (!exercise) continue;
     const position = list.length + 1;
     const prior = priorWork(exercise, planned, position, exercises, body);
-    const view = buildView(exercise, toSessions(perExercise.get(id) ?? [], ranks, noted, around), stored, today, training, others, position, prior);
+    // The machine last used at the gym the user trains at now, which the workout then starts on.
+    const rows = perExercise.get(id) ?? [];
+    const mine = machineRows(rows, exercise, workouts, stored.index, today);
+    const sessions = toSessions(mine.rows, ranks, noted, around);
+    const allSessions = mine.rows.length === rows.length ? sessions : toSessions(rows, ranks, noted, around);
+    const view = buildView(exercise, { machine: mine.machine, sessions, allSessions }, stored, today, training, others, position, prior);
+    const machineId = storedMachineId(mine.machine, stored.index);
     const usual = view.suggestion?.sets ?? [];
     const more = plan.extraSets.find((e) => e.exerciseId === id);
     const last = usual.filter((set) => set.kind === 'work').at(-1);
@@ -624,7 +761,7 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     const careful = limits.careful.get(id);
     const sets = more && last && !careful && takesMore(view.suggestion!) ? [...usual, { ...last, extra: true }] : usual;
     if (sets !== usual) extraSets.push({ exercise, region: more!.region });
-    list.push({ exercise, sets, suggestion: view.suggestion, ...(careful && { careful }) });
+    list.push({ exercise, sets, suggestion: view.suggestion, ...(careful && { careful }), ...(machineId && { machineId }) });
     planned.push(...sets.map((set) => ({ ...set, exerciseId: id, entry: position })));
   }
   const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: namingSets(e.sets) })));

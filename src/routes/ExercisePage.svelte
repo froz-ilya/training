@@ -4,6 +4,7 @@
   import Skeleton from '../components/Skeleton.svelte';
   import ExercisePhotoCard from '../components/exercises/ExercisePhotoCard.svelte';
   import MuscleCard from '../components/exercises/MuscleCard.svelte';
+  import MachineList from '../components/exercises/MachineList.svelte';
   import PlateauOptions from '../components/coach/PlateauOptions.svelte';
   import SetSuggestion from '../components/coach/SetSuggestion.svelte';
   import StatusChip from '../components/coach/StatusChip.svelte';
@@ -12,6 +13,7 @@
   import {
     addBaseline,
     loadExerciseView,
+    loadMachineHistories,
     removeBaseline,
     saveExerciseSettings,
     syncStallOutcomes,
@@ -28,13 +30,15 @@
   import { fmtKg, fmtSeconds, fmtSet, statusText } from '../lib/coach/text';
   import { fmtDate } from '../lib/dates';
   import { db } from '../lib/db/schema';
+  import { moveToNewMachine, saveMachineSetting, undoMachineMove } from '../lib/db/repo';
+  import { isPrimaryKey, keyOf, settingOf } from '../lib/machines';
   import { nameOf } from '../lib/exercises.svelte';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
   import { route } from '../lib/router.svelte';
   import { settings } from '../lib/settings.svelte';
   import { activeLimitations } from '../lib/limitations';
-  import { confirmAction } from '../lib/ui/dialogs.svelte';
+  import { confirmAction, showToast } from '../lib/ui/dialogs.svelte';
   import { openLimitation } from '../lib/ui/limitSheet.svelte';
   import type { Lang } from '../lib/types';
 
@@ -44,7 +48,12 @@
   const LANGUAGE_NAMES: Record<Lang, string> = { en: 'English', de: 'Deutsch', ru: 'Русский' };
 
   const id = route.parts[1] ?? '';
-  const data = live(() => loadExerciseView(id));
+  /** The machine picked in the list below; none = the one last used at the current gym. */
+  let picked = $state<string | undefined>(undefined);
+  const data = live((machine) => loadExerciseView(id, undefined, machine), () => picked);
+  const histories = live(() => loadMachineHistories(id));
+  const machineRows = live(() => db.machines.where('exerciseId').equals(id).toArray());
+  const gyms = live(() => db.gyms.toArray());
   const weighIns = live(() => db.bodyWeights.orderBy('date').toArray());
   const limitations = live(() => activeLimitations());
   onMount(() => void syncStallOutcomes());
@@ -54,6 +63,11 @@
   let answered = $state(false);
 
   const view = $derived(data.value ?? null);
+  /** The row of the machine shown, when it has one. */
+  const shownRow = $derived(view ? machineRows.value?.find((m) => keyOf(m, view.exercise) === view.machine) : undefined);
+  /** The setting of the machine shown: the primary machine's is the exercise's own field, unless its row has one. */
+  const shownSetting = $derived(view ? settingOf({ row: shownRow, primary: isPrimaryKey(view.machine) }, view.setting?.machineSetting) : undefined);
+
   const body = $derived(bodyKg(settings.bodyWeightKg));
   /** The chart and records read each session at what the user weighed that day. */
   const bodyOn = (date: string) => weightOn(weighIns.value ?? [], date) ?? body;
@@ -84,12 +98,12 @@
   /** Records follow what's compared: another level or machine isn't the same number. */
   const records = $derived(view ? exerciseRecords(view.compared, view.exercise.load, bodyOn) : null);
   /** The heading explains the numbers once, so the table doesn't repeat kg in every cell. */
-  const showUnit = $derived(!isTime && !!view?.sessions.some((s) => s.sets.some((set) => set.weightKg > 0)));
+  const showUnit = $derived(!isTime && !!view?.allSessions.some((s) => s.sets.some((set) => set.weightKg > 0)));
   const range = $derived(view ? repRange(view.exercise, view.setting, view.compared) : null);
   const autoStep = $derived(view ? weightStep(view.exercise, view.compared) : 0);
   const lastChart = $derived(chartPoints[chartPoints.length - 1]);
   /** A bodyweight exercise has no machine to set, unless the user already noted something here. */
-  const showMachine = $derived(view?.exercise.equipment !== 'bodyweight' || !!view?.setting?.machineSetting);
+  const showMachine = $derived(view?.exercise.equipment !== 'bodyweight' || !!shownSetting);
   const formatValue = (value: number) => (isTime ? fmtSeconds(value) : fmtNumber(Math.round(value)));
   /** Don't suggest wins, whatever else a row holds. */
   const suggesting = $derived(view?.setting?.avoid ? 'no' : view?.setting?.sometimes ? 'sometimes' : 'yes');
@@ -99,6 +113,30 @@
     if (await confirmAction({ title: t('exercise.change.confirm'), message: t('exercise.change.text') })) {
       await addBaseline(view.exercise.id);
     }
+  }
+
+  function saveSetting(value: string) {
+    if (view) void saveMachineSetting(view.exercise.id, shownRow?.gymId, shownRow?.id, value);
+  }
+
+  /** "Yes, another machine": the sessions since the fall move to a new machine, after asking. */
+  async function anotherMachine() {
+    const from = view?.status.fallDate;
+    if (!view || !from) return;
+    const ok = await confirmAction({
+      title: t('coach.machine.otherConfirm'),
+      message: t('coach.machine.otherText', { date: fmtDate(from) }),
+      confirmLabel: t('coach.machine.otherMove'),
+    });
+    if (!ok) return;
+    const shown = view.machine;
+    const move = await moveToNewMachine(view.exercise.id, shown, from);
+    if (!move) return;
+    picked = move.machineId;
+    showToast(t('coach.machine.otherDone'), {
+      actionLabel: t('common.undo'),
+      onAction: () => void undoMachineMove(move).then(() => (picked = shown)),
+    });
   }
 
   function sameMachine() {
@@ -152,7 +190,7 @@
       </div>
     {/if}
 
-    {#if view.sessions.length}
+    {#if view.allSessions.length}
       <div class="card status">
         <StatusChip state={view.status.state} asking={view.status.maybeMachineChange && !answered} />
         <p class="small">{statusText(view.status, view.compared.length)}</p>
@@ -161,6 +199,7 @@
             <b>{t('coach.machine.title')}</b>
             <p class="muted small">{t('coach.machine.text')}</p>
             <div class="row">
+              <button class="btn" onclick={anotherMachine}>{t('coach.machine.other')}</button>
               <button class="btn" onclick={restart}>{t('coach.machine.yes')}</button>
               <button class="btn btn-ghost" onclick={sameMachine}>{t('coach.machine.no')}</button>
             </div>
@@ -169,10 +208,20 @@
       </div>
 
       {#if view.suggestion}
-        <div class="section"><div class="card"><SetSuggestion exerciseId={view.exercise.id} /></div></div>
+        <div class="section"><div class="card"><SetSuggestion exerciseId={view.exercise.id} machine={view.machine} /></div></div>
       {/if}
 
       {#if needsOptions(view.status)}<PlateauOptions {view} />{/if}
+
+      <MachineList
+        exercise={view.exercise}
+        histories={histories.value ?? []}
+        rows={machineRows.value ?? []}
+        gyms={gyms.value ?? []}
+        machineSetting={view.setting?.machineSetting}
+        shown={view.machine}
+        onpick={(key) => (picked = key)}
+      />
 
       <div class="section">
         <div class="section-title">{t('exercise.chart')}</div>
@@ -236,10 +285,10 @@
           {t('exercise.recent')}
           {#if showUnit}<span class="unit">{t('exercise.recent.unit')}</span>{/if}
         </div>
-        <SessionTable sessions={view.sessions} load={view.exercise.load} baselines={view.baselines} limit={showAll ? undefined : RECENT} />
-        {#if !showAll && view.sessions.length > RECENT}
+        <SessionTable sessions={view.allSessions} load={view.exercise.load} baselines={view.baselines} limit={showAll ? undefined : RECENT} />
+        {#if !showAll && view.allSessions.length > RECENT}
           <button class="btn btn-ghost btn-block more" onclick={() => (showAll = true)}>
-            {t('exercise.all', { n: view.sessions.length })}
+            {t('exercise.all', { n: view.allSessions.length })}
           </button>
         {/if}
       </div>
@@ -255,8 +304,8 @@
               id="machine"
               class="input"
               placeholder={t('exercise.setting.machineHint')}
-              value={view.setting?.machineSetting ?? ''}
-              onchange={(e) => view && saveExerciseSettings(view.exercise.id, { machineSetting: e.currentTarget.value.trim() || undefined })}
+              value={shownSetting ?? ''}
+              onchange={(e) => saveSetting(e.currentTarget.value)}
             />
           </div>
         {/if}

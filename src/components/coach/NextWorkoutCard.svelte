@@ -3,7 +3,8 @@
   import type { BodyRegion, Exercise, Joint } from '../../lib/types';
 
   export interface WorkoutDraft {
-    exercises: { exerciseId: string; sets: SetPlan[] }[];
+    /** `machineId`: the machine the numbers are for, when it isn't the primary one. */
+    exercises: { exerciseId: string; sets: SetPlan[]; machineId?: string }[];
   }
 </script>
 
@@ -60,7 +61,9 @@
   const FIRST_SETS: SetPlan[] = [{ kind: 'work', weightKg: 0, reps: 0 }];
 
   function draft(plan: NextWorkout): WorkoutDraft {
-    return { exercises: plan.exercises.map((e) => ({ exerciseId: e.exercise.id, sets: e.sets.length ? e.sets : FIRST_SETS })) };
+    return {
+      exercises: plan.exercises.map((e) => ({ exerciseId: e.exercise.id, sets: e.sets.length ? e.sets : FIRST_SETS, ...(e.machineId && { machineId: e.machineId }) })),
+    };
   }
 
   const TYPE_REASON_KEYS = {

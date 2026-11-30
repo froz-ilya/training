@@ -355,13 +355,51 @@ drawing and names in three languages.
 
 ### Machines in comparisons
 
-`machineOf(set, workout)` = `set.machineId` ?? the primary machine of (gym of workout, exercise),
-which is a fixed key even before any machine row exists. `buildView()` and everything it feeds
-(status, suggestion, records, chart, logger marks, summary's `compareExercise()` and `newBests()`)
-read only the sessions of today's machine. Muscles, the rotation, Focus, the body map and region
-goals keep reading by exercise. Baselines keep restarting comparisons inside a machine's history.
-The "possibly a different machine" question (`maybeMachineChange`) gains an answer "Yes, another
-machine", which creates a machine and moves the sets after the fall to it, after asking.
+`machineOf(set, workout, exercise, index)` (src/lib/machines.ts) = the set's `machineId` when that
+row exists for the exercise, else the primary machine of (gym of workout, exercise). The primary
+machine's key is fixed (`primaryKey()`: `primary:<gymId>` for machine, cable and Smith exercises,
+`primary` for free weights), so it exists before any machine row does; a set on a primary row reads
+as that key too. A device with no machines reads every set as one machine, as before.
+`buildView()` and everything it feeds (status, suggestion, records, chart, logger marks, summary's
+`compareExercise()` and `newBests()`) read only the sessions of one machine. Muscles, the rotation,
+Focus, the body map and region goals keep reading by exercise. Baselines keep restarting
+comparisons inside a machine's history (they stay per exercise).
+
+- **Which machine.** `loadExerciseView(id, position, machine)` reads `machine` when given (the
+  logger passes the card's machine); otherwise `defaultMachine()`: the machine of the latest session
+  at the current gym, else that gym's primary. The next-workout plan uses the same default and
+  carries its `machineId` (none for a primary machine), which `createFromPlan()` stores on the sets.
+  Progress shows each exercise at its default machine; its new bests come from every machine.
+- **Current gym** (until step 2.4 adds a way to pick one): `currentGym()` = `settings.gymId` when it
+  names a gym, else the latest gym by `since` on or before today, else the implicit gym. A new
+  workout stores `gymId` only when `settings.gymId` is set; otherwise it reads by date, which gives
+  the same gym.
+- **A machine needs a gym row.** Adding one where the workout's gym is the implicit gym first
+  creates that gym (`name: ''`, `since` = the first workout's date), so all history the implicit gym
+  covered stays together (`gymFor()`, src/lib/db/repo.ts).
+- **Logger.** Last time is read per card and machine (`lastPerformance(id, { machine })`). A new card
+  (`addExercise()`, `replaceExercise()`) starts on the machine of the latest session at the
+  workout's gym, with that session's numbers; a machine, cable or Smith exercise never done at this
+  gym starts with one empty set. `addSet()` and `applyPlan()` keep the card's `machineId`.
+  `setEntryMachine()` switches a card: with nothing done, its open sets (same ids) take last time on
+  that machine, or keep their reps with no weight on a machine never used, since there's no guess;
+  with sets done, they only move. `addMachineToEntry()` adds "Machine N" at the workout's gym and
+  switches to it.
+- **Summary.** A card on a machine with no earlier session, while the exercise has one on another
+  machine, is `restarted`, as across a baseline; `first` only when the exercise has none at all.
+- **Setting.** The primary machine's setting is `row.setting ?? exerciseSettings.machineSetting`
+  (`settingOf()`); `saveMachineSetting()` writes `machineSetting` for it and clears the row's own.
+  Renaming the primary machine creates its row (`primary: true`); an empty name goes back to
+  "Machine N" (`gym.machine.n`: the primary is 1, the others follow by `createdAt`).
+- **"Yes, another machine"**: `ExerciseStatus.fallDate` is the first session after the fall;
+  `moveToNewMachine()` creates a machine at the gym of that session and sets `machineId` on every
+  set of the exercise on the shown machine from that date on, after the user confirms. Nothing is
+  deleted, and Undo on the toast (`undoMachineMove()`) puts each set back on its machine.
+- **Restarted, not new.** `restartedOn` reads the history on every machine: sessions on another
+  machine before the latest change still make it a restart.
+- With gyms made from gym-change baselines, a machine exercise's history now splits at those dates.
+  Comparisons already restarted there, so status, suggestions and records don't change; the exercise
+  page lists the old gym's machine with its own sessions, and its session table still shows all.
 
 ### Weight cap
 
@@ -399,10 +437,22 @@ machine", which creates a machine and moves the sets after the fall to it, after
 
 - Зал и оборудование: from Settings and from the gym chip on Today. Checklist one card per gear
   type, three-way answer, dumbbell weight. List of exercises marked missing, each removable.
-- Тренировка: хват и тренажёр: machine chip and sheet (pick, add, rename, setting). Grip chips join
-  in phase 3.
+- Тренировка: хват и тренажёр: machine chip on the exercise card, which opens in place (step 2.2,
+  src/components/workout/MachinePicker.svelte): the machines of the exercise at the workout's gym,
+  "Another machine", then rename and setting for the one in use. The chip shows on machine, cable
+  and Smith exercises, and on any exercise with more than one machine; the others keep the plain
+  setting link. Grip chips join in phase 3.
+- Exercise page: "Machines" lists, per gym where the exercise was done (the current gym first, then
+  newest first), its machines with name, setting, sessions and heaviest set (`machineList()`,
+  src/lib/machines.ts; src/components/exercises/MachineList.svelte). Sets with no `machineId` count
+  for the primary machine of the gym their date falls in, and a machine's best restarts only at a
+  change inside its own sessions. `machineSetting` shows only on the current gym's primary machine;
+  a new machine with no sessions shows only at the current gym. Tapping one shows its numbers on
+  the page. Shown only with more than one machine. The question after a fall gains
+  "Yes, another machine".
 - Потолок тренажёра: the sheet above, then the cap options.
-- i18n area: new src/lib/i18n/messages/gym.ts (gyms, gear names, machines, "Machine {n}", cap). New
+- i18n area: new src/lib/i18n/messages/gym.ts (gyms, gear names, machines, "Machine {n}", cap);
+  step 2.2 adds the machine keys, and `coach.machine.other*` in coach.ts. New
   reasons `'atMax'` and status `'atMax'` in coach.ts.
 
 ### Tests
@@ -420,6 +470,11 @@ machine", which creates a machine and moves the sets after the fall to it, after
   - drops bad `maxKg`, `machineId`, `workSets`; keeps a `machineId` pointing at no machine;
   - importing twice adds each gym and machine once.
 - gyms.test.ts (step 2.1): `gymOf()` by date and by `gymId`; `gymsFromBaselines()`.
+- machines.test.ts and db/machines.test.ts (step 2.2): one machine for a device with none; machine
+  exercises split by gym, free weights don't; last time, status, suggestion and summary per machine;
+  a new machine has no suggestion; a card starts on the machine last used and switches with no
+  guessed weight; the primary setting stays in `machineSetting`; "Yes, another machine" moves the
+  sets from the fall on.
 - gym.test.ts: the availability order; free weights share history across gyms; machine exercises
   don't.
 - suggest/status tests: never above `maxKg`; `'atMax'` instead of `'stalled'`; reps at the cap count

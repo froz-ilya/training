@@ -17,6 +17,8 @@ export interface ExerciseStatus {
   daysSinceLast: number | null;
   /** Numbers fell sharply and stayed there: possibly a different machine, so ask. */
   maybeMachineChange: boolean;
+  /** The first session after that fall, which "Yes, another machine" moves on from. */
+  fallDate?: string;
   /** The latest progress was across the sets, with no new best estimate. */
   acrossSets?: boolean;
   /** Climbing clearly, with no new best yet: on the way back towards an older one. */
@@ -153,6 +155,7 @@ export function exerciseStatus(rawPoints: StrengthPoint[], options: StatusOption
   const allPoints = countedPoints(adjusted);
   const fall = ignoreFall ? -1 : findFall(allPoints);
   const maybeMachineChange = fall >= 0;
+  const fallen = maybeMachineChange ? { fallDate: allPoints[fall].date } : {};
   // Until the user answers, the sessions before a possible machine change aren't compared.
   const comparable = maybeMachineChange ? allPoints.slice(fall) : allPoints;
   const recentPoints = comparable.filter((p) => daysBetween(p.date, today) <= COMPARE_DAYS);
@@ -160,7 +163,7 @@ export function exerciseStatus(rawPoints: StrengthPoint[], options: StatusOption
   // Someone with history before a change isn't new. Sessions before it stay out of the comparison.
   const restarted = restartedOn && points.length < MIN_POINTS ? { restartedOn } : {};
   const early: ExerciseState = restartedOn ? 'returning' : 'new';
-  const empty = { best: 0, bestDate: null, sessionsSinceBest: 0, weeksSinceBest: 0, daysSinceLast: null, maybeMachineChange, ...restarted };
+  const empty = { best: 0, bestDate: null, sessionsSinceBest: 0, weeksSinceBest: 0, daysSinceLast: null, maybeMachineChange, ...fallen, ...restarted };
   if (!points.length) return { state: early, ...empty };
 
   const index = bestIndex(points);
@@ -171,7 +174,7 @@ export function exerciseStatus(rawPoints: StrengthPoint[], options: StatusOption
   const weeksSinceBest = daysBetween(points[progress].date, last.date) / 7;
   // An off day is still a day in the gym, so it counts here even though it isn't compared.
   const daysSinceLast = daysBetween(rawPoints[rawPoints.length - 1].date, today);
-  const base = { best: best.value, bestDate: best.date, sessionsSinceBest, weeksSinceBest, daysSinceLast, maybeMachineChange, ...restarted };
+  const base = { best: best.value, bestDate: best.date, sessionsSinceBest, weeksSinceBest, daysSinceLast, maybeMachineChange, ...fallen, ...restarted };
 
   const after = (state: ExerciseState): ExerciseStatus => ({ state, ...base });
   const usualGap = Math.max(typicalGap(points.map((p) => p.date)), expectedGapDays);

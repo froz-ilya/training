@@ -11,6 +11,7 @@
   import NoteSheet, { type NoteTarget } from '../components/notes/NoteSheet.svelte';
   import SetDock from '../components/workout/SetDock.svelte';
   import { stepFor } from '../components/workout/display';
+  import type { MachineInfo } from '../components/workout/MachinePicker.svelte';
   import { pairSets } from '../lib/coach/compare';
   import { loadPositionCost } from '../lib/coach/data';
   import { bodyKg } from '../lib/coach/strength';
@@ -18,6 +19,7 @@
   import {
     activeWorkout,
     addExercise,
+    addMachineToEntry,
     addSet,
     applyPlan,
     deleteWorkout,
@@ -28,14 +30,19 @@
     moveExercise,
     removeExercise,
     removeSet,
+    renameMachine,
     repeatWorkout,
     replaceExercise,
-    setMachineSetting,
+    saveMachineSetting,
+    setEntryMachine,
     startWorkout,
     updateSet,
     updateWorkout,
+    workoutGymRow,
     type Performance,
   } from '../lib/db/repo';
+  import { gymOf } from '../lib/gyms';
+  import { machineIndex, machineOf, machinesAt, settingOf, splitsByGym, type MachineChoice } from '../lib/machines';
   import { mainGroups, namingSets } from '../lib/catalog/groups';
   import { db } from '../lib/db/schema';
   import { isOffDay } from '../lib/notes/tags';
@@ -49,7 +56,7 @@
   import { chooseAction, confirmAction, promptText, showToast, ui, undoToast } from '../lib/ui/dialogs.svelte';
   import { groupEntries, nextOpenSet, type Entry } from '../lib/workout/entries';
   import { workoutTitle } from '../lib/workout/title';
-  import type { WorkoutSet } from '../lib/types';
+  import type { Exercise, ExerciseSettings, WorkoutSet } from '../lib/types';
 
   const id = route.parts[1];
 
@@ -59,16 +66,47 @@
     const rows = await db.sets.where('workoutId').equals(id).toArray();
     const entries = groupEntries(workout.status === 'done' ? await effectiveHistory(rows) : rows);
     const notes = await db.exerciseNotes.where('workoutId').equals(id).toArray();
+    const [gyms, machines] = await Promise.all([db.gyms.toArray(), db.machines.toArray()]);
+    const index = machineIndex(gyms, machines);
+    const gymId = gymOf(workout, gyms)?.id;
     const details = await Promise.all(
-      entries.map(async (entry) => ({
-        entry,
-        exercise: await getExercise(entry.exerciseId),
-        settings: await db.exerciseSettings.get(entry.exerciseId),
-        notes: notes.filter((n) => n.exerciseId === entry.exerciseId),
-      })),
+      entries.map(async (entry) => {
+        const exercise = await getExercise(entry.exerciseId);
+        const settings = await db.exerciseSettings.get(entry.exerciseId);
+        // Each machine has its own numbers, so last time and the suggestion follow the one in use.
+        const machine = exercise && machineOf(entry.sets[0] ?? {}, workout, exercise, index);
+        const here = exercise ? machinesAt(exercise, gymId, machines) : [];
+        // A machine from another gym, in an older workout, is still the one it was done on.
+        const row = machine === undefined ? undefined : index.machines.get(machine);
+        const choices = row && !row.primary && !here.some((c) => c.key === machine) ? [...here, { key: row.id, row, primary: false, number: here.length + 1 }] : here;
+        return {
+          entry,
+          exercise,
+          settings,
+          notes: notes.filter((n) => n.exerciseId === entry.exerciseId),
+          machine,
+          choices,
+          current: choices.find((c) => c.key === machine),
+        };
+      }),
     );
     return { workout, details };
   });
+
+  type Detail = { exercise?: Exercise; settings?: ExerciseSettings; choices: MachineChoice[]; current?: MachineChoice };
+
+  const machineName = (choice: MachineChoice) => choice.row?.name || t('gym.machine.n', { n: choice.number });
+
+  /** The chip for an exercise on a machine, or one with more than one; none for the rest. */
+  function machineInfo({ exercise, settings, choices, current }: Detail, key: string | undefined): MachineInfo | undefined {
+    if (!exercise || !key || !current) return undefined;
+    if (!splitsByGym(exercise) && choices.length < 2 && !current.row?.name) return undefined;
+    const setting = settingOf(current, settings?.machineSetting);
+    const alone = choices.length < 2 && !current.row?.name;
+    const name = machineName(current);
+    const label = alone ? (setting ?? t('gym.machine.chip')) : setting ? t('gym.machine.withSetting', { name, setting }) : name;
+    return { key, label, choices: choices.map((c) => ({ key: c.key, name: machineName(c) })) };
+  }
 
   const workout = $derived(data.value?.workout);
   const details = $derived(data.value?.details ?? []);
@@ -85,17 +123,21 @@
     ),
   );
 
-  /** Last time per exercise; only reloaded when the exercises change, not on every set. */
+  /** Last time per exercise and machine; only reloaded when those change, not on every set. */
   let last = $state<Record<string, Performance | null>>({});
-  const exerciseKey = $derived([...new Set(entries.map((e) => e.exerciseId))].join('|'));
+  const lastKey = (detail: { entry: Entry; machine?: string }) => `${detail.entry.exerciseId}\n${detail.machine ?? ''}`;
+  const exerciseKey = $derived([...new Set(details.map(lastKey))].join('\t'));
   const workoutDate = $derived(workout?.date);
   $effect(() => {
-    const ids = exerciseKey ? exerciseKey.split('|') : [];
+    const keys = exerciseKey ? exerciseKey.split('\t') : [];
     const before = workoutDate;
     if (!before) return;
-    void Promise.all(ids.map(async (ex) => [ex, await lastPerformance(ex, { before, excludeWorkoutId: id })] as const)).then(
-      (rows) => (last = Object.fromEntries(rows)),
-    );
+    void Promise.all(
+      keys.map(async (key) => {
+        const [ex, machine] = key.split('\n');
+        return [key, await lastPerformance(ex, { before, excludeWorkoutId: id, machine: machine || undefined })] as const;
+      }),
+    ).then((rows) => (last = Object.fromEntries(rows)));
   });
 
   /** How much strength each position later usually costs, from this user's own history. */
@@ -127,7 +169,7 @@
   });
 
   function dockProps(set: WorkoutSet, detail: (typeof details)[number]) {
-    const performance = last[detail.entry.exerciseId];
+    const performance = last[lastKey(detail)];
     const work = detail.entry.sets.filter((s) => s.kind === 'work');
     return {
       title: detail.exercise ? nameOf(detail.exercise) : t('workout.unknownExercise'),
@@ -224,15 +266,39 @@
     return save(removeSet(set.id), (snapshot) => undoToast(message, snapshot));
   }
 
-  function editMachine(exerciseId: string, current: string | undefined) {
+  /** The setting of the machine an exercise is on. */
+  function editMachine(detail: (typeof details)[number]) {
+    const { entry, settings, current } = detail;
     void promptText({
       title: t('workout.machineSetting'),
-      value: current ?? '',
+      value: (current ? settingOf(current, settings?.machineSetting) : settings?.machineSetting) ?? '',
       placeholder: t('workout.machinePlaceholder'),
       confirmLabel: t('common.save'),
-    }).then((value) => {
-      if (value !== null) void save(setMachineSetting(exerciseId, value));
+    }).then(async (value) => {
+      if (value === null) return;
+      const gymId = current?.primary ? await workoutGymRow(id) : current?.row?.gymId;
+      void save(saveMachineSetting(entry.exerciseId, gymId, current?.row?.id, value));
     });
+  }
+
+  function renameEntryMachine(detail: (typeof details)[number]) {
+    const { entry, current } = detail;
+    if (!current) return;
+    void promptText({
+      title: t('gym.machine.renameTitle'),
+      value: current.row?.name ?? '',
+      placeholder: t('gym.machine.renamePlaceholder'),
+      confirmLabel: t('common.save'),
+    }).then(async (value) => {
+      if (value === null) return;
+      const gymId = current.row?.gymId ?? (await workoutGymRow(id));
+      void save(renameMachine(entry.exerciseId, gymId, current.primary ? undefined : current.key, value));
+    });
+  }
+
+  function pickMachine(detail: (typeof details)[number], key: string) {
+    const choice = detail.choices.find((c) => c.key === key);
+    if (choice) void save(setEntryMachine(id, detail.entry.entry, choice.primary ? undefined : choice.key));
   }
 
   function exerciseMenu(detail: (typeof details)[number], index: number) {
@@ -240,8 +306,8 @@
     const items: ActionItem[] = [];
     if (index > 0) items.push({ label: t('workout.moveUp'), run: () => save(moveExercise(id, entry.entry, -1)) });
     if (index < details.length - 1) items.push({ label: t('workout.moveDown'), run: () => save(moveExercise(id, entry.entry, 1)) });
-    if (settings?.machineSetting || (exercise && ['machine', 'cable', 'smith'].includes(exercise.equipment))) {
-      items.push({ label: t('workout.machineSetting'), icon: 'edit', run: () => editMachine(entry.exerciseId, settings?.machineSetting) });
+    if (settings?.machineSetting || detail.current?.row?.setting || (exercise && splitsByGym(exercise))) {
+      items.push({ label: t('workout.machineSetting'), icon: 'edit', run: () => editMachine(detail) });
     }
     // Swapping is for what's still to do: logged work stays as it was.
     if (workout?.status !== 'done' && !entry.sets.some((s) => s.done)) {
@@ -369,7 +435,7 @@
             entry={detail.entry}
             exercise={detail.exercise}
             settings={detail.settings}
-            last={last[detail.entry.exerciseId]}
+            last={last[lastKey(detail)]}
             position={index + 1}
             previousName={index > 0 ? nameBefore(index) : null}
             {cost}
@@ -380,7 +446,12 @@
             oncheck={toggleCheck}
             onaddset={() => newSet(detail.entry)}
             onmenu={() => exerciseMenu(detail, index)}
-            onmachine={() => editMachine(detail.entry.exerciseId, detail.settings?.machineSetting)}
+            onmachine={() => editMachine(detail)}
+            machine={machineInfo(detail, detail.machine)}
+            machineKey={detail.machine}
+            onpickmachine={(key) => pickMachine(detail, key)}
+            onaddmachine={() => void save(addMachineToEntry(id, detail.entry.entry))}
+            onrenamemachine={() => renameEntryMachine(detail)}
             onsuggest={workout.status === 'done' ? undefined : (suggestion) => save(applyPlan(workout.id, detail.entry.entry, suggestion.sets))}
             notes={detail.notes}
             offDay={isOffDay(detail.notes, appSettings.customTags)}

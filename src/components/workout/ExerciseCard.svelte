@@ -3,6 +3,7 @@
   import { untrack } from 'svelte';
   import Icon from '../Icon.svelte';
   import SetRow from './SetRow.svelte';
+  import MachinePicker, { type MachineInfo } from './MachinePicker.svelte';
   import NoteChips from '../notes/NoteChips.svelte';
   import SetSuggestion from '../coach/SetSuggestion.svelte';
   import { compareExercise, compareSet, pairSets } from '../../lib/coach/compare';
@@ -34,6 +35,11 @@
     onaddset,
     onmenu,
     onmachine,
+    machine,
+    machineKey,
+    onpickmachine,
+    onaddmachine,
+    onrenamemachine,
     onsuggest,
     notes,
     offDay,
@@ -58,7 +64,15 @@
     oncheck: (set: WorkoutSet) => void;
     onaddset: () => void;
     onmenu: () => void;
+    /** Edits the setting of the machine in use. */
     onmachine: () => void;
+    /** The machine chip and its picker; none for an exercise that isn't on a machine. */
+    machine?: MachineInfo;
+    /** The machine the numbers below are read for (src/lib/machines.ts). */
+    machineKey?: string;
+    onpickmachine?: (key: string) => void;
+    onaddmachine?: () => void;
+    onrenamemachine?: () => void;
     /** Given while the workout can still change: applying fills in the unfinished sets. */
     onsuggest?: (suggestion: Suggestion) => void;
     /** Comments on this exercise in this workout. */
@@ -201,14 +215,17 @@
     {#if last}
       {t('workout.lastDate', { date: lastDate(last.date) })}
     {:else if last === null}
-      {t('workout.firstTime')}
+      {t(machine && machine.choices.length > 1 ? 'gym.machine.firstTime' : 'workout.firstTime')}
     {/if}
     {#if previousName}<span class="sep">·</span> {t('workout.afterExercise', { name: previousName })}{/if}
-    {#if settings?.machineSetting}
+    {#if settings?.machineSetting && !machine}
       <span class="sep">·</span>
       <button type="button" class="machine" onclick={onmachine}>{settings.machineSetting}</button>
     {/if}
   </p>
+  {#if machine && onpickmachine && onaddmachine && onrenamemachine}
+    <MachinePicker {machine} onpick={onpickmachine} onadd={onaddmachine} onrename={onrenamemachine} onsetting={onmachine} />
+  {/if}
   {#if cardNotes.length}
     <div class="card-notes" transition:collapse><NoteChips notes={cardNotes} onedit={() => onnote()} /></div>
   {/if}
@@ -222,8 +239,8 @@
   {/if}
 
   {#if onsuggest}
-    {#key `${entry.exerciseId}:${position}`}
-      <SetSuggestion exerciseId={entry.exerciseId} {position} onapply={onsuggest} />
+    {#key `${entry.exerciseId}:${position}:${machineKey}`}
+      <SetSuggestion exerciseId={entry.exerciseId} {position} machine={machineKey} onapply={onsuggest} />
     {/key}
   {/if}
 

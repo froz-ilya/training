@@ -7,7 +7,9 @@ import { toISODate } from '../dates';
 import { settings } from '../settings.svelte';
 import { groupEntries } from '../workout/entries';
 import { groupWork } from '../workout/title';
-import type { CustomExercise, Exercise, ExerciseNote, Load, Workout, WorkoutSet, WorkoutStatus } from '../types';
+import { gymOf } from '../gyms';
+import { atGym, currentGym, machineIndex, machineOf, primaryKey, type MachineIndex } from '../machines';
+import type { CustomExercise, Exercise, ExerciseNote, Load, Machine, Workout, WorkoutSet, WorkoutStatus } from '../types';
 
 /**
  * Every change is written to IndexedDB as it happens, so closing the app mid-workout loses nothing.
@@ -76,6 +78,9 @@ export async function createWorkout(init: NewWorkout = {}): Promise<string> {
     updatedAt: now,
   };
   if (status === 'active') workout.startedAt = now;
+  // The gym the user picked. With none picked the workout reads by date, which gives the same gym,
+  // and one that points at no gym reads by date too (gymOf()).
+  if (settings.gymId) workout.gymId = settings.gymId;
   await db.workouts.add(workout);
   return workout.id;
 }
@@ -145,14 +150,20 @@ export function repeatWorkout(id: string): Promise<string> {
 
 /** A workout written out in advance, such as the suggested next one. */
 export interface WorkoutPlan {
-  exercises: { exerciseId: string; sets: PlannedSet[] }[];
+  /** `machineId`: the machine the plan was worked out for, when it isn't the primary one. */
+  exercises: { exerciseId: string; sets: PlannedSet[]; machineId?: string }[];
 }
 
 export type PlannedSet = Pick<WorkoutSet, 'kind' | 'weightKg' | 'reps' | 'seconds' | 'level' | 'failure' | 'extra'>;
 
-function planRows(base: Pick<WorkoutSet, 'workoutId' | 'exerciseId' | 'date' | 'entry'>, sets: PlannedSet[]): WorkoutSet[] {
+type RowBase = Pick<WorkoutSet, 'workoutId' | 'exerciseId' | 'date' | 'entry'> & { machineId?: string };
+
+/** The machine a new row is on: none stored for the primary machine. */
+const onMachine = (machineId: string | undefined) => (machineId === undefined ? {} : { machineId });
+
+function planRows({ machineId, ...base }: RowBase, sets: PlannedSet[]): WorkoutSet[] {
   return sets.map((set, order) => {
-    const row: WorkoutSet = { ...base, id: newId(), order, kind: set.kind, weightKg: set.weightKg, reps: set.reps, done: false };
+    const row: WorkoutSet = { ...base, ...onMachine(machineId), id: newId(), order, kind: set.kind, weightKg: set.weightKg, reps: set.reps, done: false };
     if (set.seconds !== undefined) row.seconds = set.seconds;
     if (set.level !== undefined) row.level = set.level;
     if (set.failure) row.failure = true;
@@ -167,7 +178,7 @@ export function createFromPlan(plan: WorkoutPlan, status: 'active' | 'planned'):
     const date = (await db.workouts.get(id))?.date ?? toISODate();
     await db.sets.bulkAdd(
       plan.exercises.flatMap((exercise, entry) =>
-        planRows({ workoutId: id, exerciseId: exercise.exerciseId, date, entry }, exercise.sets),
+        planRows({ workoutId: id, exerciseId: exercise.exerciseId, date, entry, machineId: exercise.machineId }, exercise.sets),
       ),
     );
     return id;
@@ -211,7 +222,7 @@ export function applyPlan(workoutId: string, entry: number, sets: PlannedSet[]):
     // Sets already done count towards the plan: a finished warm-up isn't repeated.
     const left = { warmup: kept.filter((s) => s.kind === 'warmup').length, work: kept.filter((s) => s.kind === 'work').length };
     const remaining = sets.filter((set) => (left[set.kind]-- > 0 ? false : true));
-    const rows = planRows({ workoutId, exerciseId: first.exerciseId, date: first.date, entry }, remaining);
+    const rows = planRows({ workoutId, exerciseId: first.exerciseId, date: first.date, entry, machineId: first.machineId }, remaining);
     const start = Math.max(-1, ...kept.map((s) => s.order)) + 1;
     // Open sets keep their ids, so the rows on screen change in place and a set's comment stays with it.
     const open = { warmup: current.filter((s) => !s.done && s.kind === 'warmup'), work: current.filter((s) => !s.done && s.kind === 'work') };
@@ -234,68 +245,286 @@ export interface Performance {
   sets: WorkoutSet[];
   /** Where the exercise came in that workout, from 1. */
   position: number;
+  /** The machine it was done on (src/lib/machines.ts), when the search asked about machines. */
+  machine?: string;
+}
+
+/** Gyms and machine rows, which machine keys are read against. */
+export async function loadMachineIndex(): Promise<MachineIndex> {
+  const [gyms, machines] = await Promise.all([db.gyms.toArray(), db.machines.toArray()]);
+  return machineIndex(gyms, machines);
+}
+
+async function exerciseById(id: string): Promise<Exercise | undefined> {
+  return catalogExercise(id) ?? (await db.customExercises.get(id));
 }
 
 /**
  * The latest finished workout with this exercise, on or before `before`, read as effectiveHistory()
  * reads it. Planned and active workouts don't count, and `excludeWorkoutId` leaves out the workout
- * being logged.
+ * being logged. `machine` keeps only the sets of that machine, or of the machines it accepts, since
+ * each machine has its own numbers. Inside a transaction, that needs db.gyms, db.machines and
+ * db.customExercises.
  */
 export async function lastPerformance(
   exerciseId: string,
-  { before = '9999-12-31', excludeWorkoutId }: { before?: string; excludeWorkoutId?: string } = {},
+  {
+    before = '9999-12-31',
+    excludeWorkoutId,
+    machine,
+  }: { before?: string; excludeWorkoutId?: string; machine?: string | ((key: string) => boolean) } = {},
 ): Promise<Performance | null> {
   const rows = await db.sets
     .where('[exerciseId+date]')
     .between([exerciseId, Dexie.minKey], [exerciseId, before], true, true)
     .reverse()
     .toArray();
-  const checked = new Map<string, boolean>();
+  const exercise = machine === undefined ? undefined : await exerciseById(exerciseId);
+  const index = exercise ? await loadMachineIndex() : undefined;
+  const wanted = typeof machine === 'string' ? (key: string) => key === machine : machine;
+  const checked = new Set<string>();
   for (const row of rows) {
-    if (row.workoutId === excludeWorkoutId) continue;
-    let finished = checked.get(row.workoutId);
-    if (finished === undefined) {
-      finished = (await db.workouts.get(row.workoutId))?.status === 'done';
-      checked.set(row.workoutId, finished);
+    if (row.workoutId === excludeWorkoutId || checked.has(row.workoutId)) continue;
+    checked.add(row.workoutId);
+    const workout = await db.workouts.get(row.workoutId);
+    if (workout?.status !== 'done') continue;
+    let sets = rows.filter((s) => s.workoutId === row.workoutId);
+    let key: string | undefined;
+    if (exercise && index && wanted) {
+      const keyed = sets.map((s) => [s, machineOf(s, workout, exercise, index)] as const).filter(([, k]) => wanted(k));
+      if (!keyed.length) continue;
+      sets = keyed.map(([s]) => s);
+      key = keyed[0][1];
+      sets = sets.filter((_, i) => keyed[i][1] === key);
     }
-    if (!finished) continue;
-    const sets = rows
-      .filter((s) => s.workoutId === row.workoutId)
-      .sort((a, b) => a.entry - b.entry || a.order - b.order);
+    sets.sort((a, b) => a.entry - b.entry || a.order - b.order);
     const all = await db.sets.where('workoutId').equals(row.workoutId).toArray();
     const order = [...new Set(all.map((s) => s.entry))].sort((x, y) => x - y);
-    return { workoutId: row.workoutId, date: row.date, sets: await effectiveHistory(sets), position: order.indexOf(sets[0].entry) + 1 };
+    const found: Performance = { workoutId: row.workoutId, date: row.date, sets: await effectiveHistory(sets), position: order.indexOf(sets[0].entry) + 1 };
+    return key === undefined ? found : { ...found, machine: key };
   }
   return null;
 }
 
 /** Adds an exercise as a new card, filled in with last time's sets when there are any, leaving out Focus's extras. */
 export function addExercise(workoutId: string, exerciseId: string): Promise<number> {
-  return db.transaction('rw', db.workouts, db.sets, db.customExercises, async () => {
+  return db.transaction('rw', [db.workouts, db.sets, db.customExercises, db.gyms, db.machines], async () => {
     const workout = await db.workouts.get(workoutId);
     if (!workout) throw new Error('No such workout');
     const existing = await db.sets.where('workoutId').equals(workoutId).toArray();
     const entry = Math.max(-1, ...existing.map((s) => s.entry)) + 1;
-    const sets = await startingSets({ workoutId, exerciseId, date: workout.date, entry, done: workout.status === 'done' });
+    const sets = await startingSets(workout, { workoutId, exerciseId, date: workout.date, entry, done: workout.status === 'done' });
     await db.sets.bulkAdd(sets);
     await touch(workoutId);
     return entry;
   });
 }
 
-/** A new exercise's sets: what was done last time, without Focus's extra sets, or one empty set. */
-async function startingSets(base: Pick<WorkoutSet, 'workoutId' | 'exerciseId' | 'date' | 'entry' | 'done'>): Promise<WorkoutSet[]> {
-  const last = await lastPerformance(base.exerciseId, { before: base.date, excludeWorkoutId: base.workoutId });
+/** What a new set keeps from the one it starts from. */
+function copied(from: WorkoutSet, set: WorkoutSet): WorkoutSet {
+  if (from.seconds !== undefined) set.seconds = from.seconds;
+  if (from.level !== undefined) set.level = from.level;
+  if (from.failure) set.failure = true;
+  return set;
+}
+
+/**
+ * A new exercise's sets: what was done last time at this workout's gym, on the machine used then,
+ * without Focus's extra sets, or one empty set.
+ */
+async function startingSets(
+  workout: Pick<Workout, 'date' | 'gymId'>,
+  base: Pick<WorkoutSet, 'workoutId' | 'exerciseId' | 'date' | 'entry' | 'done'>,
+): Promise<WorkoutSet[]> {
+  const exercise = await exerciseById(base.exerciseId);
+  const index = await loadMachineIndex();
+  const gymId = gymOf(workout, index.gyms)?.id;
+  const last = await lastPerformance(base.exerciseId, {
+    before: base.date,
+    excludeWorkoutId: base.workoutId,
+    // An exercise that's gone reads every session, as before machines.
+    machine: exercise ? (key) => atGym(key, exercise, gymId, index) : undefined,
+  });
   const usual = last?.sets.filter((s) => !s.extra) ?? [];
+  const machineId = last?.machine !== undefined && index.machines.has(last.machine) && !index.machines.get(last.machine)!.primary ? last.machine : undefined;
+  const start = { ...base, ...onMachine(machineId) };
   return usual.length
-    ? usual.map((s, order) => {
-        const set: WorkoutSet = { ...base, id: newId(), order, kind: s.kind, weightKg: s.weightKg, reps: s.reps };
-        if (s.seconds !== undefined) set.seconds = s.seconds;
-        if (s.level !== undefined) set.level = s.level;
-        if (s.failure) set.failure = true;
-        return set;
-      })
-    : [{ ...base, id: newId(), order: 0, kind: 'work', weightKg: 0, reps: 0 }];
+    ? usual.map((s, order) => copied(s, { ...start, id: newId(), order, kind: s.kind, weightKg: s.weightKg, reps: s.reps }))
+    : [{ ...start, id: newId(), order: 0, kind: 'work', weightKg: 0, reps: 0 }];
+}
+
+// ---------- Machines ----------
+
+/**
+ * The gym a workout was at, as a row a machine can belong to. With no gym for it yet (the implicit
+ * gym of a device with no gyms, or history before the first gym) this creates that gym, from the
+ * first workout's date, so everything the implicit gym covered stays together.
+ */
+async function gymFor(workout: Pick<Workout, 'date' | 'gymId'>): Promise<string> {
+  const gyms = await db.gyms.toArray();
+  const found = gymOf(workout, gyms);
+  if (found) return found.id;
+  const first = await db.workouts.orderBy('date').first();
+  const since = first && first.date < workout.date ? first.date : workout.date;
+  const id = newId();
+  await db.gyms.add({ id, name: '', since });
+  return id;
+}
+
+/** The gym the user trains at now, as a row: see gymFor(). */
+export function currentGymRow(today = toISODate()): Promise<string> {
+  return db.transaction('rw', db.gyms, db.workouts, async () => {
+    const gym = currentGym(await db.gyms.toArray(), settings.gymId, today);
+    return gym?.id ?? gymFor({ date: today });
+  });
+}
+
+/** A new machine of an exercise at a gym, with no name: it reads as "Machine N". */
+async function newMachine(exerciseId: string, gymId: string): Promise<Machine> {
+  const machine: Machine = { id: newId(), gymId, exerciseId, createdAt: Date.now() };
+  await db.machines.add(machine);
+  return machine;
+}
+
+/**
+ * Puts an exercise in a workout on another machine (`machineId`; none = the primary machine). Each
+ * machine has its own numbers, so with nothing done yet the open sets start again from last time on
+ * that machine, or with no weight on a machine never used: the user enters the first one. Sets
+ * already done just move, since the user says that's where they were done.
+ */
+export function setEntryMachine(workoutId: string, entry: number, machineId: string | undefined): Promise<void> {
+  return db.transaction('rw', [db.workouts, db.sets, db.customExercises, db.gyms, db.machines], async () => {
+    const workout = await db.workouts.get(workoutId);
+    const all = await db.sets.where('workoutId').equals(workoutId).toArray();
+    const sets = all.filter((s) => s.entry === entry).sort((a, b) => a.order - b.order);
+    if (!workout || !sets.length) return;
+    const moved = sets.map((s) => {
+      const set: WorkoutSet = { ...s, ...onMachine(machineId) };
+      if (machineId === undefined) delete set.machineId;
+      return set;
+    });
+    const exercise = await exerciseById(sets[0].exerciseId);
+    if (workout.status === 'done' || sets.some((s) => s.done) || !exercise) {
+      await db.sets.bulkPut(moved);
+      return touch(workoutId);
+    }
+    const index = await loadMachineIndex();
+    const row = machineId === undefined ? undefined : index.machines.get(machineId);
+    const key = row ? row.id : primaryKey(exercise, gymOf(workout, index.gyms)?.id);
+    const last = await lastPerformance(exercise.id, { before: workout.date, excludeWorkoutId: workoutId, machine: key });
+    const usual = last?.sets.filter((s) => !s.extra) ?? [];
+    const { exerciseId, date } = sets[0];
+    const base = { workoutId, exerciseId, date, entry, done: false, ...onMachine(machineId) };
+    // Open sets keep their ids, so the rows on screen change in place.
+    const fresh = usual.length
+      ? usual.map((s, order) => copied(s, { ...base, id: sets[order]?.id ?? newId(), order, kind: s.kind, weightKg: s.weightKg, reps: s.reps }))
+      : moved.map((s) => ({ ...s, weightKg: 0 }));
+    await db.sets.bulkDelete(sets.map((s) => s.id));
+    await db.sets.bulkPut(fresh);
+    await touch(workoutId);
+  });
+}
+
+/** The gym of a workout, as a row machines can belong to: see gymFor(). */
+export function workoutGymRow(workoutId: string): Promise<string> {
+  return db.transaction('rw', db.gyms, db.workouts, async () => {
+    const workout = await db.workouts.get(workoutId);
+    return gymFor(workout ?? { date: toISODate() });
+  });
+}
+
+/** A new machine for an exercise in a workout, at the workout's gym; the exercise moves onto it. */
+export function addMachineToEntry(workoutId: string, entry: number): Promise<string> {
+  return db.transaction('rw', [db.workouts, db.sets, db.customExercises, db.gyms, db.machines], async () => {
+    const workout = await db.workouts.get(workoutId);
+    const set = await db.sets.where('workoutId').equals(workoutId).and((s) => s.entry === entry).first();
+    if (!workout || !set) throw new Error('No such exercise in this workout');
+    const machine = await newMachine(set.exerciseId, await gymFor(workout));
+    await setEntryMachine(workoutId, entry, machine.id);
+    return machine.id;
+  });
+}
+
+/** Names a machine; an empty name goes back to "Machine N". The primary machine gets a row for it. */
+export function renameMachine(exerciseId: string, gymId: string, machineId: string | undefined, name: string): Promise<void> {
+  return db.transaction('rw', db.machines, async () => {
+    const value = name.trim() || undefined;
+    const row = machineId ? await db.machines.get(machineId) : await db.machines.where('gymId').equals(gymId).and((m) => m.exerciseId === exerciseId && m.primary === true).first();
+    if (row) await db.machines.put({ ...row, name: value });
+    else if (value) await db.machines.add({ id: newId(), gymId, exerciseId, primary: true, name: value, createdAt: Date.now() });
+  });
+}
+
+/**
+ * Saves a machine's setting. The primary machine's goes in `exerciseSettings.machineSetting`, as it
+ * always has, so older backups and the field never part; its row then holds none of its own.
+ */
+export function saveMachineSetting(exerciseId: string, gymId: string | undefined, machineId: string | undefined, setting: string): Promise<void> {
+  return db.transaction('rw', db.machines, db.exerciseSettings, async () => {
+    const value = setting.trim() || undefined;
+    const row = machineId ? await db.machines.get(machineId) : undefined;
+    if (row && !row.primary) {
+      await db.machines.put({ ...row, setting: value });
+      return;
+    }
+    const saved = await db.exerciseSettings.get(exerciseId);
+    await db.exerciseSettings.put({ ...saved, exerciseId, machineSetting: value });
+    const primary = row ?? (gymId ? await db.machines.where('gymId').equals(gymId).and((m) => m.exerciseId === exerciseId && m.primary === true).first() : undefined);
+    if (primary?.setting !== undefined) {
+      const rest = { ...primary };
+      delete rest.setting;
+      await db.machines.put(rest);
+    }
+  });
+}
+
+/** What "Yes, another machine" did, so it can be undone: the new machine, and each moved set's machine before. */
+export interface MachineMove {
+  machineId: string;
+  sets: { id: string; machineId?: string }[];
+}
+
+/**
+ * "Yes, another machine": a new machine for the sets of `machine` from `from` on, at the gym of the
+ * first of them. The sets before stay where they were. Nothing is deleted: the sets only change
+ * machine, and undoMachineMove() puts them back.
+ */
+export function moveToNewMachine(exerciseId: string, machine: string, from: string): Promise<MachineMove | null> {
+  return db.transaction('rw', [db.workouts, db.sets, db.customExercises, db.gyms, db.machines], async () => {
+    const exercise = await exerciseById(exerciseId);
+    if (!exercise) return null;
+    const index = await loadMachineIndex();
+    const rows = await db.sets.where('[exerciseId+date]').between([exerciseId, from], [exerciseId, Dexie.maxKey], true, true).toArray();
+    const workouts = new Map((await db.workouts.bulkGet([...new Set(rows.map((s) => s.workoutId))])).flatMap((w) => (w ? [[w.id, w] as const] : [])));
+    const moving = rows.filter((s) => workouts.has(s.workoutId) && machineOf(s, workouts.get(s.workoutId)!, exercise, index) === machine);
+    if (!moving.length) return null;
+    moving.sort((a, b) => a.date.localeCompare(b.date));
+    const created = await newMachine(exerciseId, await gymFor(workouts.get(moving[0].workoutId)!));
+    await db.sets.bulkPut(moving.map((s) => ({ ...s, machineId: created.id })));
+    return { machineId: created.id, sets: moving.map((s) => ({ id: s.id, ...onMachine(s.machineId) })) };
+  });
+}
+
+/**
+ * Undoes moveToNewMachine(): each set still on the new machine goes back to the one it was on, and
+ * the machine goes once no set is on it. A set the user moved again since stays where they put it.
+ */
+export function undoMachineMove(move: MachineMove): Promise<void> {
+  return db.transaction('rw', db.sets, db.machines, async () => {
+    const current = await db.sets.bulkGet(move.sets.map((s) => s.id));
+    const back = move.sets.flatMap((before, i) => {
+      const set = current[i];
+      if (!set || set.machineId !== move.machineId) return [];
+      const restored: WorkoutSet = { ...set, ...onMachine(before.machineId) };
+      if (before.machineId === undefined) delete restored.machineId;
+      return [restored];
+    });
+    await db.sets.bulkPut(back);
+    const row = await db.machines.get(move.machineId);
+    if (!row) return;
+    const used = await db.sets.where('exerciseId').equals(row.exerciseId).and((s) => s.machineId === move.machineId).count();
+    if (!used) await db.machines.delete(move.machineId);
+  });
 }
 
 /**
@@ -304,7 +533,7 @@ async function startingSets(base: Pick<WorkoutSet, 'workoutId' | 'exerciseId' | 
  * unless the workout has it a second time.
  */
 export function replaceExercise(workoutId: string, entry: number, exerciseId: string): Promise<Snapshot> {
-  return db.transaction('rw', [db.workouts, db.sets, db.exerciseNotes, db.customExercises], async () => {
+  return db.transaction('rw', [db.workouts, db.sets, db.exerciseNotes, db.customExercises, db.gyms, db.machines], async () => {
     const workout = await db.workouts.get(workoutId);
     if (!workout || workout.status === 'done') throw new Error('Workout is finished');
     const all = await db.sets.where('workoutId').equals(workoutId).toArray();
@@ -314,7 +543,7 @@ export function replaceExercise(workoutId: string, entry: number, exerciseId: st
     const old = sets[0].exerciseId;
     const notes = await db.exerciseNotes.where('workoutId').equals(workoutId).toArray();
     const removed = notes.filter((n) => n.exerciseId === old && !others.has(n.exerciseId));
-    const added = await startingSets({ workoutId, exerciseId, date: workout.date, entry, done: false });
+    const added = await startingSets(workout, { workoutId, exerciseId, date: workout.date, entry, done: false });
     await db.sets.bulkDelete(sets.map((s) => s.id));
     await db.exerciseNotes.bulkDelete(removed.map((n) => n.id));
     await db.sets.bulkAdd(added);
@@ -380,6 +609,7 @@ export function addSet(workoutId: string, entry: number): Promise<string> {
     if (previous.seconds !== undefined) set.seconds = previous.seconds;
     if (previous.level !== undefined) set.level = previous.level;
     if (previous.failure) set.failure = true;
+    if (previous.machineId !== undefined) set.machineId = previous.machineId;
     await db.sets.add(set);
     await touch(workoutId);
     return set.id;

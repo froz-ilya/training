@@ -2,6 +2,7 @@ import type { UiLang } from '../types';
 import * as coach from './messages/coach';
 import * as common from './messages/common';
 import * as exercises from './messages/exercises';
+import * as gym from './messages/gym';
 import * as importing from './messages/import';
 import * as limits from './messages/limits';
 import * as notes from './messages/notes';
@@ -22,6 +23,7 @@ const en = {
   ...coach.en,
   ...notes.en,
   ...limits.en,
+  ...gym.en,
 };
 
 export type Messages = typeof en;
@@ -38,6 +40,7 @@ const de: Record<MsgKey, string> = {
   ...coach.de,
   ...notes.de,
   ...limits.de,
+  ...gym.de,
 };
 
 const ru: Record<MsgKey, string> = {
@@ -51,6 +54,7 @@ const ru: Record<MsgKey, string> = {
   ...coach.ru,
   ...notes.ru,
   ...limits.ru,
+  ...gym.ru,
 };
 
 export const catalogs: Record<UiLang, Record<MsgKey, string>> = { en, de, ru };

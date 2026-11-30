@@ -8,13 +8,15 @@
 
   /**
    * The weight and reps for today on one line, and why on a second that opens on tap. `position`
-   * is the exercise's place in today's workout. Shows nothing with no history to go on.
+   * is the exercise's place in today's workout, `machine` the machine it's on (by default the one
+   * last used here). Shows nothing with no history to go on, so a new machine gets no guess.
    */
   let {
     exerciseId,
     position,
+    machine,
     onapply,
-  }: { exerciseId: string; position?: number; onapply?: (suggestion: Suggestion) => void } = $props();
+  }: { exerciseId: string; position?: number; machine?: string; onapply?: (suggestion: Suggestion) => void } = $props();
 
   let view = $state<ExerciseView | null>(null);
   let expanded = $state(false);
@@ -22,7 +24,8 @@
   $effect(() => {
     const id = exerciseId;
     const place = position;
-    const sub = liveQuery(() => loadExerciseView(id, place)).subscribe({
+    const on = machine;
+    const sub = liveQuery(() => loadExerciseView(id, place, on)).subscribe({
       next: (v) => (view = v),
       error: (e) => console.error(e),
     });

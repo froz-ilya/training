@@ -654,6 +654,25 @@ describe('editing the next workout', () => {
     expect(await setsOf(id)).toHaveLength(2);
   });
 
+  it('fills an exercise still blank with the plan’s numbers when opened again', async () => {
+    const blankDraft = { exercises: [{ exerciseId: 'deadlift', sets: [{ kind: 'work' as const, weightKg: 0, reps: 0 }, { kind: 'work' as const, weightKg: 0, reps: 0 }] }] };
+    const id = await planForEditing(blankDraft);
+    const before = (await setsOf(id)).map((s) => s.id).sort();
+    const full = { exercises: [{ exerciseId: 'deadlift', sets: [{ kind: 'work' as const, weightKg: 28, reps: 9 }, { kind: 'work' as const, weightKg: 28, reps: 9 }] }] };
+    expect(await planForEditing(full)).toBe(id);
+    const after = await setsOf(id);
+    expect(after.map((s) => [s.weightKg, s.reps])).toEqual([[28, 9], [28, 9]]);
+    expect(after.map((s) => s.id).sort()).toEqual(before);
+  });
+
+  it('keeps what the user typed in a plan opened again', async () => {
+    const id = await planForEditing({ exercises: [{ exerciseId: 'deadlift', sets: [{ kind: 'work' as const, weightKg: 0, reps: 0 }] }] });
+    const [set] = await setsOf(id);
+    await db.sets.update(set!.id, { weightKg: 20 });
+    await planForEditing(draft('deadlift'));
+    expect((await setsOf(id)).map((s) => [s.weightKg, s.reps])).toEqual([[20, 0]]);
+  });
+
   it('gives a switched plan its own workout, and goes back to the first', async () => {
     const first = await planForEditing(draft('deadlift', 'dips'));
     const switched = await planForEditing(draft('bench-press', 'push-up'));

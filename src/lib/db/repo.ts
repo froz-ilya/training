@@ -226,8 +226,30 @@ export function planForEditing(plan: WorkoutPlan): Promise<string> {
     if (!found) return createFromPlan(plan, 'planned');
     // Opened for a plan slot: it's that slot's workout now, whatever slot (or none) it was planned for.
     if (plan.slot !== undefined && found.slot !== plan.slot) await db.workouts.update(found.id, { slot: plan.slot, updatedAt: Date.now() });
+    await fillBlankEntries(found.id, plan);
     return found.id;
   });
+}
+
+const blank = (s: WorkoutSet) => !s.done && s.weightKg === 0 && s.reps === 0 && !s.seconds && s.level === undefined;
+const hasNumbers = (sets: PlannedSet[]) => sets.some((s) => s.weightKg > 0 || s.reps > 0 || !!s.seconds || s.level !== undefined);
+
+/**
+ * A plan opened again takes the plan's numbers into an exercise whose sets are all still blank
+ * (nothing done, nothing typed: 0 × 0), e.g. something new planned before its start could be worked
+ * out. Anything the user typed or did stays as it is.
+ */
+async function fillBlankEntries(workoutId: string, plan: WorkoutPlan): Promise<void> {
+  const sets = await db.sets.where('workoutId').equals(workoutId).toArray();
+  const used = new Set<number>();
+  for (const entry of groupEntries(sets)) {
+    const index = plan.exercises.findIndex((e, i) => !used.has(i) && e.exerciseId === entry.exerciseId);
+    if (index < 0) continue;
+    used.add(index);
+    const wanted = plan.exercises[index]!.sets;
+    if (!entry.sets.every(blank) || !hasNumbers(wanted)) continue;
+    await applyPlan(workoutId, entry.entry, wanted);
+  }
 }
 
 /** Swaps an exercise's unfinished sets for a suggestion; sets already done stay. */

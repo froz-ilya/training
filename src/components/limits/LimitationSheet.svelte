@@ -244,7 +244,11 @@
     display: flex;
     flex-direction: column;
     gap: 18px;
+    min-width: 0;
     padding-bottom: 12px;
+  }
+  .form > * {
+    min-width: 0;
   }
   .section-title {
     display: flex;
@@ -323,14 +327,17 @@
     font-size: 17px;
     font-weight: 800;
   }
+  /* Side by side only when both fit a whole date (with the calendar icon); on a phone they stack. */
   .dates {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
     gap: 10px;
   }
-  .dates .input {
-    padding-inline: 10px;
+  .dates .field {
     min-width: 0;
+  }
+  .dates label {
+    overflow-wrap: anywhere;
   }
   .error {
     margin: -10px 4px 0;
@@ -392,6 +399,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
+    overflow-wrap: anywhere;
   }
   .item-name {
     font-weight: 600;
@@ -399,6 +407,7 @@
   }
   .choice {
     flex-shrink: 0;
+    min-width: 0;
     max-width: 45%;
     min-height: 44px;
     padding: 0 30px 0 12px;

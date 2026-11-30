@@ -626,6 +626,50 @@ textarea.input {
   resize: vertical;
 }
 
+/* iOS draws a date input with its own look and a wide minimum width, so it ignores the grid or flex
+   column it sits in, and an empty one is a blank box. Without the native look it keeps the field's
+   size and shrinks with its column; the calendar icon shows it's a date even when empty. On desktop
+   Chrome the native picker button is stretched invisibly over the field, so a tap anywhere opens it. */
+.input[type='date'] {
+  position: relative;
+  display: block;
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  height: 48px;
+  line-height: 24px;
+  padding-right: 40px;
+  overflow: hidden;
+  text-align: left;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%238f97ab' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='5' width='17' height='15.5' rx='2.5'/%3E%3Cpath d='M3.5 10h17M8 3v4M16 3v4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 18px 18px;
+  cursor: pointer;
+}
+
+.input[type='date']::-webkit-date-and-time-value {
+  margin: 0;
+  min-height: 24px;
+  text-align: left;
+}
+
+.input[type='date']::-webkit-datetime-edit {
+  padding: 0;
+}
+
+.input[type='date']::-webkit-calendar-picker-indicator {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
 /* Segmented control: <div class="segmented"><button class:active={…}>…</button>…</div> */
 .segmented {
   display: flex;

@@ -556,6 +556,35 @@ export function planNextType(
   return found && { ...found, otherTypes: found.otherTypes.filter((type) => planned({ type })) };
 }
 
+/** Why each exercise a limitation takes out is out: its joint, and whether it only waits. */
+function limitCauses(limits: LimitState): Map<string, StandInCause> {
+  return new Map<string, StandInCause>([
+    ...[...limits.paused].map(([id, joint]): [string, StandInCause] => [id, { joint }]),
+    ...[...limits.waiting].map((id): [string, StandInCause] => [id, { joint: 'shoulder', waits: true }]),
+  ]);
+}
+
+/**
+ * The rotation's regular types that `limits` pause, as planNextType reads them, with the muscles each
+ * is named after. For the card when every type is paused and the rotation suggests nothing.
+ */
+export function pausedRotation(
+  workouts: RotationWorkout[],
+  exercises: Map<string, Exercise>,
+  avoided: ReadonlySet<string>,
+  limits: LimitState,
+): (PausedType & { partners: Muscle[] })[] {
+  const usable = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id))).slice(-WINDOW);
+  if (!usable.length || !limits.paused.size) return [];
+  const types = dayTypes(usable, exercises);
+  const { keys } = rotationOrder(usable, types);
+  const paused = typesPaused(usable, types, keys, exercises, limits.paused, unsuggested(avoided, limits), doneExercises(workouts, exercises), limitCauses(limits));
+  return regularKeys(keys).flatMap((key) => {
+    const joint = paused.get(key);
+    return joint ? [{ key, joint, partners: partnerMuscles(workoutsOfType(usable, types, key, exercises), key, exercises) }] : [];
+  });
+}
+
 /** The plan for `pick`, as planNextType describes it. No exercises in it means `avoid` left none. */
 function planType(
   workouts: RotationWorkout[],
@@ -572,10 +601,7 @@ function planType(
   const types = dayTypes(usable, exercises);
   const { keys, dates } = rotationOrder(usable, types);
   const everDone = doneExercises(workouts, exercises);
-  const causes = new Map<string, StandInCause>([
-    ...[...limits.paused].map(([id, joint]): [string, StandInCause] => [id, { joint }]),
-    ...[...limits.waiting].map((id): [string, StandInCause] => [id, { joint: 'shoulder', waits: true }]),
-  ]);
+  const causes = limitCauses(limits);
   const paused = typesPaused(usable, types, keys, exercises, limits.paused, avoid, everDone, causes);
   const skip = new Set(paused.keys());
   const suggestedKey = pace ? overdueKey(keys, dates, pace, skip) : nextKey(keys, skip);

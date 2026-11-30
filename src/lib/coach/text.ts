@@ -1,6 +1,7 @@
 import { fmtDate, toISODate } from '../dates';
 import { fmtNumber, t, tn } from '../i18n.svelte';
-import type { Load, Muscle, StallAction } from '../types';
+import type { Exercise, Limitation, Load, Muscle, StallAction } from '../types';
+import { limitationPreview } from './limits';
 import type { ExerciseState, ExerciseStatus } from './status';
 import type { SessionSet } from './strength';
 import type { Suggestion } from './suggest';
@@ -109,7 +110,9 @@ function mainReason(s: Suggestion): string {
       return t('coach.reason.pain');
     case 'careful': {
       const joint = t(`limits.joint.${s.params.joint!}`);
-      return timed ? t('coach.reason.carefulTime', { joint }) : t('coach.reason.careful', { joint, high });
+      if (timed) return t('coach.reason.carefulTime', { joint });
+      // Already at or past the top of the range, so the reps stay where they were.
+      return target > reps ? t('coach.reason.careful', { joint, high }) : t('coach.reason.carefulSame', { joint });
     }
     case 'laterInWorkout':
       if (date) return t(timed ? 'coach.reason.laterTime.dated' : 'coach.reason.later.dated', { date });
@@ -139,4 +142,29 @@ export function actionText(action: StallAction): string {
 /** Why "train it more often" sits low: the rotation leaves little room for it. */
 export function rotationLimitText(perWeek: number): string {
   return t('coach.action.frequency.limit', { perWeek });
+}
+
+/** "20 Nov", with the year when it isn't this one: short enough for a one-line summary. */
+function shortDay(date: string): string {
+  const year = date.slice(0, 4) === toISODate().slice(0, 4) ? {} : { year: 'numeric' as const };
+  return fmtDate(date, { day: 'numeric', month: 'short', ...year });
+}
+
+/** "Shoulder: pause since 20 Nov · until 5 Dec", or how it stands when it's ended or still to come. */
+export function limitationTitle(limitation: Limitation, today = toISODate()): string {
+  const joint = t(`limits.joint.${limitation.joint}`);
+  if (limitation.until !== undefined && limitation.until < today) return t('limits.summary.ended', { joint, date: shortDay(limitation.until) });
+  const later = limitation.from > today;
+  const key = limitation.level === 'pause' ? (later ? 'limits.summary.pauseLater' : 'limits.summary.pause') : later ? 'limits.summary.carefulLater' : 'limits.summary.careful';
+  const title = t(key, { joint, date: shortDay(limitation.from) });
+  return limitation.until === undefined ? title : `${title} · ${t('limits.summary.until', { date: shortDay(limitation.until) })}`;
+}
+
+/** What it does to the exercises the user does: "2 exercises paused · 1 exercise careful". */
+export function limitationCounts(limitation: Limitation, done: Exercise[]): string {
+  const items = limitationPreview(limitation, done);
+  const paused = items.filter((i) => i.choice === 'pause').length;
+  const careful = items.filter((i) => i.choice === 'careful').length;
+  const parts = [paused && tn('limits.count.pause', paused), careful && tn('limits.count.careful', careful)].filter(Boolean);
+  return parts.length ? parts.join(' · ') : t('limits.count.none');
 }

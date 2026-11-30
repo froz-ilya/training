@@ -9,18 +9,23 @@ import { dismissPainHint, readPainHintDismissed } from '../limitations';
 import { settings } from '../settings.svelte';
 import type { Exercise, ExerciseNote, Limitation, WorkoutSet } from '../types';
 import { regionStatus } from './balance';
-import { loadExerciseView, loadNextWorkout, loadProgress, unsuggestedIds } from './data';
+import { loadExerciseView, loadLimitations, loadNextWorkout, loadPausedRotation, loadProgress, unsuggestedIds } from './data';
 import {
   activeOn,
+  choiceOf,
   goalsWithPauses,
+  limitationPreview,
   limitEffect,
   limitState,
   NO_LIMITS,
   painHint,
   pausedRegions,
+  regionsPausedBy,
+  ruleChoice,
   SHOULDER_RETURN_SESSIONS,
   shoulderWaiting,
   unsuggested,
+  withChoice,
   type DoneSet,
   type LimitState,
 } from './limits';
@@ -560,5 +565,91 @@ describe('the stored limitation', () => {
     expect(body.regions.find((row) => row.region === 'rearDelts')!.paused).toBeUndefined();
     for (const row of body.regions) for (const e of row.others) expect(stressOn(e, 'shoulder')).not.toBe('high');
     expect((await unsuggestedIds()).has('overhead-press')).toBe(true);
+  });
+});
+
+describe('the limitation sheet', () => {
+  const done = ['barbell-bench-press', 'lat-pulldown', 'neutral-grip-pulldown', 'seated-cable-row', 'barbell-squat', 'dumbbell-curl'].map(get);
+  const byChoice = (limitation: Limitation) => Object.fromEntries(limitationPreview(limitation, done).map((i) => [i.exercise.id, i.choice]));
+
+  it('lists what loads the joint, in the order given, with what the rule does to each', () => {
+    expect(limitationPreview(shoulderPause, done).map((i) => [i.exercise.id, i.choice, i.stress])).toEqual([
+      ['barbell-bench-press', 'pause', 'high'],
+      ['lat-pulldown', 'careful', 'medium'],
+      ['neutral-grip-pulldown', 'allowed', 'low'],
+      ['seated-cable-row', 'allowed', 'low'],
+    ]);
+    expect(byChoice(shoulderCareful)['barbell-bench-press']).toBe('careful');
+  });
+
+  it('keeps only real exceptions as the user’s choices', () => {
+    const moved = withChoice(shoulderPause, get('lat-pulldown'), 'allowed');
+    expect(moved).toEqual({ 'lat-pulldown': 'allowed' });
+    expect(withChoice({ ...shoulderPause, exercises: moved }, get('lat-pulldown'), 'careful')).toBeUndefined();
+    const curl = withChoice(shoulderPause, get('dumbbell-curl'), 'pause');
+    const preview = limitationPreview({ ...shoulderPause, exercises: curl }, done);
+    // The curl doesn't load the shoulder, but the user's choice puts it on the list.
+    expect(preview.find((i) => i.exercise.id === 'dumbbell-curl')).toMatchObject({ choice: 'pause', own: true });
+    expect(preview.find((i) => i.exercise.id === 'barbell-bench-press')!.own).toBe(false);
+    expect(ruleChoice(get('dumbbell-curl'), shoulderPause)).toBe('allowed');
+    expect(choiceOf(get('dumbbell-curl'), { ...shoulderPause, exercises: curl })).toBe('pause');
+  });
+
+  it('names the regions it would leave with nothing, beyond what other limitations already pause', () => {
+    const later: Limitation = { ...shoulderPause, id: 'new', from: daysBefore(-10, TODAY) };
+    expect(regionsPausedBy(later, [], exercises, TODAY)).toContain('chest');
+    expect(regionsPausedBy(later, [shoulderPause], exercises, TODAY)).toEqual([]);
+    expect(regionsPausedBy({ ...later, level: 'careful' }, [], exercises, TODAY)).toEqual([]);
+  });
+});
+
+describe('loading limitations', () => {
+  let n = 0;
+  const now = new Date();
+  const ago = (days: number) => toISODate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days));
+
+  async function finished(daysAgo: number, exerciseIds: string[]) {
+    const id = `w${n++}`;
+    const date = ago(daysAgo);
+    await db.workouts.add({ id, date, status: 'done', source: 'app', updatedAt: 1 });
+    await db.sets.bulkAdd(
+      exerciseIds.flatMap((exerciseId, entry) =>
+        [1, 2, 3].map((order): WorkoutSet => ({ id: `s${n++}`, workoutId: id, exerciseId, date, entry: entry + 1, order, kind: 'work', weightKg: 40, reps: 12, done: true })),
+      ),
+    );
+  }
+
+  beforeEach(async () => {
+    await db.delete();
+    await db.open();
+  });
+
+  it('lists what the user did, latest first, the active ones and the pain hint', async () => {
+    await finished(10, ['barbell-squat']);
+    await finished(3, ['overhead-press']);
+    await db.exerciseNotes.bulkAdd([
+      { id: 'n1', workoutId: 'w0', exerciseId: 'barbell-squat', date: ago(10), tags: ['pain'] },
+      { id: 'n2', workoutId: 'w4', exerciseId: 'barbell-squat', date: ago(3), tags: ['pain'] },
+    ]);
+    await db.limitations.bulkPut([
+      { id: 'a', joint: 'shoulder', level: 'careful', from: ago(5) },
+      { id: 'b', joint: 'elbow', level: 'pause', from: ago(40), until: ago(20) },
+    ]);
+    const data = await loadLimitations();
+    expect(data.done.map((e) => e.id)).toEqual(['overhead-press', 'barbell-squat']);
+    expect(data.active.map((l) => l.id)).toEqual(['a']);
+    expect(data.all.map((l) => l.id)).toEqual(['a', 'b']);
+    expect(data.hint).toBe('knee');
+  });
+
+  it('says which types are paused when the rotation has nothing else, and a type picked by hand still plans', async () => {
+    for (const daysAgo of [12, 9, 6, 3]) await finished(daysAgo, [...PUSH, 'rope-pushdown']);
+    expect(await loadPausedRotation()).toEqual([]);
+    await db.limitations.put({ id: 'l1', joint: 'shoulder', level: 'pause', from: ago(1) });
+    expect(await loadNextWorkout()).toBeNull();
+    const paused = await loadPausedRotation();
+    expect(paused.map((t) => [t.key, t.joint])).toEqual([['chest', 'shoulder']]);
+    expect(paused[0].plannable).toBe(true);
+    expect((await loadNextWorkout({ type: 'chest' }))!.exercises.map((e) => e.exercise.id)).toContain('rope-pushdown');
   });
 });

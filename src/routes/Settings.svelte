@@ -3,8 +3,8 @@
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
   import { lastBackupLabel, runBackup } from '../lib/backupReminder';
-  import { avoidedExercises, saveExerciseSettings, sometimesExercises } from '../lib/coach/data';
-  import { fmtKg } from '../lib/coach/text';
+  import { avoidedExercises, loadLimitations, saveExerciseSettings, sometimesExercises } from '../lib/coach/data';
+  import { fmtKg, limitationCounts, limitationTitle } from '../lib/coach/text';
   import { applyBackup, readBackup, type BackupContents } from '../lib/db/backup';
   import { KEEP_COPIES, listCopies, restoreCopy, type SafetyCopy } from '../lib/db/safety';
   import { db } from '../lib/db/schema';
@@ -15,6 +15,7 @@
   import { go } from '../lib/router.svelte';
   import { loadSettings, saveSettings, settings } from '../lib/settings.svelte';
   import { confirmAction, promptText, showToast } from '../lib/ui/dialogs.svelte';
+  import { openLimitation } from '../lib/ui/limitSheet.svelte';
   import { newId } from '../lib/db/schema';
   import type { CustomTag, Exercise, ThemeSetting, UiLangSetting } from '../lib/types';
 
@@ -62,6 +63,10 @@
   const avoided = $derived(byName(avoidedList.value));
   const sometimesList = live(() => sometimesExercises());
   const sometimes = $derived(byName(sometimesList.value));
+
+  // ---------- Limitations ----------
+
+  const limitations = live(() => loadLimitations());
 
   // ---------- Tags ----------
 
@@ -264,6 +269,26 @@
   </section>
 
   <section class="section">
+    <h2 class="section-title">{t('limits.section')}</h2>
+    <div class="list">
+      {#each limitations.value?.all ?? [] as limitation (limitation.id)}
+        <button type="button" class="list-item" onclick={() => openLimitation({ id: limitation.id })}>
+          <span class="body grow">
+            <span class="title">{limitationTitle(limitation)}</span>
+            <span class="sub">{limitationCounts(limitation, limitations.value?.done ?? [])}</span>
+          </span>
+          <span class="muted"><Icon name="chevron" size={18} /></span>
+        </button>
+      {/each}
+      <button type="button" class="list-item" onclick={() => openLimitation()}>
+        <Icon name="plus" size={20} />
+        <span class="body"><span class="title">{t('limits.add')}</span></span>
+      </button>
+    </div>
+    <p class="hint small muted">{t('limits.settingsHint')}</p>
+  </section>
+
+  <section class="section">
     <h2 class="section-title">{t('settings.tags.title')}</h2>
     <p class="hint small muted">{t('settings.tags.hint')}</p>
     <div class="list">
@@ -370,6 +395,10 @@
   }
   .static:active {
     background: none;
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
   }
   .copy {
     display: flex;

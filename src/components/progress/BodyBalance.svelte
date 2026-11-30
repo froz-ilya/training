@@ -12,7 +12,7 @@
   let { load }: { load: BodyLoad } = $props();
 
   /** Rows of the summary, in the order they read. */
-  const STATUSES: RegionStatus[] = ['less', 'normal', 'more'];
+  const STATUSES: RegionStatus[] = ['less', 'normal', 'more', 'paused'];
   /** Choices in the sheet; the first means no goal is stored. */
   const GOALS = ['usual', 'focus', 'maintain', 'ignore'] as const;
   const SHARES_SHOWN = 6;
@@ -56,6 +56,7 @@
     <div class="summary">
       {#each STATUSES as status (status)}
         {@const list = rows.filter((r) => r.status === status)}
+        {#if status !== 'paused' || list.length}
         <div class="line">
           <span class="status"><i class="dot {status}"></i>{t(`progress.body.status.${status}`)} <span class="muted">{fmtNumber(list.length)}</span></span>
           {#if status !== 'normal' && list.length}
@@ -68,6 +69,7 @@
             </div>
           {/if}
         </div>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -79,7 +81,7 @@
     <div class="stack">
       {#if row.status}
         <div>
-          <div class="verdict"><i class="dot {row.status}"></i>{row.status === 'ignored' ? t('progress.body.status.ignored') : row.sets}</div>
+          <div class="verdict"><i class="dot {row.status}"></i>{row.status === 'ignored' || row.status === 'paused' ? t(`progress.body.status.${row.status}`) : row.sets}</div>
           {#if row.status !== 'ignored'}
             <p class="muted small reason">{t(`progress.body.reason.${row.status}`, { low: fmtNumber(range.low), high: fmtNumber(range.high) })}</p>
           {/if}
@@ -142,6 +144,8 @@
 
 <style>
   .balance {
+    /* Grey, and not the grey of a region with nothing to say yet. */
+    --paused: color-mix(in srgb, var(--muted) 55%, var(--surface-3));
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -180,6 +184,9 @@
   }
   .dot.more {
     background: var(--warn);
+  }
+  .dot.paused {
+    background: var(--paused);
   }
   .chips {
     display: flex;

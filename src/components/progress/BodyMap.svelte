@@ -101,6 +101,10 @@
   .region.more path {
     fill: var(--warn);
   }
+  /* A limitation leaves nothing to train it: grey, never the colour for short. */
+  .region.paused path {
+    fill: color-mix(in srgb, var(--muted) 55%, var(--surface-3));
+  }
   .region.selected path,
   .region:focus-visible path {
     stroke: var(--text);

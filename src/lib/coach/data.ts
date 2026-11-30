@@ -4,6 +4,7 @@ import { combinedWork, regionsOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, toISODate } from '../dates';
 import { effectiveHistory, lastPerformance } from '../db/repo';
 import { db, newId } from '../db/schema';
+import { readPainHintDismissed } from '../limitations';
 import { settings } from '../settings.svelte';
 import { hasPain, isOffDay } from '../notes/tags';
 import { groupEntries } from '../workout/entries';
@@ -15,8 +16,8 @@ import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
 import type { FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
-import { activeOn, limitEffect, limitState, unsuggested, type LimitEffect, type LimitState } from './limits';
-import { planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
+import { activeOn, limitEffect, limitState, NO_LIMITS, painHint, unsuggested, type LimitEffect, type LimitState } from './limits';
+import { pausedRotation, planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
 import { alternateRange, lighterWeekActive, resolveOutcomes } from './plateau';
 import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
 import { adjustPoints, entryRanks, learnPositionCost } from './position';
@@ -647,6 +648,71 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
   const back = plan.sometimes;
   const sometimes = back && { exercise: exercises.get(back.exerciseId)!, last: back.last, replaced: back.replaced ? exercises.get(back.replaced) : undefined };
   return { groups, partners, exercises: list, week: weekProgress(dates, today, perWeek), typeReason, otherTypes: plan.otherTypes.map(typeName), reason, otherVariants, leftOut: plan.leftOut.map((id) => exercises.get(id)!), added: plan.added, focus, extraSets, focusHeld: plan.focusHeld, standIns, limited, pausedTypes, sometimes };
+}
+
+/**
+ * The rotation's types when a limitation pauses every one of them, so the card can say so and let
+ * the user pick one by hand. Empty when the rotation has something to suggest, or nothing at all.
+ */
+export async function loadPausedRotation(): Promise<(TypeName & { joint: Joint; plannable: boolean })[]> {
+  const today = toISODate();
+  const [{ sets, workouts }, stored, exercises, training, notes] = await Promise.all([
+    finishedSets(),
+    readStored(),
+    exerciseMap(),
+    loadTraining(),
+    db.exerciseNotes.toArray(),
+  ]);
+  const limits = limitsToday(stored, exercises, today, sets, notes);
+  if (!limits.paused.size) return [];
+  const rotation = toRotation(sets, workouts);
+  const pace = { today, perWeek: training.perWeek };
+  const avoid = avoidedIds(stored.settings);
+  const sometimes = sometimesIds(stored.settings);
+  const plan = (pick: NextPick, state: LimitState) => planNextType(rotation, exercises, pace, pick, settings.regionGoals, avoid, sometimes, state);
+  if (plan({}, limits) || !plan({}, NO_LIMITS)) return [];
+  // A type picked by hand is still planned, unless the limitation leaves it nothing at all.
+  return pausedRotation(rotation, exercises, avoid, limits).map(({ key, joint, partners }) => ({
+    key,
+    groups: typeGroups(key),
+    partners,
+    joint,
+    plannable: !!plan({ type: key }, limits),
+  }));
+}
+
+/** What the limitation sheet, the start screen and Settings show. */
+export interface LimitationsData {
+  /** Every stored limitation, the latest start first. */
+  all: Limitation[];
+  /** Active today, earliest start first. */
+  active: Limitation[];
+  /** The exercises the user has done, latest first: what a limitation's preview lists. */
+  done: Exercise[];
+  exercises: Map<string, Exercise>;
+  /** A joint to offer a limitation for, after pain noted on its exercises. */
+  hint: Joint | null;
+}
+
+export async function loadLimitations(): Promise<LimitationsData> {
+  const today = toISODate();
+  const [all, { sets, workouts }, exercises, notes] = await Promise.all([db.limitations.toArray(), finishedSets(), exerciseMap(), db.exerciseNotes.toArray()]);
+  const last = new Map<string, string>();
+  for (const set of sets) {
+    const date = workouts.get(set.workoutId)?.date ?? '';
+    if (date > (last.get(set.exerciseId) ?? '')) last.set(set.exerciseId, date);
+  }
+  const done = [...last.keys()]
+    .sort((a, b) => last.get(b)!.localeCompare(last.get(a)!))
+    .flatMap((id) => exercises.get(id) ?? []);
+  const active = activeOn(all, today);
+  return {
+    all: [...all].sort((a, b) => b.from.localeCompare(a.from)),
+    active,
+    done,
+    exercises,
+    hint: painHint(notes, exercises, active, today, readPainHintDismissed()),
+  };
 }
 
 // ---------- Saving ----------

@@ -8,6 +8,7 @@
   import TabBar from './components/TabBar.svelte';
   import DialogHost from './components/DialogHost.svelte';
   import ToastHost from './components/ToastHost.svelte';
+  import LimitationSheet from './components/limits/LimitationSheet.svelte';
   import Today from './routes/Today.svelte';
   import History from './routes/History.svelte';
   import Progress from './routes/Progress.svelte';
@@ -79,6 +80,7 @@
   <TabBar />
 {/if}
 
+<LimitationSheet />
 <ToastHost />
 <DialogHost />
 

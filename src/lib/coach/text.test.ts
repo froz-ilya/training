@@ -4,7 +4,7 @@ import type { Exercise } from '../types';
 import type { ExerciseStatus } from './status';
 import type { Session } from './strength';
 import { suggestSets, type Suggestion } from './suggest';
-import { reasonText, statusText } from './text';
+import { limitationCounts, limitationTitle, reasonText, statusText } from './text';
 
 const press: Exercise = {
   id: 'press',
@@ -171,5 +171,42 @@ describe('status text', () => {
 
   it('uses the usual text otherwise', () => {
     expect(statusText(status, 3)).toContain('You had a break');
+  });
+});
+
+describe('careful text', () => {
+  afterEach(() => setUiLang('en'));
+  const twelve = (reps: number) => [at(on('03-02'), 1, 60, reps), at(on('03-09'), 1, 60, reps)];
+
+  it.each(languages)('names the top of the range only while reps can still rise, in %s', (lang) => {
+    setUiLang(lang);
+    const rising = suggestSets(press, twelve(8), { today: on('03-12'), careful: 'shoulder' })!;
+    expect(rising.reason).toBe('careful');
+    expect(rising.reps).toBeGreaterThan(8);
+    expect(reasonText(rising)).toBe(t('coach.reason.careful', { joint: t('limits.joint.shoulder'), high: rising.params.high }));
+    // Already past the top: the reps stay, so the text can't promise a ceiling it's over.
+    const over = suggestSets(press, twelve(15), { today: on('03-12'), careful: 'shoulder' })!;
+    expect(over.reason).toBe('careful');
+    expect(over.reps).toBe(15);
+    expect(reasonText(over)).toBe(t('coach.reason.carefulSame', { joint: t('limits.joint.shoulder') }));
+  });
+});
+
+describe('limitation summary', () => {
+  afterEach(() => setUiLang('en'));
+  const today = `${thisYear}-11-30`;
+  const done = [{ ...press, id: 'barbell-bench-press' }, { ...press, id: 'lat-pulldown', muscle: 'back' as const }];
+
+  it('says the joint, the level and since when, then what it does', () => {
+    const shoulder = { id: 'l', joint: 'shoulder' as const, level: 'pause' as const, from: `${thisYear}-11-20` };
+    expect(limitationTitle(shoulder, today)).toBe('Shoulder: pause since 20 Nov');
+    expect(limitationTitle({ ...shoulder, until: `${thisYear}-12-05` }, today)).toBe('Shoulder: pause since 20 Nov · until 5 Dec');
+    expect(limitationTitle({ ...shoulder, from: `${thisYear}-12-02`, level: 'careful' }, today)).toBe('Shoulder: careful from 2 Dec');
+    expect(limitationTitle({ ...shoulder, until: `${thisYear}-11-25` }, today)).toBe('Shoulder: ended 25 Nov');
+    expect(limitationCounts(shoulder, done)).toBe('1 exercise paused · 1 exercise careful');
+    expect(limitationCounts({ ...shoulder, joint: 'knee' }, done)).toBe('None of your exercises touched');
+    setUiLang('ru');
+    expect(limitationTitle(shoulder, today)).toBe('Плечо — пауза с 20 нояб.');
+    expect(limitationCounts({ ...shoulder, exercises: { 'lat-pulldown': 'pause' } }, done)).toBe('убрано 2 упражнения');
   });
 });

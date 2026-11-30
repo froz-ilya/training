@@ -33,7 +33,9 @@
   import { live } from '../lib/live.svelte';
   import { route } from '../lib/router.svelte';
   import { settings } from '../lib/settings.svelte';
+  import { activeLimitations } from '../lib/limitations';
   import { confirmAction } from '../lib/ui/dialogs.svelte';
+  import { openLimitation } from '../lib/ui/limitSheet.svelte';
   import type { Lang } from '../lib/types';
 
   /** Sessions listed before "Show all". */
@@ -44,6 +46,7 @@
   const id = route.parts[1] ?? '';
   const data = live(() => loadExerciseView(id));
   const weighIns = live(() => db.bodyWeights.orderBy('date').toArray());
+  const limitations = live(() => activeLimitations());
   onMount(() => void syncStallOutcomes());
 
   let showAll = $state(false);
@@ -57,6 +60,8 @@
   const isTime = $derived(view?.exercise.load === 'time');
   const isBody = $derived(view?.exercise.load === 'body');
   const photo = $derived(view ? photoOf(view.exercise.id) : undefined);
+  /** The active limitation behind what's done to this exercise, to open it from here. */
+  const limitation = $derived(view?.limit ? limitations.value?.find((l) => l.joint === view.limit!.joint && (view.limit!.why === 'rule' || l.exercises?.[view.exercise.id])) : undefined);
 
   const chartPoints = $derived.by((): TrendPoint[] => {
     if (!view) return [];
@@ -134,6 +139,18 @@
         {t(view.exercise.id.startsWith('custom-') ? 'exercise.difficulty.estimate' : 'exercise.difficulty.note')}
       </p>
     </div>
+
+    {#if view.limit}
+      <div class="card limit">
+        <p class="small flat">
+          {t(view.limit.state === 'pause' ? 'limits.exercise.pause' : 'limits.exercise.careful', { joint: t(`limits.joint.${view.limit.joint}`) })}
+          {#if view.limit.why === 'user'}<span class="muted">{t('limits.exercise.user')}</span>{/if}
+        </p>
+        {#if limitation}
+          <button class="btn small-btn" onclick={() => openLimitation({ id: limitation.id })}>{t('limits.exercise.change')}</button>
+        {/if}
+      </div>
+    {/if}
 
     {#if view.sessions.length}
       <div class="card status">
@@ -350,6 +367,22 @@
 </div>
 
 <style>
+  .limit {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+    box-shadow:
+      var(--shadow),
+      inset 3px 0 0 var(--warn);
+  }
+  .limit p {
+    flex: 1;
+    min-width: 0;
+  }
+  .limit .small-btn {
+    min-height: 44px;
+  }
   .difficulty {
     display: flex;
     flex-direction: column;

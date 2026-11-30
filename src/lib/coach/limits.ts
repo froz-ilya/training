@@ -1,7 +1,7 @@
-import { JOINTS, STRESS_RANK, stressedJoints, stressOn } from '../catalog/joints';
+import { JOINTS, jointStress, STRESS_RANK, stressedJoints, stressOn, type Stress } from '../catalog/joints';
 import { BODY_REGIONS, regionsOf } from '../catalog/regions';
 import { daysBetween } from '../dates';
-import type { BodyRegion, Exercise, ExerciseNote, Joint, Limitation } from '../types';
+import type { BodyRegion, Exercise, ExerciseNote, Joint, LimitChoice, Limitation } from '../types';
 
 /**
  * What limitations do to exercises. Only the user's choices are stored (src/lib/limitations.ts);
@@ -202,4 +202,82 @@ export function painHint(
 export function stressRank(exercise: Pick<Exercise, 'id' | 'muscle' | 'compound'>, joint: Joint | undefined): number {
   if (!joint) return 0;
   return STRESS_RANK[stressOn(exercise, joint)];
+}
+
+// ---------- The limitation sheet ----------
+
+type Rated = Pick<Exercise, 'id' | 'muscle' | 'compound'>;
+
+/** What a limitation's own rule does to an exercise, before any choice of the user's. */
+export function ruleChoice(exercise: Rated, limitation: Pick<Limitation, 'joint' | 'level'>): LimitChoice {
+  const stress = stressOn(exercise, limitation.joint);
+  if (stress === 'low') return 'allowed';
+  return limitation.level === 'pause' && stress === 'high' ? 'pause' : 'careful';
+}
+
+/** What a limitation does to an exercise: the user's choice, or else its rule. */
+export function choiceOf(exercise: Rated, limitation: Pick<Limitation, 'joint' | 'level' | 'exercises'>): LimitChoice {
+  return limitation.exercises?.[exercise.id] ?? ruleChoice(exercise, limitation);
+}
+
+/**
+ * The user's choices with `choice` for `exercise`. A choice the rule would make anyway isn't kept, so
+ * the record only holds the user's exceptions and a later change of level still applies to the rest.
+ */
+export function withChoice(
+  limitation: Pick<Limitation, 'joint' | 'level' | 'exercises'>,
+  exercise: Rated,
+  choice: LimitChoice,
+): Record<string, LimitChoice> | undefined {
+  const { [exercise.id]: _, ...rest } = limitation.exercises ?? {};
+  const next = choice === ruleChoice(exercise, limitation) ? rest : { ...rest, [exercise.id]: choice };
+  return Object.keys(next).length ? next : undefined;
+}
+
+/** One exercise in the sheet's preview. */
+export interface PreviewItem<E extends Rated = Exercise> {
+  exercise: E;
+  choice: LimitChoice;
+  /** How much it loads the joint, for its reason. */
+  stress: Stress;
+  /** The user moved it, so it isn't where the rule puts it. */
+  own: boolean;
+}
+
+/**
+ * What a limitation does to the exercises the user does (`done`, in their order): everything that
+ * loads its joint at all, by the table or the fallback for the user's own, and anything the user
+ * moved. Exercises the table leaves at nothing on the joint aren't listed: they aren't touched.
+ */
+export function limitationPreview<E extends Rated>(limitation: Pick<Limitation, 'joint' | 'level' | 'exercises'>, done: E[]): PreviewItem<E>[] {
+  return done.flatMap((exercise) => {
+    const own = limitation.exercises?.[exercise.id] !== undefined && limitation.exercises[exercise.id] !== ruleChoice(exercise, limitation);
+    const listed = jointStress(exercise)[limitation.joint] !== undefined;
+    if (!listed && !own) return [];
+    return [{ exercise, choice: choiceOf(exercise, limitation), stress: stressOn(exercise, limitation.joint), own }];
+  });
+}
+
+/**
+ * Regions this limitation would leave with nothing to train them, on top of what the `others` active
+ * on `date` already pause. The limitation is read as active, so a later start shows what it will do.
+ */
+export function regionsPausedBy(
+  limitation: Limitation,
+  others: Limitation[],
+  exercises: Map<string, Exercise>,
+  date: string,
+): BodyRegion[] {
+  const rest = activeOn(others.filter((l) => l.id !== limitation.id), date);
+  const pausedWith = (list: Limitation[]) => {
+    const paused = new Map<string, Joint>();
+    for (const exercise of exercises.values()) {
+      const effect = limitEffect(exercise, list);
+      if (effect?.state === 'pause') paused.set(exercise.id, effect.joint);
+    }
+    return pausedRegions(exercises.values(), paused);
+  };
+  const before = pausedWith(rest);
+  const after = pausedWith([...rest, { ...limitation, from: date, until: undefined }]);
+  return BODY_REGIONS.filter((region) => after.has(region) && !before.has(region));
 }

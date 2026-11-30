@@ -2,6 +2,7 @@
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
   import NextWorkoutCard, { type WorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
+  import LimitsToday from '../components/limits/LimitsToday.svelte';
   import { fmtDate, toISODate } from '../lib/dates';
   import { activeWorkout, createFromPlan, createWorkout, finishedWorkouts, planForEditing, repeatWorkout, summarize } from '../lib/db/repo';
   import { db } from '../lib/db/schema';
@@ -59,6 +60,7 @@
 
   {#if data.value}
     <div class="content-in">
+      <div class="stack limits"><LimitsToday /></div>
       {#if active}
         <a class="hero pressable" href="#/workout/{active.id}">
           <span class="kicker">{t('workout.inProgress')}</span>
@@ -124,6 +126,10 @@
 </div>
 
 <style>
+  /* Only takes room when there's a limitation or a hint to show. */
+  .limits:not(:empty) {
+    margin-bottom: 12px;
+  }
   .hero {
     display: flex;
     flex-direction: column;

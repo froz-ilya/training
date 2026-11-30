@@ -1,6 +1,6 @@
 <script lang="ts" module>
   import type { SetPlan } from '../../lib/coach/suggest';
-  import type { BodyRegion, Exercise } from '../../lib/types';
+  import type { BodyRegion, Exercise, Joint } from '../../lib/types';
 
   export interface WorkoutDraft {
     exercises: { exerciseId: string; sets: SetPlan[] }[];
@@ -9,11 +9,13 @@
 
 <script lang="ts">
   import Icon, { type IconName } from '../Icon.svelte';
-  import { loadNextWorkout, type NextWorkout } from '../../lib/coach/data';
+  import { loadNextWorkout, loadPausedRotation, type NextWorkout, type TypeName } from '../../lib/coach/data';
   import type { NextPick } from '../../lib/coach/next';
   import { fmtDate } from '../../lib/dates';
+  import { db } from '../../lib/db/schema';
   import { nameOf } from '../../lib/exercises.svelte';
   import { t, tn } from '../../lib/i18n.svelte';
+  import { live } from '../../lib/live.svelte';
   import { typeTitle } from '../../lib/workout/title';
   import { fmtPlanned } from '../workout/display';
 
@@ -27,18 +29,26 @@
   }: { onstart: (draft: WorkoutDraft) => void; onedit?: (draft: WorkoutDraft) => void } = $props();
 
   let next = $state<NextWorkout | null>(null);
+  /** With nothing planned: the types a limitation pauses, all of them, to pick one by hand. */
+  let allPaused = $state.raw<(TypeName & { joint: Joint; plannable: boolean })[]>([]);
   /** The type or variant tapped on the card. Only for now: the rotation decides next time. */
   let picked = $state.raw<NextPick>({});
   let shown = $state.raw<NextPick | null>(null);
   /** Start and Edit wait for the switched plan, so a quick tap never takes the old one. */
   const switching = $derived(shown !== picked);
 
+  /** Saving, ending or deleting a limitation from the sheet over this screen plans again. */
+  const limitRows = live(() => db.limitations.toArray());
+
   $effect(() => {
+    if (!limitRows.value) return;
     let stale = false;
     const pick = picked;
-    void loadNextWorkout(pick).then((plan) => {
+    void loadNextWorkout(pick).then(async (plan) => {
+      const paused = plan ? [] : await loadPausedRotation();
       if (stale) return;
       next = plan;
+      allPaused = paused;
       shown = pick;
     });
     return () => {
@@ -97,6 +107,34 @@
     return last ? t('coach.next.sometimes.added', { name, date: fmtDate(last) }) : t('coach.next.sometimes.addedNew', { name });
   }
 
+  const joint = (j: Joint) => t(`limits.joint.${j}`);
+
+  /** Why a stand-in is there, when a limitation took out what it stands in for. */
+  function standInReason(swap: NextWorkout['standIns'][number]): string {
+    const names = { name: nameOf(swap.exercise), old: nameOf(swap.instead) };
+    if (swap.waits) return t('coach.next.limit.standInWaits', names);
+    if (swap.joint) return t(swap.fresh ? 'coach.next.limit.standInNew' : 'coach.next.limit.standIn', { ...names, joint: joint(swap.joint) });
+    return t(swap.fresh ? 'coach.next.standInNew' : 'coach.next.standIn', names);
+  }
+
+  /** One line per joint for what a limitation took out with nothing in its place, and one for what waits. */
+  function limitedLines(list: NextWorkout['limited']): string[] {
+    const waits = list.filter((item) => item.waits).map((item) => nameOf(item.exercise));
+    const byJoint = new Map<Joint, string[]>();
+    for (const item of list) if (!item.waits) byJoint.set(item.joint, [...(byJoint.get(item.joint) ?? []), nameOf(item.exercise)]);
+    return [
+      ...[...byJoint].map(([j, names]) => t('coach.next.limit.out', { joint: joint(j), names: names.join(', ') })),
+      ...(waits.length ? [t('coach.next.limit.waits', { names: waits.join(', ') })] : []),
+    ];
+  }
+
+  /** One line per joint for the careful exercises in the plan. */
+  function carefulLines(list: NextWorkout['exercises']): string[] {
+    const byJoint = new Map<Joint, string[]>();
+    for (const item of list) if (item.careful) byJoint.set(item.careful, [...(byJoint.get(item.careful) ?? []), nameOf(item.exercise)]);
+    return [...byJoint].map(([j, names]) => t('coach.next.limit.careful', { joint: joint(j), names: names.join(', ') }));
+  }
+
   /** The heaviest work set: what the suggestion is really about. */
   const topOf = (sets: SetPlan[]) =>
     sets.filter((s) => s.kind === 'work').reduce<SetPlan | undefined>((top, s) => (!top || s.weightKg > top.weightKg ? s : top), undefined);
@@ -112,7 +150,9 @@
 {#if next}
   {@const plan = next}
   {@const reasons = [plan.week.behind, plan.typeReason, plan.reason].filter(Boolean).length}
-  {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length}
+  {@const careful = carefulLines(plan.exercises)}
+  {@const limited = limitedLines(plan.limited)}
+  {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length || plan.pausedTypes.length || careful.length || limited.length}
   {@const switches = [plan.otherTypes, plan.otherVariants].filter((options) => options.length).length}
   <section class="card next">
     <div class="plan">
@@ -127,7 +167,10 @@
         {#each plan.exercises as item (item.exercise.id)}
           {@const top = topOf(item.sets)}
           <li>
-            <a class="name" href="#/exercise/{encodeURIComponent(item.exercise.id)}">{nameOf(item.exercise)}</a>
+            <a class="name" href="#/exercise/{encodeURIComponent(item.exercise.id)}">
+              <span>{nameOf(item.exercise)}</span>
+              {#if item.careful}<span class="mark"><Icon name="flame" size={12} />{t('limits.mark', { joint: joint(item.careful) })}</span>{/if}
+            </a>
             <span class="top {top ? 'numbers' : 'muted small'}">{top ? fmtPlanned(top, item.exercise.load) : t('coach.next.first')}</span>
           </li>
         {/each}
@@ -166,8 +209,17 @@
             {#if plan.focusHeld}
               {@render note('target', t(HELD_KEYS[plan.focusHeld]))}
             {/if}
+            {#each plan.pausedTypes as type (type.key)}
+              {@render note('minus', t('coach.next.limit.pausedType', { joint: joint(type.joint), type: typeTitle(type.groups, type.partners) }))}
+            {/each}
             {#each plan.standIns as swap (swap.instead.id)}
-              {@render note('swap', t(swap.fresh ? 'coach.next.standInNew' : 'coach.next.standIn', { name: nameOf(swap.exercise), old: nameOf(swap.instead) }))}
+              {@render note('swap', standInReason(swap))}
+            {/each}
+            {#each limited as line (line)}
+              {@render note('minus', line)}
+            {/each}
+            {#each careful as line (line)}
+              {@render note('flame', line)}
             {/each}
             {#if plan.leftOut.length}
               {@render note('minus', t('coach.next.budget.leftOut', { names: plan.leftOut.map(nameOf).join(', ') }))}
@@ -199,6 +251,28 @@
         {/if}
       </div>
     {/if}
+  </section>
+{:else if allPaused.length}
+  <section class="card next">
+    <div class="plan">
+      <span class="muted small">{t('coach.next.title')}</span>
+      <p class="paused-text">{t(allPaused.some((type) => type.plannable) ? 'coach.next.allPaused' : 'coach.next.allPaused.none')}</p>
+    </div>
+    <div class="tray">
+      <ul class="notes">
+        {#each allPaused as type (type.key)}
+          {@render note('minus', t('coach.next.limit.pausedType', { joint: joint(type.joint), type: typeTitle(type.groups, type.partners) }))}
+        {/each}
+      </ul>
+      {#if allPaused.some((type) => type.plannable)}
+        <div class="switch" role="group" aria-label={t('coach.next.allPaused.pick')}>
+          <span>{t('coach.next.allPaused.pick')}</span>
+          {#each allPaused.filter((type) => type.plannable) as type (type.key)}
+            <button class="tap" onclick={() => (picked = { type: type.key })}><span class="chip">{typeTitle(type.groups, type.partners)}</span></button>
+          {/each}
+        </div>
+      {/if}
+    </div>
   </section>
 {/if}
 
@@ -250,6 +324,25 @@
     line-height: 21px;
     text-decoration: none;
     overflow-wrap: anywhere;
+  }
+  .name {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+  }
+  .mark {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--warn);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 16px;
+  }
+  .paused-text {
+    margin: 6px 0 0;
+    color: var(--text-2);
+    font-size: 15px;
   }
   .top {
     flex-shrink: 0;

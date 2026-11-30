@@ -151,9 +151,9 @@
 </script>
 
 <div class="page">
-  <Header title={t('nutrition.title')} backTo="/">
+  <Header title={t('nutrition.title')} backTo="/body">
     {#snippet actions()}
-      <button class="icon-btn" aria-label={t('nutrition.settings.title')} onclick={() => go('/nutrition-settings')}><Icon name="gear" /></button>
+      <button class="icon-btn" aria-label={t('body.settings')} onclick={() => go('/nutrition-settings')}><Icon name="gear" /></button>
     {/snippet}
   </Header>
 

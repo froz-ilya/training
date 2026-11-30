@@ -3,7 +3,6 @@
   import Icon from '../components/Icon.svelte';
   import Skeleton from '../components/Skeleton.svelte';
   import BodyBalance from '../components/progress/BodyBalance.svelte';
-  import BodyWeightCard from '../components/progress/BodyWeightCard.svelte';
   import ExerciseStatusList from '../components/progress/ExerciseStatusList.svelte';
   import TrainingCalendar from '../components/progress/TrainingCalendar.svelte';
   import TrendPill from '../components/progress/TrendPill.svelte';
@@ -16,6 +15,7 @@
   import { nameOf } from '../lib/exercises.svelte';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
+  import { go } from '../lib/router.svelte';
   import { onMount } from 'svelte';
 
   /** Rows of a short list before "Show all". */
@@ -59,7 +59,11 @@
 </script>
 
 <div class="page">
-  <Header title={t('shell.tab.progress')} />
+  <Header title={t('shell.tab.progress')}>
+    {#snippet actions()}
+      <button class="icon-btn" aria-label={t('progress.allExercises')} onclick={() => go('/exercises')}><Icon name="search" /></button>
+    {/snippet}
+  </Header>
 
   {#if !data.value}
     <Skeleton />
@@ -68,8 +72,7 @@
       <p>{t('progress.empty')}</p>
       <a class="btn" href="#/import">{t('progress.emptyAction')}</a>
     </div>
-    <BodyWeightCard />
-    <ProgressNutrition views={[]} />
+    {@render catalogue()}
   {:else}
     <div class="content-in">
       <div class="section first">
@@ -91,9 +94,7 @@
         <p class="muted small note">{t('progress.overviewNote')}</p>
       </div>
 
-      <BodyWeightCard />
-
-      <!-- Protein and creatine next to training, with the careful note above them; the coach never reads them. -->
+      <!-- The careful note about lifts and protein; the weekly protein and creatine charts are on Body. -->
       <ProgressNutrition views={data.value.views} />
 
       {#if data.value.groups.length}
@@ -167,9 +168,26 @@
         <div class="section-title">{t('progress.volume')}</div>
         <div class="card"><WeeklyBars weeks={data.value.weeks} /></div>
       </div>
+
+      {@render catalogue()}
     </div>
   {/if}
 </div>
+
+{#snippet catalogue()}
+  <div class="section">
+    <div class="list">
+      <a class="list-item" href="#/exercises">
+        <span class="badge-icon"><Icon name="list" /></span>
+        <span class="body">
+          <span class="title">{t('progress.allExercises')}</span>
+          <span class="sub">{t('exercises.search')}</span>
+        </span>
+        <span class="go"><Icon name="chevron" size={16} /></span>
+      </a>
+    </div>
+  </div>
+{/snippet}
 
 <style>
   .first {

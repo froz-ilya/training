@@ -31,7 +31,7 @@ export type NavDirection = 'forward' | 'back' | 'tab' | 'replace' | 'none';
 export const nav = $state({ direction: 'none' as NavDirection });
 
 /** Routes that show the bottom tab bar. */
-export const TAB_ROOTS = ['/', '/history', '/progress', '/exercises', '/settings'] as const;
+export const TAB_ROOTS = ['/', '/history', '/progress', '/body', '/settings'] as const;
 
 export function isTabRoot(path: string): boolean {
   return (TAB_ROOTS as readonly string[]).includes(path);
@@ -39,7 +39,7 @@ export function isTabRoot(path: string): boolean {
 
 /** Whether a path leads to a page; anything else is a bad link, which gets the not-found page. */
 export function isKnownRoute(path: string): boolean {
-  return isTabRoot(path) || path === '/import' || path === '/body' || path === '/gym' || path === '/week' || path === '/plan-setup' || path === '/frequency' || path === '/week-plan' || path === '/nutrition' || path === '/nutrition-settings' || /^\/(workout|summary|group|exercise)\/[^/]+$/.test(path);
+  return isTabRoot(path) || path === '/import' || path === '/body/weight' || path === '/exercises' || path === '/gym' || path === '/week' || path === '/plan-setup' || path === '/frequency' || path === '/week-plan' || path === '/nutrition' || path === '/nutrition-settings' || /^\/(workout|summary|group|exercise)\/[^/]+$/.test(path);
 }
 
 let idx = 0;

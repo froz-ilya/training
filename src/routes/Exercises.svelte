@@ -32,7 +32,7 @@
 </script>
 
 <div class="page">
-  <Header title={t('exercises.title')}>
+  <Header title={t('exercises.title')} backTo="/progress">
     {#snippet actions()}
       <button class="icon-btn" aria-label={t('exercises.add')} onclick={() => (adding = true)}><Icon name="plus" /></button>
     {/snippet}

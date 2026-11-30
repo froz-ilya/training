@@ -5,7 +5,6 @@ import type { RuTranslation, Translation } from './translation';
  * the chart markers, the summary chip and the Week screen's rows. Never a claim of a result.
  */
 export const en = {
-  'nutritionContext.title': 'Nutrition',
   'nutritionContext.protein.title': 'Protein a day',
   'nutritionContext.protein.caption': 'average of logged days',
   'nutritionContext.protein.chart': 'Protein a day by week, average of logged days, last 8 weeks',
@@ -48,7 +47,6 @@ export const en = {
 } as const;
 
 export const de: Translation<typeof en> = {
-  'nutritionContext.title': 'Ernährung',
   'nutritionContext.protein.title': 'Protein am Tag',
   'nutritionContext.protein.caption': 'Schnitt der Tage mit Einträgen',
   'nutritionContext.protein.chart': 'Protein am Tag pro Woche, Schnitt der Tage mit Einträgen, letzte 8 Wochen',
@@ -91,7 +89,6 @@ export const de: Translation<typeof en> = {
 };
 
 export const ru: RuTranslation<typeof en> = {
-  'nutritionContext.title': 'Питание',
   'nutritionContext.protein.title': 'Белок в день',
   'nutritionContext.protein.caption': 'в среднем за дни с записями',
   'nutritionContext.protein.chart': 'Белок в день по неделям, в среднем за дни с записями, последние 8 недель',

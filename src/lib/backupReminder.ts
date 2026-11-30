@@ -121,7 +121,7 @@ const RETRY_DELAY = 5000;
 const MAX_WAIT = 30 * 60 * 1000;
 
 /** Pages a reload costs nothing on. Everything else can hold work in progress, or a file picker. */
-const QUIET_ROUTES = ['/', '/history', '/progress', '/exercises'];
+const QUIET_ROUTES = ['/', '/history', '/progress', '/body', '/exercises'];
 
 export interface Moment {
   path: string;

@@ -16,7 +16,7 @@
 
   /**
    * Today's protein and creatine, under the next-workout card. Only shown once the user turns one of
-   * them on in Settings → Nutrition. A quick chip adds at once, with Undo in the toast.
+   * them on in Body's settings (`/nutrition-settings`). A quick chip adds at once, with Undo in the toast.
    */
   const nutrition = $derived(settings.nutrition);
   /** Nothing is read while both are off. */
@@ -75,7 +75,7 @@
         <div class="bar" aria-hidden="true"><span style:width="{share * 100}%"></span></div>
       {:else if nutrition.target.kind === 'perKg'}
         <p class="small no-weight">
-          <a href="#/body">{t('nutrition.card.noWeight')}</a>
+          <a href="#/body/weight">{t('nutrition.card.noWeight')}</a>
           <a class="muted" href="#/nutrition-settings">{t('nutrition.card.orFixed')}</a>
         </p>
       {/if}

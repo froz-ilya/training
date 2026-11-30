@@ -13,10 +13,6 @@ export const en = {
   'settings.theme.light': 'Light',
   'settings.theme.dark': 'Dark',
 
-  'settings.body.title': 'Body',
-  'settings.body.weight': 'Body weight',
-  'settings.body.notSet': 'Not set',
-  'settings.body.hint': 'Track your weight over time. It also counts in bodyweight exercises such as pull-ups and dips.',
   'settings.training.title': 'Training',
   'settings.training.frequency': 'Workouts per week',
   'settings.training.auto': 'Auto',
@@ -104,10 +100,6 @@ export const de: Translation<typeof en> = {
   'settings.theme.light': 'Hell',
   'settings.theme.dark': 'Dunkel',
 
-  'settings.body.title': 'Körper',
-  'settings.body.weight': 'Körpergewicht',
-  'settings.body.notSet': 'Nicht gesetzt',
-  'settings.body.hint': 'Verfolge dein Gewicht im Verlauf. Es zählt auch bei Übungen mit Körpergewicht wie Klimmzügen und Dips.',
   'settings.training.title': 'Training',
   'settings.training.frequency': 'Trainings pro Woche',
   'settings.training.auto': 'Auto',
@@ -195,10 +187,6 @@ export const ru: RuTranslation<typeof en> = {
   'settings.theme.light': 'Светлая',
   'settings.theme.dark': 'Тёмная',
 
-  'settings.body.title': 'Тело',
-  'settings.body.weight': 'Вес тела',
-  'settings.body.notSet': 'Не указан',
-  'settings.body.hint': 'Следите за весом со временем. Он также учитывается в упражнениях с весом тела, например в подтягиваниях и брусьях.',
   'settings.training.title': 'Тренировки',
   'settings.training.frequency': 'Тренировок в неделю',
   'settings.training.auto': 'Авто',

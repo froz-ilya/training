@@ -18,6 +18,7 @@
   import Workout from './routes/Workout.svelte';
   import ExercisePage from './routes/ExercisePage.svelte';
   import Import from './routes/Import.svelte';
+  import Body from './routes/Body.svelte';
   import BodyWeight from './routes/BodyWeight.svelte';
   import Summary from './routes/Summary.svelte';
   import Gym from './routes/Gym.svelte';
@@ -29,26 +30,27 @@
   import NutritionSettings from './routes/NutritionSettings.svelte';
 
   /*
-   * Routes (hash based). Tab roots (show the bottom tab bar): /, /history, /progress, /exercises,
+   * Routes (hash based). Tab roots (show the bottom tab bar): /, /history, /progress, /body,
    * /settings.
    *   /                 Today: next workout, active workout
    *   /history          Past workouts
    *   /progress         Summary, muscle groups, what needs a look, records, calendar
-   *   /exercises        Catalogue and own exercises
+   *   /body             Тело: weight, protein and creatine today, their weeks
    *   /settings         Languages, theme, import, backup
+   *   /exercises        Catalogue and own exercises (from Progress)
    *   /workout/:id      Logger for an active workout, editor for a past one
    *   /summary/:id      What a finished workout came to: time, sets, new bests, change per exercise
    *   /group/:id        One muscle group: trend, weekly sets, its exercises by status
    *   /exercise/:id     One exercise: chart, records, sessions, settings
    *   /import           Import history from a JSON file
-   *   /body             Body weight: log, chart, past weigh-ins
+   *   /body/weight      Body weight: log, chart, past weigh-ins
    *   /gym              Gym and equipment: the gym trained at now, what it has
    *   /week             Неделя: this calendar week, the next workout, sets per region, the mode chip
    *   /plan-setup       Настройка плана: the mode, days a week, workout length, region goals
    *   /frequency        Сколько ходить: the planner's options for the week, what each covers
    *   /week-plan        План недели: this week's workouts, their exercises, edits, start one
    *   /nutrition        Питание: a day's protein and creatine, the week, the user's foods
-   *   /nutrition-settings  Settings → Nutrition: switches, protein target, quick chips, creatine routine
+   *   /nutrition-settings  Body's gear: switches, protein target, quick chips, creatine routine
    * Any other path shows a not-found page with the tab bar, so a bad link is never a dead end.
    * Route components read route.parts / route.query themselves.
    */
@@ -62,7 +64,7 @@
     group: ProgressGroup,
     exercise: ExercisePage,
     import: Import,
-    body: BodyWeight,
+    body: Body,
     gym: Gym,
     week: Week,
     'plan-setup': PlanSetup,
@@ -75,7 +77,7 @@
   // Backup reminder pop-up (waits for the first screen and any workout; once per launch).
   onMount(checkBackupReminder);
 
-  const Page = $derived(ROUTES[route.parts[0] as keyof typeof ROUTES] ?? Today);
+  const Page = $derived(route.path === '/body/weight' ? BodyWeight : (ROUTES[route.parts[0] as keyof typeof ROUTES] ?? Today));
   const known = $derived(isKnownRoute(route.path));
   const showTabs = $derived(isTabRoot(route.path) || !known);
 </script>

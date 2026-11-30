@@ -1,16 +1,15 @@
 <script lang="ts">
   import Header from '../components/Header.svelte';
-  import Sheet from '../components/Sheet.svelte';
   import Skeleton from '../components/Skeleton.svelte';
   import TrendChart, { type TrendPoint } from '../components/progress/TrendChart.svelte';
-  import { parseBodyKg, removeBodyWeight, saveBodyWeight, weightChangeText } from '../lib/bodyWeight';
+  import WeighInSheet from '../components/body/WeighInSheet.svelte';
+  import { weightChangeText } from '../lib/bodyWeight';
   import { fmtKg } from '../lib/coach/text';
   import { daysBetween, fmtDate, toISODate } from '../lib/dates';
   import { db } from '../lib/db/schema';
   import { fmtNumber, t } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
   import { creatineSince } from '../lib/nutrition/since.svelte';
-  import { showToast } from '../lib/ui/dialogs.svelte';
   import type { BodyWeight } from '../lib/types';
 
   const log = live(() => db.bodyWeights.orderBy('date').toArray());
@@ -35,49 +34,20 @@
   let open = $state(false);
   /** The weigh-in being changed; null when adding one. */
   let editing = $state<BodyWeight | null>(null);
-  let weight = $state('');
-  let date = $state(today);
-
-  const kg = $derived(parseBodyKg(weight));
-  const canSave = $derived(kg !== null && !!date && date <= today);
 
   function add() {
     editing = null;
-    weight = '';
-    date = today;
     open = true;
   }
 
   function edit(entry: BodyWeight) {
     editing = entry;
-    weight = fmtNumber(entry.kg);
-    date = entry.date;
     open = true;
-  }
-
-  async function save(e: SubmitEvent) {
-    e.preventDefault();
-    if (kg === null || !canSave) return;
-    try {
-      await saveBodyWeight({ date, kg }, editing?.date);
-      open = false;
-    } catch (err) {
-      console.error(err);
-      showToast(t('workout.saveFailed'));
-    }
-  }
-
-  async function remove() {
-    if (!editing) return;
-    const entry = $state.snapshot(editing);
-    open = false;
-    await removeBodyWeight(entry.date);
-    showToast(t('progress.weight.removed'), { actionLabel: t('common.undo'), onAction: () => void saveBodyWeight(entry) });
   }
 </script>
 
 <div class="page">
-  <Header title={t('progress.weight')} backTo="/progress" />
+  <Header title={t('progress.weight')} backTo="/body" />
 
   {#if !log.value}
     <Skeleton />
@@ -128,22 +98,7 @@
   {/if}
 </div>
 
-<Sheet bind:open title={editing ? t('progress.weight.edit') : t('progress.weight.log')}>
-  <form class="stack" onsubmit={save}>
-    <label class="field">
-      <span class="label">{t('progress.weight.label')}</span>
-      <input class="input" type="text" inputmode="decimal" autocomplete="off" placeholder={latest ? fmtNumber(latest.kg) : ''} bind:value={weight} {@attach (el) => el.focus()} />
-    </label>
-    <label class="field">
-      <span class="label">{t('workout.date')}</span>
-      <input class="input" type="date" max={today} bind:value={date} />
-    </label>
-    <button class="btn btn-primary btn-block" type="submit" disabled={!canSave}>{t('common.save')}</button>
-    {#if editing}
-      <button class="btn btn-ghost btn-block" type="button" onclick={remove}>{t('common.delete')}</button>
-    {/if}
-  </form>
-</Sheet>
+<WeighInSheet bind:open {editing} latestKg={latest?.kg} />
 
 <style>
   .now {

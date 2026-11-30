@@ -1,4 +1,5 @@
 import type { UiLang } from '../types';
+import * as body from './messages/body';
 import * as coach from './messages/coach';
 import * as common from './messages/common';
 import * as exercises from './messages/exercises';
@@ -34,6 +35,7 @@ const en = {
   ...planner.en,
   ...nutrition.en,
   ...nutritionContext.en,
+  ...body.en,
   ...foods.en,
   ...lookup.en,
 };
@@ -57,6 +59,7 @@ const de: Record<MsgKey, string> = {
   ...planner.de,
   ...nutrition.de,
   ...nutritionContext.de,
+  ...body.de,
   ...foods.de,
   ...lookup.de,
 };
@@ -77,6 +80,7 @@ const ru: Record<MsgKey, string> = {
   ...planner.ru,
   ...nutrition.ru,
   ...nutritionContext.ru,
+  ...body.ru,
   ...foods.ru,
   ...lookup.ru,
 };

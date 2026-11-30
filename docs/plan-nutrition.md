@@ -14,9 +14,9 @@ number in this file is an invented example or a starting value that suits any us
 | Protein | Today's grams against a target, logged in one or two taps | One row per thing eaten: grams of protein |
 | Foods | Their own presets ("Quark, 250 g"), a small built-in list, and an opt-in online lookup | The user's presets only |
 | Creatine | The user's own routine (one or more doses a day, an optional cycle), one tap per dose, calendar reminders | One row per dose: grams and time |
-| Context | Protein and creatine next to the week, Progress and body weight, plus a careful note when strength dips | Nothing: calculated |
+| Context | Protein and creatine next to the week, on the Body tab and with body weight, plus a careful note on Progress when strength dips | Nothing: calculated |
 
-Both parts are off until the user turns them on in Settings → Nutrition, so someone who only wants
+Both parts are off until the user turns them on in the Body tab's settings (its gear, `/nutrition-settings`), so someone who only wants
 to log workouts sees no change.
 
 Everything here is general guidance for healthy adults. The app says so once, on the Nutrition
@@ -69,7 +69,7 @@ empty and `nutrition` at its defaults.
   protein per 100 g and/or per portion, and the portion size. A food can be edited, and
   editing it never changes earlier entries, which keep their own grams. Deleting a food hides it
   (`hidden: true`) rather than removing the row.
-- **Settings → Nutrition:** switches for protein and for creatine; the target (below); the three
+- **Body tab → gear (`/nutrition-settings`):** switches for protein and for creatine; the target (below); the three
   quick chips (each 1–100 g); the creatine routine, cycle and calendar reminders; the note on general
   guidance.
 
@@ -89,7 +89,7 @@ export function targetReason(target: ProteinTarget, bodyKg: number): ReasonCode;
   These are starting values, not tuned to anyone.
 - Weight comes from `settings.bodyWeightKg`, the latest weigh-in, as the rest of the app's
   comparisons do. With no weigh-in, the card says "Add your weight to get a target", which links to
-  `/body`, and suggests the fixed option.
+  `/body/weight`, and suggests the fixed option.
 - `fixed` is for anyone the per-kg number doesn't suit, for example someone with a lot of body fat, for
   whom total weight overstates the need. The explanation says so in one line. The app never asks
   for body fat.
@@ -181,7 +181,7 @@ export function creatineRun(doses: CreatineDose[], routine: CreatineRoutine, tod
 Web Push needs a server to send them, and browsers never shipped notifications scheduled on the device.
 What works on any phone is the phone's own calendar:
 
-- Settings → Nutrition → "Add reminders to calendar" builds an `.ics` file on the device. Each dose with
+- Body → gear → "Add reminders to calendar" builds an `.ics` file on the device. Each dose with
   `remindAt` and `days: 'every'` becomes a recurring daily event with an alarm (`RRULE:FREQ=DAILY`,
   `VALARM`). With a cycle, the file holds the "on" stretches for the next 6 months as separate series.
   The calendar's own alarm does the reminding, so it works with the app closed and offline.
@@ -296,7 +296,7 @@ const DEFAULT_NUTRITION: NutritionSettings = {
 ### Screens and text
 
 - **Routes:** `/nutrition` joins `isKnownRoute()` (src/lib/router.svelte.ts). It isn't a tab, and
-  it's reached from the Today card and from Settings → Nutrition.
+  it's reached from the Today card and from the Body tab (`/body`).
 - **i18n:** new src/lib/i18n/messages/nutrition.ts, registered in src/lib/i18n/messages.ts. Grams go
   through `fmtNumber()`; "g" and "g/kg" are message keys, not literals. German and Russian labels on
   the chips and the card are checked at phone width.
@@ -403,7 +403,7 @@ Step N3.0 adds this line to CLAUDE.md (Scope), in the same commit as the code:
 
 ### What the user gets
 
-- With Settings → Nutrition → "Look up products online" on, the add sheet has a barcode button and
+- With Body → gear → "Look up products online" on, the add sheet has a barcode button and
   a "Search online" row under the local results.
 - A barcode is read with the camera on both phones, through one API. Chrome on Android has
   `BarcodeDetector` built in. iOS Safari has it only behind a setting, so the npm package
@@ -466,9 +466,9 @@ either: only the user's tags do that.
 - **Workout summary (`/summary/:id`):** one chip, "+ Protein", for the shake after training, which
   opens the add sheet for the workout's day. It shows no protein figure, since the day isn't over
   when the summary shows.
-- **Progress:** a Nutrition section with weeks against the target (average of logged days, last 8
+- **Body tab (`/body`):** weekly charts of protein against the target (average of logged days, last 8
   weeks) and creatine days a week. It's shown only when that part is on and something is logged.
-- **Body weight (`/body`):** the chart marks the day a creatine run started (`since`), with "In the
+- **Body weight (`/body/weight`):** the chart marks the day a creatine run started (`since`), with "In the
   first weeks creatine often adds 1–2 kg, mostly water". This is the one place where creatine is
   directly related to a number in the app. Since comparisons hold every session at the latest weight,
   a bodyweight exercise's status moves with it. The note explains why.
@@ -484,7 +484,7 @@ export function proteinDipNote(input: {
 }): ProteinDipNote | null;
 ```
 
-It's shown on Progress, above the Nutrition section, only when all of these hold:
+It's shown on Progress (the weekly charts are on the Body tab), only when all of these hold:
 
 - at least 2 main lifts are `'stalled'` or `'dropping'` (src/lib/coach/status.ts), and none of
   them is `'returning'` from a break, because a break explains it better;
@@ -528,7 +528,7 @@ committed and pushed to `main` once green.
 |---|---|---|---|
 | N1.1 | Tables, `normalizeTables()`, `normalizeNutrition()`, backup and import, migration tests | v6 | After plan-week (done) |
 | N1.2 | `protein.ts`, `creatine.ts` and their tests | — | Independent |
-| N1.3 | Today card, add sheet, Nutrition screen, Settings → Nutrition, logger chip for a pre-workout dose, i18n | — | Independent; best before phase 4 so the Week screen can show it |
+| N1.3 | Today card, add sheet, Nutrition screen, its settings (Body tab's gear), logger chip for a pre-workout dose, i18n | — | Independent; best before phase 4 so the Week screen can show it |
 | N1.4 | Calendar reminders (`.ics` through `shareOrDownload()`) | — | Independent |
 | N2.1 | `foods.ts` from BLS 4.0 (licence checked first), three-language names, test, credit | — | Independent |
 | N3.0 | CORS spike from the deployed origin; CLAUDE.md line (approved 2026-11-30) | — | Independent |

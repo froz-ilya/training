@@ -25,7 +25,7 @@
   import type { CreatineDays, CreatineSlot, CreatineWhen, NutritionSettings } from '../lib/types';
 
   /**
-   * Settings → Nutrition (`/nutrition-settings`): the two switches, the online lookup's switch (N3), the protein target and its reason,
+   * Body's settings (`/nutrition-settings`, the gear on the Body tab): the two switches, the online lookup's switch (N3), the protein target and its reason,
    * the quick chips, the creatine routine and its optional cycle, and the one note on general guidance.
    */
 
@@ -191,7 +191,7 @@
 </script>
 
 <div class="page">
-  <Header title={t('nutrition.settings.title')} backTo="/settings" />
+  <Header title={t('nutrition.settings.title')} backTo="/body" />
 
   <div class="content-in">
     <div class="list">
@@ -247,7 +247,7 @@
 
           <div class="reason">
             {#if reason.kind === 'noWeight'}
-              <a href="#/body">{reasonText(reason)}</a>
+              <a href="#/body/weight">{reasonText(reason)}</a>
             {:else}
               <span>{reasonText(reason)}</span>
             {/if}

@@ -55,7 +55,7 @@ describe('helpers', () => {
 describe('updating at a quiet moment', () => {
   const quiet = { path: '/', overlay: false, backingUp: false, activeWorkout: false };
 
-  it.each(['/', '/history', '/progress', '/exercises'])('can reload on %s', (path) => {
+  it.each(['/', '/history', '/progress', '/body', '/exercises'])('can reload on %s', (path) => {
     expect(isQuietMoment({ ...quiet, path })).toBe(true);
   });
 

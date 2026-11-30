@@ -4,7 +4,7 @@
   import Icon from '../components/Icon.svelte';
   import { lastBackupLabel, runBackup } from '../lib/backupReminder';
   import { avoidedExercises, loadLimitations, saveExerciseSettings, sometimesExercises } from '../lib/coach/data';
-  import { fmtKg, limitationCounts, limitationTitle } from '../lib/coach/text';
+  import { limitationCounts, limitationTitle } from '../lib/coach/text';
   import { applyBackup, readBackup, type BackupContents } from '../lib/db/backup';
   import { KEEP_COPIES, listCopies, restoreCopy, type SafetyCopy } from '../lib/db/safety';
   import { db } from '../lib/db/schema';
@@ -217,30 +217,6 @@
         <button role="radio" aria-checked={settings.theme === theme.value} class:active={settings.theme === theme.value} onclick={() => set('theme', theme.value)}>{theme.label}</button>
       {/each}
     </div>
-  </section>
-
-  <section class="section">
-    <h2 class="section-title">{t('settings.body.title')}</h2>
-    <div class="list">
-      <a class="list-item" href="#/body">
-        <span class="body grow"><span class="title">{t('settings.body.weight')}</span></span>
-        <span class="muted">{settings.bodyWeightKg ? fmtKg(settings.bodyWeightKg) : t('settings.body.notSet')}</span>
-        <Icon name="chevron" size={16} />
-      </a>
-    </div>
-    <p class="hint small muted">{t('settings.body.hint')}</p>
-  </section>
-
-  <section class="section">
-    <h2 class="section-title">{t('nutrition.settings.title')}</h2>
-    <div class="list">
-      <a class="list-item" href="#/nutrition-settings">
-        <span class="body grow"><span class="title">{t('nutrition.settings.row')}</span></span>
-        <span class="muted">{settings.nutrition.protein || settings.nutrition.creatine ? t('nutrition.settings.on') : t('nutrition.settings.off')}</span>
-        <Icon name="chevron" size={16} />
-      </a>
-    </div>
-    <p class="hint small muted">{t('nutrition.settings.hint')}</p>
   </section>
 
   <section class="section">

@@ -3,6 +3,7 @@ import { daysBetween } from '../dates';
 import type { Exercise, Muscle } from '../types';
 import type { RotationWorkout } from './next';
 import { median } from './position';
+import { weeksBack } from './summary';
 
 /** How many exercises a muscle usually gets in a week, so the planner doesn't pile on more. */
 
@@ -12,15 +13,18 @@ const TRAINED_WEEKS = 12;
 const MIN_TRAINED_WEEKS = 4;
 /** A muscle seen in fewer of them has no rhythm of its own yet. */
 const MIN_MUSCLE_WEEKS = 3;
-const DAYS_IN_WEEK = 7;
+/** Days a small muscle rests from its last work before it's brought into another day: none the day after. */
+const BORROW_REST_DAYS = 2;
 /** Muscles that move between workout types, so they can be added to one that doesn't usually have them. */
 export const SMALL: readonly Muscle[] = ['biceps', 'triceps', 'forearms', 'abs', 'calves'];
 
 export interface MuscleBudget {
   /** Exercises in a usual week. */
   usual: number;
-  /** Exercises in the last 7 days. */
+  /** Exercises this week, Monday to today. */
   done: number;
+  /** Days since the muscle last had work, today being 0; none in the history read, undefined. */
+  sinceLast?: number;
 }
 
 /** What a workout really worked: its known exercises with work sets, or all of them with none noted. */
@@ -31,12 +35,13 @@ export function workedExercises(workout: RotationWorkout, exercises: Map<string,
 }
 
 /**
- * Each muscle's usual week and its last 7 days. Weeks are counted back from today rather than from
- * Monday: abs on Sunday and again on Monday are two days running, which calendar weeks would read as
- * two separate weeks. The last 7 days stay out of the usual count, because they're what's compared
- * with it. Weeks with no workouts stay out too, so a holiday doesn't lower it. Empty with too little
- * history, and a muscle with no rhythm of its own has no entry. `notThisWeek` keeps work out of the
- * last 7 days, while it still counts towards the usual week.
+ * Each muscle's usual week and this week so far. A week is the calendar week, Monday to Sunday, as
+ * everywhere in the app (weekStart() in summary.ts), so the week the user sees is the week the plan
+ * fills. Two days running across a Monday, abs on Sunday and again on Monday, fall in two weeks: the
+ * rest between them is fitWeek()'s, by `sinceLast`. This week stays out of the usual count, because
+ * it's what's compared with it. Weeks with no workouts stay out too, so a holiday doesn't lower it.
+ * Empty with too little history, and a muscle with no rhythm of its own has no entry. `notThisWeek`
+ * keeps work out of this week's count, while it still counts towards the usual week.
  */
 export function muscleBudgets(
   workouts: RotationWorkout[],
@@ -45,14 +50,16 @@ export function muscleBudgets(
   notThisWeek?: (workout: RotationWorkout, muscle: Muscle) => boolean,
 ): Map<Muscle, MuscleBudget> {
   const weeks = new Map<number, Map<Muscle, number>>();
+  const last = new Map<Muscle, number>();
   for (const workout of workouts) {
     const daysAgo = daysBetween(workout.date, today);
     if (daysAgo < 0) continue;
-    const week = Math.floor(daysAgo / DAYS_IN_WEEK);
+    const week = weeksBack(workout.date, today);
     const counts = weeks.get(week) ?? new Map<Muscle, number>();
     weeks.set(week, counts);
     for (const id of workedExercises(workout, exercises)) {
       const muscle = exercises.get(id)!.muscle;
+      last.set(muscle, Math.min(daysAgo, last.get(muscle) ?? daysAgo));
       if (week === 0 && notThisWeek?.(workout, muscle)) continue;
       counts.set(muscle, (counts.get(muscle) ?? 0) + 1);
     }
@@ -60,11 +67,11 @@ export function muscleBudgets(
   const trained = [...weeks.keys()].filter((week) => week > 0).sort((a, b) => a - b).slice(0, TRAINED_WEEKS);
   const budgets = new Map<Muscle, MuscleBudget>();
   if (trained.length < MIN_TRAINED_WEEKS) return budgets;
-  const lastDays = weeks.get(0);
+  const thisWeek = weeks.get(0);
   for (const muscle of new Set(trained.flatMap((week) => [...weeks.get(week)!.keys()]))) {
     const perWeek = trained.map((week) => weeks.get(week)!.get(muscle) ?? 0);
     if (perWeek.filter(Boolean).length < MIN_MUSCLE_WEEKS) continue;
-    budgets.set(muscle, { usual: Math.round(median(perWeek)), done: lastDays?.get(muscle) ?? 0 });
+    budgets.set(muscle, { usual: Math.round(median(perWeek)), done: thisWeek?.get(muscle) ?? 0, sinceLast: last.get(muscle) });
   }
   return budgets;
 }
@@ -106,8 +113,9 @@ export interface WeekFit {
 /**
  * Fits the slots after the main lifts to the week. A filler whose muscle has reached its usual count
  * goes. Free slots then take the variant's own exercises, a muscle that's due first, and last a small
- * muscle that's due from what the user does elsewhere. A muscle with no budget isn't limited, and one
- * usually done less than weekly still gets one exercise. A partner counts with its day however soon
+ * muscle that's due from what the user does elsewhere, but not the day after it was last trained: a
+ * new week doesn't mean it has rested. A muscle with no budget isn't limited, and one usually done
+ * less than weekly still gets one exercise. A partner counts with its day however soon
  * that comes round, because a rotation doesn't keep to seven days. `enough` and `needed` carry the
  * user's goals for parts of the body. Not under `min`.
  */
@@ -155,7 +163,8 @@ export function fitWeek(plan: WeekPlan, budgets: Map<Muscle, MuscleBudget>, exer
   };
   fill(plan.pool, due);
   fill(plan.pool, () => true);
-  fill(plan.borrowable, (muscle) => due(muscle) && SMALL.includes(muscle) && !plan.elsewhere.includes(muscle));
+  const rested = (muscle: Muscle) => (budgets.get(muscle)?.sinceLast ?? Infinity) >= BORROW_REST_DAYS;
+  fill(plan.borrowable, (muscle) => due(muscle) && SMALL.includes(muscle) && !plan.elsewhere.includes(muscle) && rested(muscle));
 
   const floor = Math.min(plan.min, plan.exerciseIds.length);
   while (exerciseIds.length < floor) exerciseIds.push(leftOut.shift()!);

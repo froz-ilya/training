@@ -1,4 +1,4 @@
-import { fromISODate, toISODate } from '../dates';
+import { daysBetween, fromISODate, toISODate } from '../dates';
 import type { Load } from '../types';
 import { IMPROVEMENT } from './status';
 import { comparableSets, estimateSet, type Session, type SessionSet } from './strength';
@@ -74,6 +74,11 @@ export function weekStart(date: string): string {
   const day = fromISODate(date);
   day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
   return toISODate(day);
+}
+
+/** Calendar weeks from `date`'s week to `today`'s: 0 for this week, 1 for the week before. */
+export function weeksBack(date: string, today: string): number {
+  return Math.round(daysBetween(weekStart(date), weekStart(today)) / 7);
 }
 
 export interface WeekVolume {

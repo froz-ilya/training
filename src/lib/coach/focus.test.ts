@@ -17,8 +17,11 @@ import { planNextType, workoutTypes, type RotationWorkout } from './next';
 const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
 type Goals = Partial<Record<BodyRegion, RegionGoal>>;
 
-/** A Monday. */
-const TODAY = '2026-03-02';
+/**
+ * A Sunday: this calendar week, Monday to today, holds the same 7 days as counting back from today, so
+ * fixtures written as "n days ago" mean what they say. The calendar-week cases use other weekdays.
+ */
+const TODAY = '2026-03-08';
 const pace = { today: TODAY, perWeek: 3 };
 
 function daysBefore(days: number): string {
@@ -27,10 +30,15 @@ function daysBefore(days: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-const on = (daysAgo: number, exerciseIds: string[], sets: Record<string, number> = {}): RotationWorkout => {
-  const date = daysBefore(daysAgo);
+const on = (daysAgo: number, exerciseIds: string[], sets: Record<string, number> = {}): RotationWorkout => onFrom(TODAY, daysAgo, exerciseIds, sets);
+
+/** A workout `daysAgo` days before another day than TODAY, to set the calendar week against. */
+function onFrom(today: string, daysAgo: number, exerciseIds: string[], sets: Record<string, number> = {}): RotationWorkout {
+  const d = new Date(`${today}T12:00:00`);
+  d.setDate(d.getDate() - daysAgo);
+  const date = toISODate(d);
   return { id: date, date, exerciseIds, workSets: Object.fromEntries(exerciseIds.map((id) => [id, sets[id] ?? 3])) };
-};
+}
 
 const CHEST = ['barbell-bench-press', 'incline-dumbbell-press', 'machine-chest-press', 'pec-deck', 'cable-crossover'];
 const LEGS = ['barbell-squat', 'leg-press', 'lying-leg-curl', 'leg-extension', 'seated-leg-curl'];
@@ -57,9 +65,15 @@ describe('weekSets', () => {
     expect(sets.get('lowerBack')).toBe(3);
   });
 
-  it('counts the last 7 days and nothing else', () => {
-    const sets = week([on(7, ['pec-deck']), on(6, ['pec-deck']), on(0, ['pec-deck']), on(-1, ['pec-deck'])]);
-    expect(sets.get('chest')).toBe(6);
+  it('counts this calendar week, Monday to today, and nothing else', () => {
+    // Sunday before, Monday, Wednesday, Sunday and the Monday after.
+    const days = ['2026-03-01', '2026-03-02', '2026-03-04', '2026-03-08', '2026-03-09'];
+    const workouts = days.map((date) => ({ id: date, date, exerciseIds: ['pec-deck'], workSets: { 'pec-deck': 3 } }));
+    expect(weekSets(workouts, exercises, '2026-03-08').get('chest')).toBe(9);
+    expect(weekSets(workouts, exercises, '2026-03-04').get('chest')).toBe(6);
+    // On Monday the week starts afresh: Sunday's workout, the day before, is last week's.
+    expect(weekSets(workouts, exercises, '2026-03-02').get('chest')).toBe(3);
+    expect(weekSets(workouts, exercises, '2026-03-09').get('chest')).toBe(3);
   });
 
   it('skips exercises it doesn’t know', () => {
@@ -579,46 +593,63 @@ describe('light work on another day', () => {
   });
 
   describe('with its own day later in the week', () => {
-    /** Back in two days, then legs in four. */
+    // Today is a Wednesday here, with its own day for hamstrings ahead this week or next.
+    const WEDNESDAY = '2026-03-04';
+    const midweek: FocusPlan = {
+      ...chestDay,
+      today: WEDNESDAY,
+      lastMain: new Map([
+        ['hamstrings', '2026-03-01'],
+        ['quads', '2026-03-01'],
+      ]),
+    };
+    /** Back on Friday, then legs on Sunday, both this week. */
     const upcoming = [
       { groups: ['back'] as MuscleGroup[], partners: [], days: 2 },
       { groups: ['legs'] as MuscleGroup[], partners: [], days: 4 },
     ];
-    const share = (budget: number, byDaysAgo: number[] = []): FocusWeek => ({
+    /** Legs next Monday instead. */
+    const nextWeek = [upcoming[0], { ...upcoming[1], days: 5 }];
+    const share = (budget: number, given = 0, earlier = 0): FocusWeek => ({
       budget,
-      given: new Map([['hamstrings', byDaysAgo.reduce((sum, sets) => sum + sets, 0)]]),
-      earlier: new Map(),
-      byDaysAgo,
+      given: new Map([['hamstrings', given]]),
+      earlier: new Map([['hamstrings', earlier]]),
     });
 
-    it('keeps a new exercise’s sets for the leg day before it spends any here', () => {
+    it('keeps a new exercise’s sets for the leg day this week before it spends any here', () => {
       // Five sets in all: three for the leg curl here would leave the leg day two.
-      expect(fit({ ...chestDay, upcoming, week: share(5) }, hamstrings)).toMatchObject({ picks: [], held: 'ownDay' });
-      expect(fit({ ...chestDay, upcoming, week: share(6) }, hamstrings).picks).toMatchObject([{ exerciseId: 'lying-leg-curl', otherDay: true }]);
-      // Further off than the 7 days the share counts, nothing is kept.
-      expect(fit({ ...chestDay, upcoming: [{ ...upcoming[1], days: 7 }], week: share(5) }, hamstrings).picks).toHaveLength(1);
+      expect(fit({ ...midweek, upcoming, week: share(5) }, hamstrings)).toMatchObject({ picks: [], held: 'ownDay' });
+      expect(fit({ ...midweek, upcoming, week: share(6) }, hamstrings).picks).toMatchObject([{ exerciseId: 'lying-leg-curl', otherDay: true }]);
     });
 
-    it('counts only what will still count on that day', () => {
-      // Three sets from 3 days ago will be a week old on the leg day; from 2 days ago they still count then.
-      expect(fit({ ...chestDay, upcoming, week: share(8, [0, 0, 0, 3]) }, hamstrings).picks).toHaveLength(1);
-      expect(fit({ ...chestDay, upcoming, week: share(8, [0, 0, 3]) }, hamstrings)).toMatchObject({ picks: [], held: 'ownDay' });
-      // Without the days, all of it is taken to count still.
-      expect(fit({ ...chestDay, upcoming, week: { ...share(8, [0, 0, 0, 3]), byDaysAgo: undefined } }, hamstrings).picks).toEqual([]);
+    it('keeps nothing for a leg day next week, which starts with a fresh share', () => {
+      expect(fit({ ...midweek, upcoming: nextWeek, week: share(5) }, hamstrings).picks).toHaveLength(1);
+      // On Sunday, a leg day two days on is already next week's.
+      expect(fit({ ...chestDay, upcoming, week: share(5) }, hamstrings).picks).toHaveLength(1);
+      // On Monday, one six days on is still this week's.
+      const monday: FocusPlan = { ...midweek, today: '2026-03-02', lastMain: new Map([['hamstrings', '2026-02-27']]) };
+      expect(fit({ ...monday, upcoming: [{ ...upcoming[1], days: 6 }], week: share(5) }, hamstrings)).toMatchObject({ picks: [], held: 'ownDay' });
     });
 
-    it('lets another muscle use what the one first in line won’t need by its own day', () => {
-      // Hamstrings waited and are planned already; quads got four sets 3 days ago, which are gone by the leg day.
-      const withCurl: FocusPlan = { ...chestDay, exerciseIds: [...CHEST4.slice(0, 3), 'seated-leg-curl'], upcoming };
+    it('counts everything given this week until Sunday, and nothing from last week', () => {
+      // Three sets given on Monday still count on Sunday's leg day: 8 less 3 leaves no room for both.
+      expect(fit({ ...midweek, upcoming, week: share(8, 3) }, hamstrings)).toMatchObject({ picks: [], held: 'ownDay' });
+      // The same three given last week are gone.
+      expect(fit({ ...midweek, upcoming, week: share(8, 0, 3) }, hamstrings).picks).toHaveLength(1);
+    });
+
+    it('keeps room for the muscle first in line only when its day is this week', () => {
+      // Hamstrings waited and are planned already; quads got four sets this week.
+      const withCurl: FocusPlan = { ...midweek, exerciseIds: [...CHEST4.slice(0, 3), 'seated-leg-curl'] };
       const both: Goals = { quads: 'focus', hamstrings: 'focus' };
-      const gone: FocusWeek = { budget: 8, given: new Map([['quads', 4], ['hamstrings', 0]]), earlier: new Map(), byDaysAgo: [0, 0, 0, 4] };
-      expect(fit({ ...withCurl, week: gone }, both)).toMatchObject({
+      const given: FocusWeek = { budget: 8, given: new Map([['quads', 4], ['hamstrings', 0]]), earlier: new Map() };
+      // Their leg day is this week, so the room left stays kept for hamstrings there.
+      expect(fit({ ...withCurl, upcoming, week: given }, both)).toMatchObject({ picks: [], held: 'turn' });
+      // Next week it has a share of its own, so quads can use this week's.
+      expect(fit({ ...withCurl, upcoming: nextWeek, week: given }, both)).toMatchObject({
         picks: [{ exerciseId: 'leg-extension', region: 'quads', otherDay: true }],
         extra: [{ exerciseId: 'seated-leg-curl', region: 'hamstrings' }],
       });
-      // From yesterday, they still count on the leg day, so the room stays kept for hamstrings there.
-      const kept = fit({ ...withCurl, week: { ...gone, byDaysAgo: [0, 4] } }, both);
-      expect(kept).toMatchObject({ picks: [], held: 'turn' });
     });
 
     it('keeps the leg day’s own hamstring work in a beginner’s rotation', () => {
@@ -627,15 +658,22 @@ describe('light work on another day', () => {
         ['lat-pulldown', 'seated-cable-row', 'dumbbell-curl'],
         ['leg-press', 'leg-extension', 'crunch'],
       ];
-      // Mondays, Wednesdays and Fridays for three weeks: chest comes up today, and legs on Friday.
-      const history = [21, 19, 17, 14, 12, 10, 7, 5, 3].map((daysAgo, i) => on(daysAgo, BEG[i % 3]));
-      const chest = plan(history, hamstrings);
+      // Every other day or so for three weeks, ending with legs: chest comes up today, and legs 4 days on.
+      const rotation = (today: string) => [21, 19, 17, 14, 12, 10, 7, 5, 3].map((daysAgo, i) => onFrom(today, daysAgo, BEG[i % 3]));
+      const planOn = (today: string, pick = {}) => planNextType(rotation(today), exercises, { today, perWeek: 3 }, pick, hamstrings)!;
+      // On a Monday, legs come on Friday: the same week, so chest keeps its hands off the share.
+      const chest = planOn('2026-03-02');
       expect(chest.key).toBe('chest');
       expect(chest.focus).toEqual([]);
       expect(chest.focusHeld).toBe('ownDay');
-      const legs = plan(history, hamstrings, { type: 'legs' });
+      const legs = planOn('2026-03-02', { type: 'legs' });
       expect(legs.focus).toMatchObject([{ region: 'hamstrings' }]);
       expect(legs.focus[0].otherDay).toBeUndefined();
+      // On a Friday, legs come on Tuesday, in a week with a share of its own: chest may use this one.
+      const friday = planOn('2026-03-06');
+      expect(friday.key).toBe('chest');
+      expect(friday.focusHeld).toBeUndefined();
+      expect(friday.focus).toMatchObject([{ region: 'hamstrings', otherDay: true }]);
     });
   });
 
@@ -798,7 +836,7 @@ describe('focusWeek', () => {
     expect(read([...history, on(2, CHEST)]).given.get('chest')).toBe(0);
   });
 
-  it('counts nothing for the same type twice in 7 days with nothing added', () => {
+  it('counts nothing for the same type twice in one week with nothing added', () => {
     const legs: Goals = { quads: 'focus', hamstrings: 'focus' };
     const twice = read([on(20, LEGS), on(13, LEGS), on(6, LEGS), on(1, LEGS)], legs);
     expect([...twice.given.values()]).toEqual([0, 0]);
@@ -852,7 +890,7 @@ describe('focusWeek', () => {
     expect(read([on(9, LEGS), one]).given.get('chest')).toBe(1);
   });
 
-  it('keeps the week before apart, for taking turns', () => {
+  it('keeps last week apart, for taking turns', () => {
     const history = [on(24, CHEST), on(17, CHEST), withExtra(on(10, CHEST), { 'pec-deck': 2 })];
     const week = read(history);
     expect(week.given.get('chest')).toBe(0);
@@ -866,6 +904,42 @@ describe('focusWeek', () => {
     const week = read([on(24, day), on(17, day), on(10, day), thisWeek], goals);
     expect(week.given.get('chest')).toBe(1);
     expect(week.given.get('sideDelts')).toBe(0);
+  });
+
+  describe('by calendar week', () => {
+    const at = (date: string, ids: string[]): RotationWorkout => ({ id: date, date, exerciseIds: ids, workSets: Object.fromEntries(ids.map((id) => [id, 3])) });
+    const readOn = (today: string, workouts: RotationWorkout[]) => focusWeek(workouts, exercises, chestFocus, today, workoutTypes(workouts, exercises, today));
+    /** Chest on the Mondays of February, then two extra sets on Sunday 1 March, late at night or not. */
+    const history = [at('2026-02-09', CHEST), at('2026-02-16', CHEST), at('2026-02-23', CHEST), withExtra(at('2026-03-01', CHEST), { 'pec-deck': 2 })];
+
+    it('counts what Focus gave this week until Sunday', () => {
+      expect(readOn('2026-03-01', history).given.get('chest')).toBe(2);
+    });
+
+    it('starts afresh on Monday: what it gave last week doesn’t carry over, and only decides turns', () => {
+      for (const today of ['2026-03-02', '2026-03-04', '2026-03-08']) {
+        const week = readOn(today, history);
+        expect(week.given.get('chest'), today).toBe(0);
+        expect(week.earlier.get('chest'), today).toBe(2);
+      }
+      expect(readOn('2026-03-09', history).earlier.get('chest')).toBe(0);
+    });
+
+    it('counts an exercise new to its type in the week it came, and from the next week it’s part of the type', () => {
+      const swapped = [...CHEST.slice(0, 4), 'dumbbell-fly'];
+      const first = [...history.slice(0, 3), at('2026-02-27', swapped)];
+      expect(readOn('2026-03-01', first).given.get('chest')).toBe(3);
+      // Done again on Monday: last week's Friday already had it.
+      expect(readOn('2026-03-02', [...first, at('2026-03-02', swapped)]).given.get('chest')).toBe(0);
+    });
+
+    it('sets the usual week from whole calendar weeks before this one', () => {
+      const tens = Object.fromEntries(CHEST.map((id) => [id, 10]));
+      // 50 sets in the week of 16 February, 30 in that of 23 February over its Monday and Sunday: a usual
+      // week of 40. Counted back 7 days at a time from Wednesday, it would be 15, 15 and 50.
+      const weeks = [{ ...at('2026-02-16', CHEST), workSets: tens }, at('2026-02-23', CHEST), at('2026-03-01', CHEST), at('2026-03-02', CHEST)];
+      expect(readOn('2026-03-04', weeks).budget).toBe(8);
+    });
   });
 
   it('reads only Focus muscles', () => {
@@ -902,6 +976,15 @@ describe('Focus’s share of the week', () => {
     expect(held).toBe('week');
   });
 
+  it('orders muscles by how short they’ll be on Sunday, with the usual work of the days to come', () => {
+    const roomy: FocusPlan = { ...full, anchors: PRESSES, max: 4, recent: [...PRESSES, 'lateral-raise', 'dumbbell-curl'] };
+    const goals: Goals = { sideDelts: 'focus', biceps: 'focus' };
+    const pickFor = (laterThisWeek: RegionSets) => fit({ ...roomy, laterThisWeek }, goals).picks.map((p) => p.region);
+    // Curls come on Wednesday's back day, so the lateral raise goes in today; and the other way round.
+    expect(pickFor(new Map([['biceps', 6]]))).toEqual(['sideDelts']);
+    expect(pickFor(new Map([['sideDelts', 6]]))).toEqual(['biceps']);
+  });
+
   it('says nothing when it held nothing back', () => {
     expect(fit({ ...full, week: share(8, { chest: 8 }) }, { chest: 'focus' }, new Map([['chest', 3]])).held).toBeUndefined();
     expect(fit({ ...full, week: share(0) }, {}).held).toBeUndefined();
@@ -929,11 +1012,11 @@ describe('Focus’s share of the week', () => {
       expect(slot({ ...legDay, week: share(20) })).toEqual([['leg-extension', 'quads']]);
     });
 
-    it('gives it to the one that got nothing from Focus over the last 7 days', () => {
+    it('gives it to the one that got nothing from Focus this week', () => {
       expect(slot({ ...legDay, week: share(20, { quads: 3 }) })).toEqual([['seated-leg-curl', 'hamstrings']]);
     });
 
-    it('of two that both waited, to the one that got less the week before', () => {
+    it('of two that both waited, to the one that got less last week', () => {
       expect(slot({ ...legDay, week: share(20, {}, { quads: 4 }) })).toEqual([['seated-leg-curl', 'hamstrings']]);
     });
 
@@ -1205,9 +1288,9 @@ describe('Focus held back in the plan', () => {
   });
 });
 
-describe('Focus’s share with a type trained twice in 7 days', () => {
-  /** Chest, legs and back every other day with nothing added: legs 6 days ago, back 4, chest 2. */
-  const history = [26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2].map((daysAgo, i) => on(daysAgo, [CHEST, LEGS, BACK][i % 3]));
+describe('Focus’s share with a type trained twice in one week', () => {
+  /** Chest, legs and back every other day with nothing added: this week chest on Monday and again today, Sunday. */
+  const history = [24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0].map((daysAgo, i) => on(daysAgo, [CHEST, LEGS, BACK][i % 3]));
   const five: Goals = { chest: 'focus', quads: 'focus', hamstrings: 'focus', sideDelts: 'focus', biceps: 'focus' };
 
   it('finds nothing given, so Focus adds and says nothing held', () => {

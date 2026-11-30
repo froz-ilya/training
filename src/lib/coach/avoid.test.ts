@@ -11,8 +11,8 @@ import { planNextType, type NextPick, type RotationWorkout } from './next';
 const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
 type Goals = Partial<Record<BodyRegion, RegionGoal>>;
 
-/** A Monday. */
-const TODAY = '2026-03-02';
+/** A Sunday: "n days ago" up to 6 is this calendar week, Monday to today. */
+const TODAY = '2026-03-08';
 const pace = { today: TODAY, perWeek: 3 };
 
 function daysBefore(days: number): string {

@@ -229,7 +229,8 @@ describe('planning from a combined day', () => {
   });
 
   it('does not limit the type’s own muscle, and limits the other type’s in a filler', () => {
-    const today = '2026-03-02';
+    // A Sunday: 6 and 3 days ago are this calendar week.
+    const today = '2026-03-08';
     const on = (daysAgo: number, sets: Record<string, number>) => {
       const d = new Date(`${today}T12:00:00`);
       d.setDate(d.getDate() - daysAgo);
@@ -244,7 +245,8 @@ describe('planning from a combined day', () => {
   });
 
   it('counts a combined day’s work in the week', () => {
-    const today = '2026-03-02';
+    // A Sunday: 6 and 3 days ago are this calendar week.
+    const today = '2026-03-08';
     const on = (daysAgo: number, sets: Record<string, number>) => {
       const d = new Date(`${today}T12:00:00`);
       d.setDate(d.getDate() - daysAgo);

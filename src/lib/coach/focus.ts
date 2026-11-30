@@ -1,13 +1,14 @@
 import { difficultyOf, difficultyPoints } from '../catalog/difficulty';
 import { dayWork, groupOf, type MuscleGroup } from '../catalog/groups';
 import { BODY_REGIONS, MUSCLE_OF, regionsOf, weightOf } from '../catalog/regions';
-import { daysBetween } from '../dates';
+import { daysBetween, fromISODate, toISODate } from '../dates';
 import type { BodyRegion, Exercise, Muscle, RegionGoal } from '../types';
 import { regionRange } from './balance';
 import { SMALL } from './budget';
 import type { FocusExtra, FocusPick, RotationWorkout } from './next';
 import { median } from './position';
 import type { SometimesPick } from './sometimes';
+import { weeksBack, weekStart } from './summary';
 
 /**
  * The user's goals for parts of the body, as the planner follows them. A Focus muscle that's short
@@ -50,11 +51,11 @@ export function extraCounts(exercise: Exercise, goals: RegionGoals): boolean {
 /** Days a muscle rests after its main work before light work on another day. */
 const REST_DAYS = 2;
 /**
- * A starting value: the share of a usual week's work sets that Focus may add over 7 days, so even many
- * Focus muscles don't make the week much bigger than the user is used to.
+ * A starting value: the share of a usual week's work sets that Focus may add in a calendar week, so
+ * even many Focus muscles don't make the week much bigger than the user is used to.
  */
 const FOCUS_SHARE = 0.2;
-/** A starting value: the least Focus may add over 7 days, an exercise and a set, so a small week still gets some. */
+/** A starting value: the least Focus may add in a week, an exercise and a set, so a small week still gets some. */
 const MIN_FOCUS_SETS = 4;
 /** A starting value for a usual week with too little history to go by: three workouts of four or five exercises. */
 const DEFAULT_WEEK_SETS = 40;
@@ -77,13 +78,21 @@ export const MANY_FOCUS = 3;
 
 const setsOf = (week: RegionSets, region: BodyRegion) => week.get(region) ?? 0;
 
-/** The last 7 days, from the same place the rotation reads them. */
+/** Days left in today's calendar week after today: 0 on a Sunday, 6 on a Monday. */
+export function daysLeftInWeek(today: string): number {
+  return DAYS_IN_WEEK - 1 - daysBetween(weekStart(today), today);
+}
+
+/**
+ * This week, Monday to today, from the same place the rotation reads them. A workout belongs to the
+ * week of its stored date, the day it started, so one that runs past midnight on Sunday stays whole.
+ */
 export function weekSets(workouts: RotationWorkout[], exercises: Map<string, Exercise>, today: string): RegionSets {
   const week: RegionSets = new Map();
   const add = (region: BodyRegion, sets: number) => week.set(region, setsOf(week, region) + sets);
+  const monday = weekStart(today);
   for (const { date, workSets } of workouts) {
-    const daysAgo = daysBetween(date, today);
-    if (daysAgo < 0 || daysAgo >= DAYS_IN_WEEK) continue;
+    if (date < monday || date > today) continue;
     for (const [id, sets] of Object.entries(workSets)) {
       const exercise = exercises.get(id);
       if (!exercise) continue;
@@ -118,19 +127,14 @@ export function trainsShortFocus(exercise: Exercise, goals: RegionGoals, week: R
   return regionsOf(exercise).main.some((region) => goals[region] === 'focus' && setsOf(week, region) < regionRange(region, 'focus').low);
 }
 
-/** What Focus has given lately, and what it may give. */
+/** What Focus has given this week, and what it may give. */
 export interface FocusWeek {
-  /** Work sets Focus may add over 7 days. */
+  /** Work sets Focus may add in a calendar week, Monday to Sunday. */
   budget: number;
-  /** What it gave each Focus muscle over the last 7 days. Today's plan isn't in it. */
+  /** What it gave each Focus muscle this week, Monday to today. Today's plan isn't in it. */
   given: Map<BodyRegion, number>;
-  /** What it gave each of them in the 7 days before that, so the one that waited longest goes first. */
+  /** What it gave each of them last week, so the one that waited longest goes first. */
   earlier: Map<BodyRegion, number>;
-  /**
-   * What it gave them all over the last 7 days, by days ago, 0 being today: so what will still count on
-   * a later day is known. Without it, all of `given` is taken to count still.
-   */
-  byDaysAgo?: number[];
 }
 
 /**
@@ -140,8 +144,15 @@ export interface FocusWeek {
 const USUAL_FOR_TYPE_WEEKS = 8;
 /** Done in fewer than this share of a type's workouts, an exercise isn't settled in the type yet. */
 const UNSETTLED_SHARE = 1 / 2;
-/** The days of history focusWeek reads exercises from: the two weeks it counts and the weeks before them. */
-export const FOCUS_HISTORY_DAYS = (2 + USUAL_FOR_TYPE_WEEKS) * DAYS_IN_WEEK;
+/**
+ * The days of history focusWeek reads exercises from, today included: the two calendar weeks it
+ * counts and the weeks before them, from a Monday.
+ */
+export function focusHistoryDays(today: string): number {
+  const from = fromISODate(weekStart(today));
+  from.setDate(from.getDate() - (1 + USUAL_FOR_TYPE_WEEKS) * DAYS_IN_WEEK);
+  return daysBetween(toISODate(from), today) + 1;
+}
 
 /**
  * Focus's share of the week, read from history alone, and only from what Focus can be shown to have
@@ -151,8 +162,8 @@ export const FOCUS_HISTORY_DAYS = (2 + USUAL_FOR_TYPE_WEEKS) * DAYS_IN_WEEK;
  *  - Light work for chest, back or legs on another of them's day (dayWork()) always counts: that's
  *    what Focus brings in on another day.
  *  - An exercise Focus brought in is stored as any other, so its sets count while it's new to its
- *    workout's type: none of that type's workouts in the USUAL_FOR_TYPE_WEEKS before the counted week
- *    had it. Once it's been done there more than 7 days ago it's part of the type.
+ *    workout's type: none of that type's workouts in the USUAL_FOR_TYPE_WEEKS calendar weeks before the
+ *    counted week had it. So it counts in the week it first came, and from the next week it's part of the type.
  *  - The plan keeps the type's usual number of exercises, so a pick it doesn't keep yet comes back on
  *    top each time. A workout past that number counts what's over it, taking the exercises the type
  *    has had least, while they're in fewer than half of the type's workouts in those weeks. A combined
@@ -160,9 +171,9 @@ export const FOCUS_HISTORY_DAYS = (2 + USUAL_FOR_TYPE_WEEKS) * DAYS_IN_WEEK;
  * With no workout of the type in those weeks there's nothing to go by, so only the first two count.
  * `typesOf` gives a workout's rotation types (see workoutTypes() in next.ts).
  *
- * The share is a fifth of the usual week: the median of the last weeks with workouts, counted back
- * from today as the rotation counts them, with the last 7 days left out. With too little history,
- * DEFAULT_WEEK_SETS.
+ * The share is a fifth of the usual week: the median of the last calendar weeks with workouts, this
+ * week left out. With too little history, DEFAULT_WEEK_SETS. It's this week's: on Monday it starts
+ * afresh, and nothing Focus gave last week counts against it.
  */
 export function focusWeek(
   workouts: RotationWorkout[],
@@ -173,9 +184,8 @@ export function focusWeek(
 ): FocusWeek {
   const totals = new Map<number, number>();
   for (const workout of workouts) {
-    const daysAgo = daysBetween(workout.date, today);
-    if (daysAgo < 0) continue;
-    const index = Math.floor(daysAgo / DAYS_IN_WEEK);
+    if (workout.date > today) continue;
+    const index = weeksBack(workout.date, today);
     for (const [id, sets] of Object.entries(workout.workSets)) {
       if (!exercises.has(id)) continue;
       totals.set(index, (totals.get(index) ?? 0) + sets - Math.min(sets, workout.extra?.[id] ?? 0));
@@ -184,9 +194,11 @@ export function focusWeek(
   const trained = [...totals.keys()].filter((index) => index > 0 && totals.get(index)! > 0).sort((a, b) => a - b).slice(0, USUAL_WEEKS);
   const usualWeek = trained.length >= MIN_USUAL_WEEKS ? median(trained.map((index) => totals.get(index)!)) : DEFAULT_WEEK_SETS;
 
-  const within = (workout: RotationWorkout, from: number, days: number) => {
-    const daysAgo = daysBetween(workout.date, today);
-    return daysAgo >= from && daysAgo < from + days;
+  /** In the calendar weeks `from` to `from + weeks - 1` back. */
+  const within = (workout: RotationWorkout, from: number, weeks: number) => {
+    if (workout.date > today) return false;
+    const back = weeksBack(workout.date, today);
+    return back >= from && back < from + weeks;
   };
   /** The exercises a workout worked: those that say what the day was, and light work for another's day. */
   const parts = (workout: RotationWorkout) => {
@@ -194,22 +206,15 @@ export function focusWeek(
     const day = new Set(dayWork(ids.map((id) => ({ id, exercise: exercises.get(id)! }))).map((work) => work.id));
     return { own: ids.filter((id) => day.has(id)), otherDay: ids.filter((id) => !day.has(id)) };
   };
-  /** What Focus gave each region in the week `index` weeks back, and what it gave Focus muscles each day of it. */
+  /** What Focus gave each region in the calendar week `index` weeks back. */
   const gaveIn = (index: number) => {
     const gave = new Map<BodyRegion, number>();
-    const byDay: number[] = Array.from({ length: DAYS_IN_WEEK }, () => 0);
-    let day = 0;
     const give = (id: string, sets: number, only: (region: BodyRegion) => boolean = () => true) => {
       if (!(sets > 0)) return;
-      for (const region of regionsOf(exercises.get(id)!).main.filter(only)) {
-        gave.set(region, (gave.get(region) ?? 0) + sets);
-        if (goals[region] === 'focus') byDay[day] += sets;
-      }
+      for (const region of regionsOf(exercises.get(id)!).main.filter(only)) gave.set(region, (gave.get(region) ?? 0) + sets);
     };
-    const from = index * DAYS_IN_WEEK;
-    const before = workouts.filter((workout) => within(workout, from + DAYS_IN_WEEK, USUAL_FOR_TYPE_WEEKS * DAYS_IN_WEEK));
-    for (const workout of workouts.filter((w) => within(w, from, DAYS_IN_WEEK))) {
-      day = daysBetween(workout.date, today) - from;
+    const before = workouts.filter((workout) => within(workout, index + 1, USUAL_FOR_TYPE_WEEKS));
+    for (const workout of workouts.filter((w) => within(w, index, 1))) {
       const added = (id: string) => Math.min(workout.workSets[id], workout.extra?.[id] ?? 0);
       const usual = (id: string) => workout.workSets[id] - added(id);
       const { own, otherDay } = parts(workout);
@@ -235,15 +240,14 @@ export function focusWeek(
         .slice(0, over)
         .forEach((id) => give(id, usual(id)));
     }
-    return { gave, byDay };
+    return gave;
   };
   const focus = BODY_REGIONS.filter((region) => goals[region] === 'focus');
   const [thisWeek, weekBefore] = [gaveIn(0), gaveIn(1)];
   return {
     budget: Math.max(MIN_FOCUS_SETS, Math.round(FOCUS_SHARE * usualWeek)),
-    given: new Map(focus.map((region) => [region, thisWeek.gave.get(region) ?? 0])),
-    earlier: new Map(focus.map((region) => [region, weekBefore.gave.get(region) ?? 0])),
-    byDaysAgo: thisWeek.byDay,
+    given: new Map(focus.map((region) => [region, thisWeek.get(region) ?? 0])),
+    earlier: new Map(focus.map((region) => [region, weekBefore.get(region) ?? 0])),
   };
 }
 
@@ -317,9 +321,16 @@ export interface FocusPlan {
   nextPartners?: Muscle[];
   /**
    * The types the rotation expects over the rest of the user's usual week, in order, the next first,
-   * with the days until each. Without it, nothing is kept for a muscle's own day.
+   * with the days until each. Only those before next Monday share this week's share. Without it, what's
+   * kept for a waiting muscle doesn't depend on its day.
    */
   upcoming?: { groups: MuscleGroup[]; partners: Muscle[]; days: number }[];
+  /**
+   * Work sets per region the types still to come this week usually bring (the last workout of each).
+   * Only the order within a tier reads it: on Monday every muscle is short, and the one whose usual day
+   * is still ahead isn't as short as one that has had its day.
+   */
+  laterThisWeek?: RegionSets;
   /** Work sets an exercise is planned with. Without it, PLANNED_SETS. */
   setsOf?: (id: string) => number;
   /** Focus's share of the week, and what it has given: see focusWeek. Without it, no limit and no turns. */
@@ -369,10 +380,9 @@ export interface FocusFit {
  * A Focus muscle that can't join this day and is still short may get one light exercise mainly for it
  * here, so a muscle trained one day a week gets a second. One a workout, and placed last. Not within
  * REST_DAYS of its last main work, and not the day before its own day, so it comes rested to the work
- * that counts most. Its own day's work comes before this: when that day comes while today's work still
- * counts in the share (`upcoming`), the share that day will have keeps a new exercise's sets for it,
- * and only what's over that goes on the light exercise here. What's older than 7 days by then doesn't
- * count, so it isn't kept.
+ * that counts most. Its own day's work comes before this: when that day comes later this week
+ * (`upcoming`), the share keeps a new exercise's sets for it, and only what's over that goes on the
+ * light exercise here. A day next week has a share of its own, so nothing is kept for it.
  *
  * Last, a muscle still short gets a set more on exercises already planned for it, up to
  * MAX_EXTRA_SETS a workout and one an exercise. A muscle trained one day a week can't reach its range
@@ -387,7 +397,7 @@ export interface FocusFit {
  *  2. A chest, back or legs muscle's light exercise on another day: its only other chance in the week.
  *  3. Small muscles, which can join any day. Missing a day only means waiting for the next one.
  * Within each, the furthest short first. Big muscles also take turns: one that got nothing from Focus
- * over the last 7 days goes first in its tier, of those the one that got least the week before. Small
+ * this week goes first in its tier, of those the one that got least last week. Small
  * muscles don't: being short already says how long they waited.
  *
  * All of it shares Focus's share of the week, `week` (see focusWeek): a new exercise costs its planned
@@ -395,7 +405,7 @@ export interface FocusFit {
  * in line that's waiting has what it needs kept for it: a new exercise's sets while today can't serve
  * it, or the whole share left when today can but that's too little, so it comes first again next time.
  * A muscle trained one day a week would otherwise find the week's share gone by its day. When its day
- * comes later in the week, what's kept is measured by the share that day will have. It's kept from
+ * is next week, nothing is kept: that day starts with a fresh share. It's kept from
  * muscles in its own tier and the ones after, never from a tier before: the day's own big muscles take
  * what they need first. Nothing is kept for a small muscle. Nothing may take the workout past `maxSets`, its usual length and a
  * little more; a pick that can't go on top for that can still take a filler's place, since the workout
@@ -431,11 +441,8 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
   const workoutSets = () => exerciseIds.reduce((sum, id) => sum + planned(id), 0) + extra.length;
   /** Adding `sets` keeps the workout within its usual length, or no longer than it already was. */
   const fitsTime = (sets: number) => plan.maxSets === undefined || sets <= 0 || workoutSets() + sets <= plan.maxSets;
-  /** What Focus has added today. */
-  let spent = 0;
   const giveTo = (region: BodyRegion, sets: number) => {
     room -= sets;
-    spent += sets;
     given.set(region, (given.get(region) ?? 0) + sets);
   };
   const shortBy = (region: BodyRegion) =>
@@ -444,7 +451,7 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
     PLANNED_SETS * worksFor(exerciseIds, region) -
     worksFor(extra.map((e) => e.exerciseId), region);
   /**
-   * A big muscle that got nothing from Focus over the last 7 days is waiting its turn. Without `week`,
+   * A big muscle that got nothing from Focus this week is waiting its turn. Without `week`,
    * none is. A small muscle never waits: it can join any day, so it just goes by how short it is.
    */
   const waiting = (region: BodyRegion) => plan.week !== undefined && isBig(region) && (given.get(region) ?? 0) < 1;
@@ -499,13 +506,13 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
   const roomFor = (region: BodyRegion) => {
     if (first === undefined || region === first || !waiting(first) || tierOf(region) < tierOf(first)) return room;
     if (firstBlocks) return 0;
-    // Waiting for its own day later in the week, it needs the room that day will have: older work no longer counts by then.
-    const ownDay = tierOf(first) === 2 ? daysToOwnDay(first) : undefined;
-    return ownDay === undefined ? room - PLANNED_SETS : Math.min(room, roomLater(ownDay) - PLANNED_SETS);
+    // Its own day later this week draws on this week's share, so a new exercise's sets are kept for it.
+    // A day next week starts with a fresh share, so nothing is kept for that.
+    return tierOf(first) === 2 && plan.upcoming && !ownDayThisWeek(first) ? room : room - PLANNED_SETS;
   };
   /**
-   * Too little room for `sets`, today or, with `later` the room the muscle's own day will have, for a new
-   * exercise there after these: notes why.
+   * Too little room for `sets`, today or, with `later` the room the muscle's own day later this week
+   * will have, for a new exercise there after these: notes why.
    */
   const noRoom = (region: BodyRegion, sets: number, later = Infinity) => {
     const fitsToday = sets <= roomFor(region);
@@ -535,9 +542,8 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
       if (roomOnTop && !fitsOnTop && (!onTop || replaced === undefined)) held ??= 'time';
       return false;
     }
-    // Its own day comes while today's work still counts: that day's work is kept first.
-    const ownDay = otherDay ? daysToOwnDay(region) : undefined;
-    if (noRoom(region, planned(id), ownDay === undefined ? Infinity : roomLater(ownDay))) return false;
+    // Its own day comes later this week, on the same share: that day's work is kept first.
+    if (noRoom(region, planned(id), otherDay && ownDayThisWeek(region) ? room : Infinity)) return false;
     giveTo(region, planned(id));
     const pick: FocusPick = { exerciseId: id, region, fresh: !done.includes(id) };
     if (goesOnTop) onTop = true;
@@ -575,19 +581,13 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
   // Light work for a muscle on another day than its own: rested from its main work and not due tomorrow.
   const today = plan.today;
   const nextJoins = (muscle: Muscle) => !!plan.nextGroups && (plan.nextGroups.includes(groupOf(muscle)) || !!plan.nextPartners?.includes(muscle));
-  /** Days until the first type ahead that trains this region, while what's added today still counts then. */
-  const daysToOwnDay = (region: BodyRegion) => {
+  /**
+   * The first type ahead that trains this region comes before next Monday, so it shares this week's
+   * share with today: everything given this week counts until Sunday. Without today, within 7 days.
+   */
+  const ownDayThisWeek = (region: BodyRegion) => {
     const days = plan.upcoming?.find(({ groups, partners }) => groups.includes(groupOf(MUSCLE_OF[region])) || partners.includes(MUSCLE_OF[region]))?.days;
-    return days !== undefined && days < DAYS_IN_WEEK ? days : undefined;
-  };
-  /** What Focus's share will have left `days` from now, with what's added today: what's older by then no longer counts. */
-  const roomLater = (days: number) => {
-    if (!plan.week) return Infinity;
-    const { budget, given, byDaysAgo } = plan.week;
-    const still = byDaysAgo
-      ? byDaysAgo.reduce((sum, sets, daysAgo) => sum + (daysAgo + days < DAYS_IN_WEEK ? sets : 0), 0)
-      : [...given.values()].reduce((sum, sets) => sum + sets, 0);
-    return budget - still - spent;
+    return days !== undefined && days <= (today === undefined ? DAYS_IN_WEEK - 1 : daysLeftInWeek(today));
   };
   const rested = (region: BodyRegion) => {
     const last = plan.lastMain?.get(region);
@@ -609,9 +609,11 @@ export function applyFocus(plan: FocusPlan, goals: RegionGoals, week: RegionSets
   const tierOf = (region: BodyRegion) => (!isBig(region) ? 3 : joins(MUSCLE_OF[region]) ? 1 : 2);
   // A deadlift can join a back day for glutes or hamstrings as it is; anything else for them only as light work.
   const own = new Set(short.filter((region) => candidates.some((id) => canPick(id, region))));
-  /** Tiers, then turns among big muscles: one that's waiting, then the one that got least over two weeks. Then the furthest short. */
+  /** How short it will be on Sunday, with the usual work of the days still to come this week. */
+  const shortBySunday = (region: BodyRegion) => shortBy(region) - setsOf(plan.laterThisWeek ?? new Map(), region);
+  /** Tiers, then turns among big muscles: one that's waiting, then the one that got least over two weeks. Then the furthest short by Sunday. */
   const byPriority = (a: BodyRegion, b: BodyRegion) =>
-    tierOf(a) - tierOf(b) || Number(waiting(b)) - Number(waiting(a)) || lately(a) - lately(b) || shortBy(b) - shortBy(a);
+    tierOf(a) - tierOf(b) || Number(waiting(b)) - Number(waiting(a)) || lately(a) - lately(b) || shortBySunday(b) - shortBySunday(a);
   const order = short.sort(byPriority);
   /** Worked hard yesterday, and not by this day's type: it waits (see pairing.ts). */
   const resting = (region: BodyRegion) => {

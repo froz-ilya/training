@@ -947,8 +947,8 @@ little, since `muscleBudgets()` runs for everyone.
 
 What changes:
 
-- **src/lib/coach/budget.ts, `muscleBudgets()`.** Weeks are indexed by `weekStart(workout.date)`
-  rather than `floor(daysAgo / 7)`. `done` is this week, Monday to today; `usual` is the median of
+- **src/lib/coach/budget.ts, `muscleBudgets()`.** Weeks are indexed by `weeksBack(workout.date, today)`
+  (src/lib/coach/summary.ts, from `weekStart()`) rather than `floor(daysAgo / 7)`. `done` is this week, Monday to today; `usual` is the median of
   the last `TRAINED_WEEKS` calendar weeks with workouts, this week left out. The comment at lines
   33–37 is rewritten to say why.
 - **src/lib/coach/focus.ts.** `weekSets()` counts Monday to today. `focusWeek()`: `given` is this
@@ -957,13 +957,24 @@ What changes:
   `USUAL_FOR_TYPE_WEEKS` calendar weeks before the counted week. `byDaysAgo` and `roomLater()` go:
   everything given this week counts until Sunday, so a later day this week has the share minus
   all of it, and a day next week starts with a fresh share, so nothing is kept for it.
-  `daysToOwnDay()` keeps work for the muscle's own day only when that day falls before next Monday.
+  `daysToOwnDay()` becomes `ownDayThisWeek()`: work is kept for the muscle's own day only when that
+  day is at most `daysLeftInWeek(today)` days on (before next Monday); `upcoming` itself is passed
+  whole. With `upcoming` known and the day next week, nothing is kept for the muscle first in line.
   `waiting()` reads "got nothing from Focus this week"; `FOCUS_HISTORY_DAYS` becomes the days from
-  the Monday `2 + USUAL_FOR_TYPE_WEEKS` weeks back, as `focusHistoryDays(today)`, used in
-  src/lib/coach/next.ts:203.
-- **src/lib/coach/next.ts.** `upcoming` (line 631) keeps only types expected before next Monday.
-  `REST_DAYS`, `lastMainWork()` and the 48-hour recovery stay in days and hours: recovery is about
-  the body, not the calendar.
+  the Monday `1 + USUAL_FOR_TYPE_WEEKS` weeks before this week's, as `focusHistoryDays(today)`, used
+  in `workoutTypes()` (src/lib/coach/next.ts).
+- **Order within a tier.** Early in a calendar week every muscle reads as short, and the one whose own
+  exercise is in today's plan reads as least short, so a small muscle trained later in the week took
+  the share first and the weekly totals moved (the small-muscle simulation lost a set of side delts).
+  `FocusPlan.laterThisWeek`: the region sets of the last workout of each type still expected this
+  week (next.ts). Only `byPriority` reads it, as "furthest short by Sunday"; whether a muscle is short,
+  and every limit, still go by this week so far.
+- **Kept in days, not weeks**, because they're about recovery or recency, not "the week": `REST_DAYS`
+  and `lastMainWork()` (light work on another day), the pairing rest (`recoveringRegions()`), the day
+  before a muscle's own day, `BREAKS`, Sometimes' 21 days, the rotation's `waited()` and its usual gap
+  per type (`expectedGapDays()`), and the body map's weekly average (`bodyLoad()` in balance.ts), which
+  averages whole 7-day blocks back from today so its latest week is never a partial one, and
+  `keptTrainingUntil()`, a rate per 7 days.
 - **CLAUDE.md**'s Focus section says "7 days" throughout; it's reworded with the code.
 
 Edge effects and how they're handled:
@@ -976,8 +987,9 @@ Edge effects and how they're handled:
   Focus work, and recovery below keeps it off the same muscle.
 - **Two days running across Monday.** The reason for rolling days was abs on Sunday and again on
   Monday. That moves into recovery: `fitWeek()` doesn't borrow a small muscle into a workout the day
-  after it was last trained (`lastWork()` by date, a day's rest), and light work on another day
-  keeps `REST_DAYS` from the muscle's last main work. A Maintain region whose range was met on Sunday
+  after it was last trained (by date, a day's rest), and light work on another day
+  keeps `REST_DAYS` from the muscle's last main work. `MuscleBudget.sinceLast` carries the days since
+  the muscle's last work, and `BORROW_REST_DAYS` is 2. A Maintain region whose range was met on Sunday
   gets its fillers back on Monday, as a new week's range starts; its main lifts follow recovery.
 - **A workout on Sunday night.** A workout belongs to the week of its stored `date`, the local day it
   started (src/lib/dates.ts), so a session that runs past midnight stays in Sunday's week whole, and
@@ -995,11 +1007,19 @@ Tests that change (their wording and what they check):
   :580–620 (`byDaysAgo`, kept share) become "kept only for an own day this week, a fresh share next
   week"; :794 "same type twice in 7 days" and :1201 read "in one week"; :925 "got nothing … over
   the last 7 days" reads "this week", with the tie broken by last week.
-- src/lib/coach/focusSimulation.test.ts:60, :97, :224: the share per calendar week.
+- src/lib/coach/focusSimulation.test.ts:60, :97, :224: the share per calendar week, and a new case
+  that each Monday starts at nothing given and a week's additions stay within its share. Weekly
+  totals per Focus muscle against the rolling 7 days (sets a week, before → after): chest 12 → 13,
+  quads 12 → 13, quads+hamstrings 11/4 unchanged, calves+side delts+biceps 6/9/9 → 7/9/9, five
+  muscles chest 12, side delts 6 → 7, biceps 7, quads 9 → 8, hamstrings 3 → 4; no goals unchanged.
 - `TODAY = '2026-03-02'` in budget.test.ts:29, focus.test.ts:21, avoid.test.ts:15 and
   sometimes.test.ts:15 is a Monday, so under calendar weeks "this week" would be today alone and
-  fixtures built as "n days ago" would fall into last week. Those fixtures move to a mid-week
-  `TODAY` or are built from `weekStart()`, with a case each for Monday and Sunday.
+  fixtures built as "n days ago" would fall into last week. As built: budget.test.ts builds its weeks
+  from `weekStart()` and runs on a Wednesday and a Sunday, with Monday cases of its own; focus, avoid
+  and sometimes move `TODAY` to a Sunday, where Monday to today is the same 7 days as counting back, so
+  "n days ago" keeps its meaning, and the window cases (weekSets, focusWeek, own day this week or next,
+  the beginner rotation, Sometimes on Monday) set Monday, Wednesday, Friday or Sunday explicitly. Two
+  combined-day cases in rotationKeys.test.ts move to a Sunday the same way.
 - New: a Sunday-night workout counts in its own week; a Monday after a full Sunday starts empty.
 
 ### Week screen (Неделя), route `/week`

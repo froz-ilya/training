@@ -8,6 +8,7 @@ import { bodyLoad, regionRange, regionStatus, type RegionStatus, type SetRange }
 import { extraCounts, focusWeek } from './focus';
 import { planNextType, workoutTypes, type FocusExtra, type FocusPick, type RotationWorkout } from './next';
 import { median } from './position';
+import { weekStart } from './summary';
 
 /**
  * Plays weeks of planned workouts and reads what the Progress body map would show at the end, to
@@ -49,6 +50,8 @@ interface SimOptions {
   historyWeeks?: number;
   /** Weeks of planned workouts. */
   weeks?: number;
+  /** The workout days of each week, 0 being Monday. */
+  workoutDays?: readonly number[];
 }
 
 interface PlannedDay {
@@ -57,7 +60,7 @@ interface PlannedDay {
   exerciseIds: string[];
   focus: FocusPick[];
   extraSets: FocusExtra[];
-  /** Focus's share of the 7 days up to this one, and what it had given before this workout. */
+  /** Focus's share of this calendar week, and what it had given in it before this workout. */
   budget: number;
   givenBefore: number;
   /** The type's usual minutes, from the workouts before this one. */
@@ -76,12 +79,12 @@ interface SimResult {
   days: PlannedDay[];
 }
 
-function simulate(goals: Goals, { historyWeeks = 3, weeks = 6 }: SimOptions = {}): SimResult {
+function simulate(goals: Goals, { historyWeeks = 3, weeks = 6, workoutDays = WORKOUT_DAYS }: SimOptions = {}): SimResult {
   const rotation = [PUSH, PULL, LEGS];
   const history: RotationWorkout[] = [];
   const keys: string[] = [];
   for (let week = 0; week < historyWeeks; week++) {
-    for (const day of WORKOUT_DAYS) {
+    for (const day of workoutDays) {
       keys.push(['chest', 'back', 'legs'][history.length % rotation.length]);
       history.push(workout(addDays(START, week * 7 + day), rotation[history.length % rotation.length]));
     }
@@ -89,7 +92,7 @@ function simulate(goals: Goals, { historyWeeks = 3, weeks = 6 }: SimOptions = {}
 
   const days: PlannedDay[] = [];
   for (let week = historyWeeks; week < historyWeeks + weeks; week++) {
-    for (const day of WORKOUT_DAYS) {
+    for (const day of workoutDays) {
       const date = addDays(START, week * 7 + day);
       const plan = planNextType(history, exercises, { today: date, perWeek: WORKOUT_DAYS.length }, {}, goals);
       if (!plan) throw new Error(`nothing planned on ${date}`);
@@ -193,7 +196,7 @@ describe('Focus simulation', () => {
   });
 
   // Phase 1: Focus adds sets as well as exercises. Before extraSets: chest 11/wk, quads 9/wk, both
-  // less against a Focus range of 12-30. With them: 12 and 12, normal.
+  // less against a Focus range of 12-30. With them: 13 and 13, normal.
   it('brings chest into its Focus range', () => {
     const run = runs.chest;
     expect(run.regions.chest.status, `${table(run)}\n${plans(run)}`).toBe('normal');
@@ -220,8 +223,8 @@ describe('Focus simulation', () => {
 
   // Later targets, not reached yet: flip `it.fails` to `it` once it is. Hamstrings start from no work
   // at all and train on one day a week, and they share that day's one free slot with quads. Both are
-  // leg muscles, so they take turns: the slot goes to the one that got nothing from Focus over the last
-  // 7 days, which here is quads most weeks, since the chest day's leg curl counts for hamstrings.
+  // leg muscles, so they take turns: the slot goes to the one that got nothing from Focus this week,
+  // which here is quads most weeks, since the chest day's leg curl counts for hamstrings.
   // Hamstrings stay at 4/wk (9-24) while quads come to 11.
   it.fails('brings quads and hamstrings both into range', () => {
     const run = runs['quads+hamstrings'];
@@ -239,6 +242,20 @@ describe('Focus simulation', () => {
         const grows = day.extraSets.length > 0 || day.focus.some((pick) => !pick.replaced);
         const minutes = (day.exerciseIds.length * SETS + day.extraSets.length) * MINUTES_PER_SET;
         if (grows) expect(minutes, line).toBeLessThanOrEqual(day.usualMinutes + 15);
+      }
+    }
+  });
+
+  it('counts the share per calendar week: it starts afresh each Monday and holds to Sunday', () => {
+    // Also on Monday, Thursday and Sunday, where a Monday comes the day after a workout.
+    const sundays = Object.entries(SCENARIOS).map(([name, goals]) => [`${name}, Mon/Thu/Sun`, simulate(goals, { workoutDays: [0, 3, 6] })] as const);
+    for (const [name, run] of [...Object.entries(runs), ...sundays]) {
+      const weeks = new Map<string, PlannedDay[]>();
+      for (const day of run.days) weeks.set(weekStart(day.date), [...(weeks.get(weekStart(day.date)) ?? []), day]);
+      for (const [monday, days] of weeks) {
+        expect(days[0].givenBefore, `${name} ${monday}`).toBe(0);
+        const total = days.reduce((sum, day) => sum + added(day, run.goals), 0);
+        expect(total, `${name} ${monday}\n${plans(run)}`).toBeLessThanOrEqual(Math.max(...days.map((day) => day.budget)));
       }
     }
   });

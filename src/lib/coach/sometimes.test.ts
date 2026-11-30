@@ -11,8 +11,8 @@ import { SOMETIMES_DAYS, sometimesState } from './sometimes';
 const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
 type Goals = Partial<Record<BodyRegion, RegionGoal>>;
 
-/** A Monday. */
-const TODAY = '2026-03-02';
+/** A Sunday: "n days ago" up to 6 is this calendar week, Monday to today. */
+const TODAY = '2026-03-08';
 const pace = { today: TODAY, perWeek: 3 };
 
 function daysBefore(days: number): string {
@@ -268,6 +268,13 @@ describe('with the week and Focus', () => {
     const next = planOf([...weekly, on(2, CHEST)], [FLAG], {}, legsDay);
     expect(next.exerciseIds).not.toContain(FLAG);
     expect(next.sometimes).toBeUndefined();
+  });
+
+  it('has its muscle’s week back on Monday, after abs on Sunday', () => {
+    const history = [...weekly, on(0, CHEST)];
+    expect(planOf(history, [FLAG], {}, legsDay).exerciseIds).not.toContain(FLAG);
+    const monday = planNextType(history, exercises, { today: '2026-03-09', perWeek: 3 }, legsDay, {}, new Set(), new Set([FLAG]))!;
+    expect(monday.exerciseIds).toContain(FLAG);
   });
 
   it('still swaps with its own muscle’s filler, which adds nothing to the week', () => {

@@ -4,7 +4,7 @@ import { dayWork, groupOf, leadingGroup, lightDayWork, ROTATION_GROUPS, type Mus
 import { daysBetween } from '../dates';
 import type { BodyRegion, Exercise, Joint, Muscle, RegionGoal } from '../types';
 import { fitWeek, muscleBudgets, SMALL, workedExercises } from './budget';
-import { applyFocus, FOCUS_HISTORY_DAYS, focusWeek, heldEnough, lastMainWork, maxWorkoutSets, PLANNED_SETS, trainsShortFocus, weekSets, type FocusHeld } from './focus';
+import { applyFocus, daysLeftInWeek, focusHistoryDays, focusWeek, heldEnough, lastMainWork, maxWorkoutSets, PLANNED_SETS, trainsShortFocus, weekSets, type FocusHeld, type RegionSets } from './focus';
 import { expectedGapDays } from './frequency';
 import { goalsWithPauses, NO_LIMITS, unsuggested, type LimitState } from './limits';
 import { median } from './position';
@@ -229,7 +229,7 @@ function rotationOrder(workouts: RotationWorkout[], types: string[][]): { keys: 
  * that joins two groups into one type comes from the latest workouts, so it's the same as the plan's.
  */
 export function workoutTypes(workouts: RotationWorkout[], exercises: Map<string, Exercise>, today: string): (workout: RotationWorkout) => readonly string[] {
-  const recent = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id)) && daysBetween(w.date, today) < FOCUS_HISTORY_DAYS);
+  const recent = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id)) && daysBetween(w.date, today) < focusHistoryDays(today));
   const types = dayTypes(recent, exercises);
   const byId = new Map(recent.map((workout, i) => [workout.id, types[i]]));
   return (workout) => byId.get(workout.id) ?? [];
@@ -299,8 +299,8 @@ export function nextKey(keys: string[], skip: ReadonlySet<string> = new Set()): 
 
 /**
  * The types the rotation expects in the rest of the user's usual week after `key`: `next`, what it
- * suggests once `key` is done, and then its usual order. Today's work counts in Focus's share for the
- * next 6 days, which at the user's pace hold their other workouts of the week.
+ * suggests once `key` is done, and then its usual order. Those before next Monday share this week's
+ * Focus share with today (applyFocus()).
  */
 function upcomingKeys(keys: string[], key: string, next: string | null, perWeek: number, skip: ReadonlySet<string>): string[] {
   const order = [...keys, key];
@@ -754,13 +754,25 @@ function planType(
   // and never before the workouts ahead of it.
   const typeGap = pace ? expectedGapDays(pace.perWeek, regularKeys(keys).length) : 0;
   const lastOf = (type: string) => (type === key ? pace!.today : dates[keys.lastIndexOf(type)]);
-  const upcoming = pace
+  const ahead = pace
     ? upcomingKeys(keys, key, afterKey, pace.perWeek, skip).map((type, i) => ({
+        type,
         groups: typeGroups(type),
         partners: partners[type] ?? [],
         days: Math.max(i + 1, Math.round(typeGap - daysBetween(lastOf(type), pace.today))),
       }))
     : undefined;
+  const upcoming = ahead?.map(({ type, ...day }) => day);
+  // What the types still to come this week bring, as their last workout did: Focus looks to the end of
+  // the week when it orders its muscles, not only at the days of it gone so far.
+  const laterThisWeek: RegionSets = new Map();
+  for (const { type, days } of ahead ?? []) {
+    if (days > daysLeftInWeek(pace!.today)) continue;
+    const last = workoutsOfType(usable, types, type, exercises).at(-1);
+    if (!last) continue;
+    const own = { ...last, workSets: Object.fromEntries(last.exerciseIds.map((id) => [id, last.workSets[id] ?? 0])) };
+    for (const [region, sets] of weekSets([own], exercises, last.date)) laterThisWeek.set(region, (laterThisWeek.get(region) ?? 0) + sets);
+  }
   const share = pace && hasFocus ? focusWeek(workouts, exercises, active, pace.today, workoutTypes(workouts, exercises, pace.today)) : undefined;
   const focus = applyFocus(
     {
@@ -784,6 +796,7 @@ function planType(
       nextGroups: afterKey === null ? undefined : typeGroups(afterKey),
       nextPartners: afterKey === null ? undefined : partners[afterKey],
       upcoming,
+      laterThisWeek,
       setsOf,
       week: share,
       maxSets: hasFocus ? maxWorkoutSets(usable, ofType.filter((w) => !w.combined)) : undefined,

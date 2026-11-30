@@ -30,10 +30,10 @@ and the rotation's budgets, which today count back 7 days (phase 4, "One week fo
 
 ## Schema versions
 
-`SCHEMA_VERSION` was 2 before this plan and is 3 since step 1.2 (src/lib/db/schema.ts). Each phase that stores something new adds one
+`SCHEMA_VERSION` was 2 before this plan, 3 since step 1.2 and 4 since step 2.1 (src/lib/db/schema.ts). Each phase that stores something new adds one
 `this.version()` block, a step in `normalizeTables()` (src/lib/db/safety.ts), its tables in
 `USER_TABLES` (src/lib/db/schema.ts), the merge in `importHistory()` (src/lib/db/backup.ts) and
-cases in src/lib/db/migration.test.ts. Old schema snapshots there (`V1`, `V2`) are never edited.
+cases in src/lib/db/migration.test.ts. Old schema snapshots there (`V1`, `V2`, `V3`) are never edited.
 
 | Phase | Version | Stores |
 |---|---|---|
@@ -288,12 +288,21 @@ interface Machine {
 - New optional fields: `WorkoutSet.machineId?: string`, `Workout.gymId?: string`,
   `ExerciseSettings.workSets?: number` (the "one more set" choice below), `Settings.gymId: string`
   (default `''`: the latest gym by `since`, or none). None is indexed.
-- `this.version(4).stores({ gyms: 'id, since', machines: 'id, exerciseId, gymId' })`, no upgrade
-  step: old sets have no `machineId` and read as the primary machine, old workouts have no `gymId`
-  and read by date. A device with no gyms has one implicit gym covering all history; the first
-  edit on Зал и оборудование creates its row with `since` = the first workout's date.
-- Gym of a workout: `gymId` when set, else the gym with the latest `since` on or before its date,
-  else the implicit gym. A new workout stores `gymId` only when gyms exist.
+- `this.version(4).stores({ gyms: 'id, since', machines: 'id, exerciseId, gymId' })`. Old sets have
+  no `machineId` and read as the primary machine, old workouts have no `gymId` and read by date. A
+  device with no gyms has one implicit gym covering all history and everything before its first
+  gym; the first edit on Зал и оборудование creates its row with `since` = the first workout's date.
+- Gym-change baselines become gyms (`gymsFromBaselines()`, src/lib/gyms.ts). A gym-change baseline
+  is one the history importer made for `gymChanges`: its id is `gym-<date>-<exerciseId>`
+  (historyFile.ts, `gymBaselines()`); ones the user adds on an exercise page have a random id and
+  stay a change of that machine. Each such day gives one gym `{ id: 'gym-<date>', name: <its note,
+  trimmed, or ''>, since: <date> }`. The v4 upgrade step writes them; `normalizeTables()` does the
+  same for any file with no `gyms` table (backups and safety copies before v4, history files), so
+  an import adds them by id once and a gym on the device keeps its edits. A gym that is only what a move already on the device made (`unseenGyms()`, src/lib/db/backup.ts) isn't added again, so one the user deleted stays deleted. The baselines stay as
+  they are, so comparisons don't change. A v4 file's own `gyms` are never added to.
+- Gym of a workout (`gymOf()`, src/lib/gyms.ts): `gymId` when that gym exists, else the gym with
+  the latest `since` on or before its date, else the implicit gym (`undefined`). A new workout
+  stores `gymId` only when gyms exist.
 - `exerciseSettings.machineSetting` stays where it is and keeps its meaning: it's the setting of the
   primary machine while that machine has no row or its row has no `setting`. Saving a setting on a
   primary machine writes `machineSetting`, so older backups and the field never part. Other
@@ -301,15 +310,17 @@ interface Machine {
 - A machine of a free-weight exercise (barbell, dumbbell, bodyweight, other) isn't tied to the gym:
   sets with no `machineId` share one history across gyms. Machine, cable and Smith exercises split
   by gym.
-- `normalizeTables()`: gyms need `id` and `isDay(since)`; `name` defaults to `''`; `gear` keeps known
-  ids with known answers; `dumbbellMaxKg` positive or dropped; `missing` filtered to text. Machines
+- `normalizeTables()`: gyms need `id` and `isDay(since)`; `name` defaults to `''`; `gear` keeps any
+  id with a known answer, since a newer build may know more gear; `dumbbellMaxKg` positive or dropped; `missing` filtered to text. Machines
   need `id`, `gymId`, `exerciseId`; `name`, `setting` text or dropped; `primary` `isTrue`; `maxKg`
-  positive or dropped. Sets: `machineId` text or dropped. Workouts: `gymId` text or dropped.
+  positive or dropped; `createdAt` defaults to 0. Sets: `machineId` text or dropped. Workouts: `gymId` text or dropped.
   Exercise settings: `workSets` a whole count from 1 to 10 or dropped. A `machineId` or `gymId`
   that points at no row stays and reads as primary / by date.
-- `importHistory()`: adds `gyms` and `machines` rows by id with `newRows()`. History files keep
-  turning `gymChanges` into baselines as now (src/lib/db/historyFile.ts:378).
-- `StallAction` (src/lib/types.ts:190) gains `'moreSets' | 'fewerSets' | 'oneSide' | 'otherMachine'`.
+- `importHistory()`: adds `gyms` and `machines` rows by id with `newRows()`; a machine of a custom
+  exercise only comes along with it, as exercise settings do. History files keep turning
+  `gymChanges` into baselines as now (src/lib/db/historyFile.ts:378), and those make gyms as above.
+- `Settings.gymId`: text or `''` in `normalizeSettings()`.
+- Step 2.3 (they need labels and rules, not storage): `StallAction` (src/lib/types.ts) gains `'moreSets' | 'fewerSets' | 'oneSide' | 'otherMachine'`.
   `'moreSets'` and `'fewerSets'` are also the plateau options of phase 3 ("Sets per exercise"). Code
   reading records ignores an action it doesn't know. `normalizeTables()` keeps any text `action`
   (src/lib/db/safety.ts:285), so an older build restores these records without losing them.
@@ -401,12 +412,16 @@ machine", which creates a machine and moves the sets after the fall to it, after
   - a v1 `machineSetting` still reads as the primary machine's setting after the upgrade;
   - restores a v3 backup with no `gyms`/`machines` as `[]`;
   - keeps a v4 gym, machine, `machineId`, `gymId` and `workSets` through backup and restore;
-  - keeps a `'fewerSets'` stall record through backup and restore; a record with an action the
+  - v3 gym-change baselines become one gym a day, from a device upgrade, a safety copy, a v3
+    backup restored or imported (twice adds each once), with the baselines unchanged; a v4 file's
+    own `gyms` aren't added to;
+  - (step 2.3) keeps a `'fewerSets'` stall record through backup and restore; a record with an action the
     build doesn't know is kept and ignored;
   - drops bad `maxKg`, `machineId`, `workSets`; keeps a `machineId` pointing at no machine;
   - importing twice adds each gym and machine once.
+- gyms.test.ts (step 2.1): `gymOf()` by date and by `gymId`; `gymsFromBaselines()`.
 - gym.test.ts: the availability order; free weights share history across gyms; machine exercises
-  don't; `gymOf()` by date and by `gymId`.
+  don't.
 - suggest/status tests: never above `maxKg`; `'atMax'` instead of `'stalled'`; reps at the cap count
   as progress; each cap option saves what it says; the fixed order; no higher range past
   `MAX_CAP_REPS`.

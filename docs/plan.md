@@ -33,6 +33,8 @@ Everything is stored in IndexedDB on the device. The catalogue ships with the ap
 | `exerciseNotes` | Comments and tags on an exercise or set in a workout |
 | `bodyWeights` | Weigh-ins, one a day |
 | `limitations` | Joints the user is sparing: joint, level, dates, note, choices per exercise |
+| `gyms` | Gyms the user trains at: name, start date, equipment answers, missing exercises |
+| `machines` | Machines of an exercise at a gym: name, primary, max, setting |
 | `settings` | App settings |
 
 ## Phases

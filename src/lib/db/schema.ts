@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie';
 import { toISODate } from '../dates';
+import { gymsFromBaselines } from '../gyms';
 import type {
   Alias,
   Baseline,
@@ -7,7 +8,9 @@ import type {
   CustomExercise,
   ExerciseNote,
   ExerciseSettings,
+  Gym,
   Limitation,
+  Machine,
   Settings,
   StallRecord,
   Workout,
@@ -20,7 +23,7 @@ export const DB_NAME = 'training';
  * The newest schema version this code knows. Raise it together with a new this.version() block
  * below. Rules: CLAUDE.md, "User data must stay compatible". Existing blocks are never edited.
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Tables that hold user data: backups and safety copies carry all of them. */
 export const USER_TABLES = [
@@ -35,6 +38,8 @@ export const USER_TABLES = [
   'exerciseNotes',
   'bodyWeights',
   'limitations',
+  'gyms',
+  'machines',
 ] as const;
 
 /**
@@ -57,6 +62,8 @@ export class TrainingDB extends Dexie {
   exerciseNotes!: EntityTable<ExerciseNote, 'id'>;
   bodyWeights!: EntityTable<BodyWeight, 'date'>;
   limitations!: EntityTable<Limitation, 'id'>;
+  gyms!: EntityTable<Gym, 'id'>;
+  machines!: EntityTable<Machine, 'id'>;
 
   /** The stored data turned out newer than this code, so this connection stays closed for good. */
   outdated = false;
@@ -84,6 +91,14 @@ export class TrainingDB extends Dexie {
       });
     // Limitations are new: the table starts empty, so there's nothing to convert.
     this.version(3).stores({ limitations: 'id, joint' });
+    // Gyms and machines are new. A move to another gym was a baseline per exercise until now, so
+    // each such day becomes a gym from that date. The baselines stay as they are. Old sets have no
+    // machineId and old workouts no gymId: they read as the primary machine and by date.
+    this.version(4)
+      .stores({ gyms: 'id, since', machines: 'id, exerciseId, gymId' })
+      .upgrade(async (tx) => {
+        await tx.table('gyms').bulkPut(gymsFromBaselines(await tx.table('baselines').toArray()));
+      });
     // A newer tab is upgrading the data. Left alone, Dexie closes this connection but the next query
     // reopens it at the new version, and old code writes into data it doesn't understand. So this
     // tab closes for good: queries now reject, and the upgrade in the other tab can go ahead.

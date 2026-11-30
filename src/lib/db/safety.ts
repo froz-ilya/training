@@ -3,6 +3,7 @@ import { db, DB_NAME, SCHEMA_VERSION, schemaVersionOf, USER_TABLES } from './sch
 import { MUSCLES } from '../catalog/exercises';
 import { JOINTS } from '../catalog/joints';
 import { toISODate } from '../dates';
+import { gymsFromBaselines } from '../gyms';
 import { normalizeSettings } from '../settings.svelte';
 import type {
   Alias,
@@ -12,10 +13,13 @@ import type {
   Equipment,
   ExerciseNote,
   ExerciseSettings,
+  GearAnswer,
+  Gym,
   LimitChoice,
   Limitation,
   LimitLevel,
   Load,
+  Machine,
   Settings,
   StallRecord,
   Workout,
@@ -195,7 +199,7 @@ function dropBad<T extends object>(row: T, isGood: (value: unknown) => boolean, 
 }
 
 function normalizeWorkout(w: Workout): Workout {
-  const row = dropBad(dropBad(w, isText, 'note', 'rawText', 'sourceKey'), isCount, 'startedAt', 'finishedAt');
+  const row = dropBad(dropBad(w, isText, 'note', 'rawText', 'sourceKey', 'gymId'), isCount, 'startedAt', 'finishedAt');
   return {
     ...row,
     status: w.status === 'planned' || w.status === 'active' ? w.status : 'done',
@@ -205,7 +209,7 @@ function normalizeWorkout(w: Workout): Workout {
 }
 
 function normalizeSet(s: WorkoutSet): WorkoutSet {
-  const row = dropBad(dropBad(dropBad(dropBad(s, isCount, 'seconds', 'level'), isFlag, 'failure'), isText, 'note'), isTrue, 'extra');
+  const row = dropBad(dropBad(dropBad(dropBad(s, isCount, 'seconds', 'level'), isFlag, 'failure'), isText, 'note', 'machineId'), isTrue, 'extra');
   return {
     ...row,
     entry: isCount(s.entry) ? s.entry : 0,
@@ -262,6 +266,38 @@ function normalizeLimitations(tables: TableRows): Limitation[] {
   });
 }
 
+const GEAR_ANSWERS: GearAnswer[] = ['yes', 'no'];
+const isWeight = (value: unknown) => isCount(value) && value > 0;
+/** A whole count of work sets the user can choose. */
+const isWorkSets = (value: unknown) => Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 10;
+
+/**
+ * A gym needs the day it started, or it can't say which workouts were done there. Gear keeps the
+ * answers it can read, under any id, since a newer build may know more gear than this one.
+ *
+ * A file from before gyms has none: like the upgrade on the device, each move to another gym in
+ * its baselines becomes a gym. Their ids come from the date, so an import adds each one once.
+ */
+function normalizeGyms(tables: TableRows, baselines: Baseline[]): Gym[] {
+  if (!Array.isArray(tables.gyms)) return gymsFromBaselines(baselines);
+  return rows<Gym>(tables, 'gyms', 'id')
+    .filter((g) => isDay(g.since))
+    .map((g) => {
+      const row = dropBad(dropBad(dropBad(g, isRow, 'gear'), isWeight, 'dumbbellMaxKg'), Array.isArray, 'missing');
+      if (row.gear) row.gear = Object.fromEntries(Object.entries(row.gear).filter(([id, answer]) => id !== '' && GEAR_ANSWERS.includes(answer!)));
+      if (row.missing) row.missing = row.missing.filter(isText);
+      return { ...row, name: isText(g.name) ? g.name : '' };
+    });
+}
+
+/** A machine needs its gym and its exercise. One whose gym is gone stays: its sets point at it. */
+function normalizeMachines(tables: TableRows): Machine[] {
+  return rows<Machine>(tables, 'machines', 'id', 'gymId', 'exerciseId').map((m) => {
+    const row = dropBad(dropBad(dropBad(m, isText, 'name', 'setting'), isTrue, 'primary'), isWeight, 'maxKg');
+    return { ...row, createdAt: isCount(m.createdAt) ? m.createdAt : 0 };
+  });
+}
+
 /**
  * Weigh-ins, one a day. Data from before the log only has the weight in settings, which held when
  * the data was saved: `day`, as the upgrade does for data on the device.
@@ -297,8 +333,10 @@ export function normalizeTables(tables: TableRows, day = toISODate()): TableRows
     const date = isDay(s.date) ? s.date : workoutDays.get(s.workoutId);
     return date ? [normalizeSet({ ...s, date })] : [];
   });
-  const exerciseSetting = (s: ExerciseSettings) => dropBad(dropBad(dropBad(s, isCount, 'stepKg', 'repLow', 'repHigh'), isText, 'machineSetting', 'goal'), isFlag, 'avoid', 'sometimes');
+  const exerciseSetting = (s: ExerciseSettings) =>
+    dropBad(dropBad(dropBad(dropBad(s, isCount, 'stepKg', 'repLow', 'repHigh'), isText, 'machineSetting', 'goal'), isFlag, 'avoid', 'sometimes'), isWorkSets, 'workSets');
   const settings = rows<Settings>(tables, 'settings', 'id').map(normalizeSettings);
+  const baselines = rows<Baseline>(tables, 'baselines', 'id', 'exerciseId').filter((b) => isDay(b.date));
 
   return {
     workouts,
@@ -306,7 +344,7 @@ export function normalizeTables(tables: TableRows, day = toISODate()): TableRows
     customExercises: rows<CustomExercise>(tables, 'customExercises', 'id').map(normalizeCustom),
     aliases: rows<Alias>(tables, 'aliases', 'name', 'exerciseId'),
     exerciseSettings: rows<ExerciseSettings>(tables, 'exerciseSettings', 'exerciseId').map(exerciseSetting),
-    baselines: rows<Baseline>(tables, 'baselines', 'id', 'exerciseId').filter((b) => isDay(b.date)),
+    baselines,
     stallRecords: rows<StallRecord>(tables, 'stallRecords', 'id', 'exerciseId', 'action').filter((r) => isDay(r.date)),
     settings,
     // Older files can have none.
@@ -314,6 +352,9 @@ export function normalizeTables(tables: TableRows, day = toISODate()): TableRows
     bodyWeights: normalizeBodyWeights(tables, settings, day),
     // Older files have none.
     limitations: normalizeLimitations(tables),
+    // Older files have none: their gyms come from the baselines.
+    gyms: normalizeGyms(tables, baselines),
+    machines: normalizeMachines(tables),
   };
 }
 

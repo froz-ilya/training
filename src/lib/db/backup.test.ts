@@ -850,6 +850,17 @@ describe('history files', () => {
       expect((await db.baselines.toArray()).map((b) => b.exerciseId)).toEqual(['leg-press']);
     });
 
+    it('makes a gym from the move, once, named by its note', async () => {
+      await importHistory(history(workouts, moved));
+      await importHistory(history(workouts, moved));
+      expect(await db.gyms.toArray()).toEqual([{ id: 'gym-2026-02-01', name: 'New gym', since: '2026-02-01' }]);
+    });
+
+    it('makes no gym from a move that restarts nothing', async () => {
+      await importHistory(history(workouts, { gymChanges: [{ date: '2026-01-01' }] }));
+      expect(await db.gyms.count()).toBe(0);
+    });
+
     it('refuses a move with a bad date', async () => {
       await expect(importHistory(history(workouts, { gymChanges: [{ date: 'Feb 2026' }] }))).rejects.toThrow();
       await expect(importHistory(history(workouts, { gymChanges: 'soon' }))).rejects.toThrow();

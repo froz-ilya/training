@@ -20,6 +20,8 @@ export interface Settings {
   backupEvery: number;
   lastBackupAt: number;
   backupSnoozeUntil: number;
+  /** The gym the user trains at now; '' = the latest gym by `since`, or none. */
+  gymId: string;
 }
 
 export interface CustomTag {
@@ -127,6 +129,8 @@ export interface Workout {
   rawText?: string;
   /** Stable key of an imported workout; importing the same data twice adds nothing. */
   sourceKey?: string;
+  /** The gym it was done at. None, or one that points at no gym: read by date (gymOf()). */
+  gymId?: string;
 }
 
 export type SetKind = 'warmup' | 'work';
@@ -153,6 +157,8 @@ export interface WorkoutSet {
   level?: number;
   /** Added by Focus on top of the usual sets. The usual count leaves it out; everything else counts it as work. */
   extra?: boolean;
+  /** The machine it was done on. None, or one that points at no machine: the primary machine. */
+  machineId?: string;
   done: boolean;
   note?: string;
 }
@@ -182,7 +188,7 @@ export type ExerciseGoal = 'progress' | 'maintain';
 /** What a user set for an exercise; anything missing falls back to a default. */
 export interface ExerciseSettings {
   exerciseId: string;
-  /** Machine setting, in the user's words: "seat 8". */
+  /** Machine setting, in the user's words: "seat 8". The primary machine's, while its row has none. */
   machineSetting?: string;
   stepKg?: number;
   repLow?: number;
@@ -192,6 +198,8 @@ export interface ExerciseSettings {
   avoid?: boolean;
   /** The coach brings it back when it's been left a while. `avoid` wins if a row has both. */
   sometimes?: boolean;
+  /** Work sets the user chose for it, 1 to 10; none = the usual count. */
+  workSets?: number;
 }
 
 /** A weigh-in. A day holds one: weighing in again replaces it. */
@@ -199,6 +207,38 @@ export interface BodyWeight {
   /** Local date, YYYY-MM-DD. */
   date: string;
   kg: number;
+}
+
+/** A gear checklist answer. Stored, so a value never changes meaning; no answer = don't know. */
+export type GearAnswer = 'yes' | 'no';
+
+/** A gym the user trains at, from `since` until the next gym's `since`. */
+export interface Gym {
+  id: string;
+  /** The user's words; may be empty. */
+  name: string;
+  /** Local date, YYYY-MM-DD, the user started training there. */
+  since: string;
+  /** Answers by gear id (src/lib/catalog/gear.ts). An id this code doesn't know keeps its answer. */
+  gear?: Partial<Record<string, GearAnswer>>;
+  /** Heaviest dumbbells, when the user said. */
+  dumbbellMaxKg?: number;
+  /** Exercises marked "This gym doesn't have it". */
+  missing?: string[];
+}
+
+/** One machine of an exercise at a gym, with its own history. */
+export interface Machine {
+  id: string;
+  gymId: string;
+  exerciseId: string;
+  /** The user's words; none = "Machine N" from the message files. */
+  name?: string;
+  /** Sets with no machineId at this gym belong to this one. At most one per gym and exercise. */
+  primary?: true;
+  maxKg?: number;
+  setting?: string;
+  createdAt: number;
 }
 
 /** A machine or gym change: comparisons of the exercise restart from this date. */

@@ -3,8 +3,9 @@ import { FileError, historyTables, isHistoryFile } from './historyFile';
 import { db, SCHEMA_VERSION, USER_TABLES } from './schema';
 import { droppedRows, normalizeTables, readAllTables, readInstalled, replaceAllTables, saveCurrentCopy, type TableRows } from './safety';
 import { fmtDate, toISODate } from '../dates';
+import { gymIdFrom, isGymChange } from '../gyms';
 import { t, tn } from '../i18n.svelte';
-import type { Alias, Baseline, BodyWeight, CustomExercise, ExerciseNote, ExerciseSettings, Limitation, Settings, StallRecord, Workout, WorkoutSet } from '../types';
+import type { Alias, Baseline, BodyWeight, CustomExercise, ExerciseNote, ExerciseSettings, Gym, Limitation, Machine, Settings, StallRecord, Workout, WorkoutSet } from '../types';
 
 /**
  * A backup is one JSON file the user keeps somewhere safe. `version` is the schema version of the
@@ -153,6 +154,18 @@ async function newRows<T>(name: string, key: string, rows: unknown[]): Promise<T
   return rows.filter((row) => !stored.has((row as Record<string, IndexableType>)[key])) as T[];
 }
 
+/**
+ * The file's gyms, less those that are only what a move the device already has made: a gym-change
+ * baseline that's stored made its gym here once, so a gym that is just that (id, name, since and
+ * nothing the user added) is gone because the user deleted it, and stays gone.
+ */
+async function unseenGyms(tables: TableRows): Promise<Gym[]> {
+  const stored = new Set(await db.baselines.toCollection().primaryKeys());
+  const known = new Set((tables.baselines as Baseline[]).filter((b) => isGymChange(b) && stored.has(b.id)).map((b) => gymIdFrom(b.date)));
+  const bare = (g: Gym) => Object.keys(g).every((key) => key === 'id' || key === 'name' || key === 'since');
+  return (tables.gyms as Gym[]).filter((g) => !(g.id === gymIdFrom(g.since) && known.has(g.id) && bare(g)));
+}
+
 /** What an import would add, given what's stored now. Reads only. */
 async function planImport(tables: TableRows) {
   const saved = await db.workouts.toArray();
@@ -196,6 +209,8 @@ async function planImport(tables: TableRows) {
     stallRecords: await newRows<StallRecord>('stallRecords', 'id', needed(tables.stallRecords)),
     bodyWeights: await newRows<BodyWeight>('bodyWeights', 'date', tables.bodyWeights),
     limitations: await newRows<Limitation>('limitations', 'id', tables.limitations),
+    gyms: await newRows<Gym>('gyms', 'id', await unseenGyms(tables)),
+    machines: await newRows<Machine>('machines', 'id', needed(tables.machines)),
     skippedDays,
   };
 }
@@ -204,7 +219,9 @@ async function planImport(tables: TableRows) {
  * Adds a file's workouts to the ones on this device. A workout the app already has, or a day it
  * already has a workout for, stays as it is, so importing twice adds nothing. A custom exercise only
  * comes along with a workout that uses it. Weigh-ins fill days the log doesn't have, so the caller
- * runs syncBodyWeight() afterwards. Limitations the device doesn't have yet come along, by id.
+ * runs syncBodyWeight() afterwards. Limitations, gyms and machines the device doesn't have yet come
+ * along, by id; a file from before gyms brings the gyms its moves make (normalizeTables()), except
+ * one the user deleted after its move was already here (unseenGyms()).
  * Other settings are left alone. To swap everything for a file, use restoreBackup().
  *
  * A safety copy lives in another database, so it can't join the transaction that adds the rows. It
@@ -242,6 +259,8 @@ export async function importHistory(text: string): Promise<ImportResult> {
     await db.stallRecords.bulkAdd(plan.stallRecords);
     await db.bodyWeights.bulkAdd(plan.bodyWeights);
     await db.limitations.bulkAdd(plan.limitations);
+    await db.gyms.bulkAdd(plan.gyms);
+    await db.machines.bulkAdd(plan.machines);
     return result(plan);
   });
 }

@@ -4,6 +4,7 @@ import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TrainingDB } from './schema';
+import type { Gym } from '../types';
 
 /** Schemas exactly as each released version declared them. Never edit these: add a new one. */
 const V1 = {
@@ -19,6 +20,7 @@ const V1 = {
 };
 const V2 = { ...V1, bodyWeights: 'date' };
 const V3 = { ...V2, limitations: 'id, joint' };
+const V4 = { ...V3, gyms: 'id, since', machines: 'id, exerciseId, gymId' };
 
 function oldDb(version: number, stores: Record<string, string>) {
   const d = new Dexie('training');
@@ -166,7 +168,7 @@ describe('database versions', () => {
     await seedV1();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = await openCurrent();
-    const later = oldDb(4, V3);
+    const later = oldDb(5, V4);
     await later.open();
     await expect(db.workouts.put({ ...v1Workout, title: 'Changed' } as never)).rejects.toThrow();
     expect(await later.table('workouts').toArray()).toEqual([v1Workout]);
@@ -374,7 +376,7 @@ describe('database versions', () => {
     for (const name of Object.keys(V2)) before[name] = await d.table(name).toArray();
     d.close();
     const db = await openCurrent();
-    expect(db.verno).toBe(3);
+    expect(db.verno).toBeGreaterThanOrEqual(3);
     for (const name of Object.keys(V2)) expect(await db.table(name).toArray()).toEqual(before[name]);
     expect(await db.limitations.count()).toBe(0);
     await db.limitations.put({ id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' });
@@ -429,7 +431,7 @@ describe('database versions', () => {
     await db.limitations.put(limitation);
     const { exportBackup, restoreBackup } = await import('./backup');
     const text = await (await exportBackup()).text();
-    expect(JSON.parse(text).version).toBe(3);
+    expect(JSON.parse(text).version).toBeGreaterThanOrEqual(3);
     await db.limitations.clear();
     expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 0 });
     expect(await db.limitations.toArray()).toEqual([limitation]);
@@ -480,13 +482,244 @@ describe('database versions', () => {
     d.close();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = await openCurrent();
-    const later = oldDb(4, V3);
+    const later = oldDb(5, V4);
     await later.open();
     await expect(db.limitations.put({ id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' })).rejects.toThrow();
     expect(await later.table('limitations').count()).toBe(0);
     expect(await later.table('workouts').toArray()).toEqual([v1Workout]);
     later.close();
     warn.mockRestore();
+  });
+
+  describe('v4: gyms and machines', () => {
+    /** Baselines as the history importer stored a move to another gym, and one the user added. */
+    const moves = [
+      { id: 'gym-2026-02-01-leg-press', exerciseId: 'leg-press', date: '2026-02-01', note: 'Other gym' },
+      { id: 'gym-2026-02-01-seated-cable-row', exerciseId: 'seated-cable-row', date: '2026-02-01', note: 'Other gym' },
+      { id: 'gym-2026-04-10-leg-press', exerciseId: 'leg-press', date: '2026-04-10' },
+      { id: 'b1', exerciseId: 'rope-pushdown', date: '2026-01-01', note: 'New handle' },
+    ];
+    const gymsOfMoves = [
+      { id: 'gym-2026-02-01', name: 'Other gym', since: '2026-02-01' },
+      { id: 'gym-2026-04-10', name: '', since: '2026-04-10' },
+    ];
+    const backup = (version: number, data: object) => JSON.stringify({ app: 'training', version, exportedAt: '', data: { workouts: [v1Workout], sets: [v1Set], ...data } });
+
+    async function seedV3(baselines: object[]) {
+      const d = oldDb(3, V3);
+      await d.table('workouts').put(v1Workout);
+      await d.table('sets').put(v1Set);
+      await d.table('exerciseSettings').put({ exerciseId: 'machine-chest-press', machineSetting: 'seat 8' });
+      await d.table('baselines').bulkPut(baselines);
+      await d.table('settings').put(v1Settings);
+      await d.table('limitations').put({ id: 'l1', joint: 'knee', level: 'pause', from: '2026-03-01' });
+      const before: Record<string, unknown[]> = {};
+      for (const name of Object.keys(V3)) before[name] = await d.table(name).toArray();
+      d.close();
+      return before;
+    }
+
+    it('opens v3 data with no gyms, no machines and everything else as stored', async () => {
+      const before = await seedV3([{ id: 'b1', exerciseId: 'rope-pushdown', date: '2026-01-01' }]);
+      const db = await openCurrent();
+      expect(db.verno).toBe(4);
+      for (const name of Object.keys(V3)) expect(await db.table(name).toArray()).toEqual(before[name]);
+      expect(await db.gyms.count()).toBe(0);
+      expect(await db.machines.count()).toBe(0);
+      const [set] = await db.sets.toArray();
+      const [workout] = await db.workouts.toArray();
+      expect('machineId' in set || 'gymId' in workout).toBe(false);
+      // A v1 machine setting is still the primary machine's: nothing moved it.
+      expect((await db.exerciseSettings.get('machine-chest-press'))?.machineSetting).toBe('seat 8');
+      await db.machines.put({ id: 'm1', gymId: 'g1', exerciseId: 'leg-press', createdAt: 1 });
+      expect(await db.machines.where('exerciseId').equals('leg-press').count()).toBe(1);
+      db.close();
+    });
+
+    it('turns each day of v3 gym-change baselines into a gym, and leaves the baselines as they were', async () => {
+      const before = await seedV3(moves);
+      const db = await openCurrent();
+      expect(await db.gyms.orderBy('since').toArray()).toEqual(gymsOfMoves);
+      expect(await db.baselines.toArray()).toEqual(before.baselines);
+      db.close();
+    });
+
+    it('saves a safety copy of v3 data before the upgrade to v4, which restores with the same gyms', async () => {
+      await seedV3(moves);
+      const { preflight, listCopies, restoreCopy } = await import('./safety');
+      expect(await preflight()).toBe('ok');
+      const [copy] = await listCopies();
+      expect(copy.version).toBe(3);
+      expect('gyms' in copy.tables).toBe(false);
+      const db = await openCurrent();
+      await db.gyms.update('gym-2026-04-10', { name: 'Hotel' });
+      expect(await restoreCopy(copy.id!)).toBe(0);
+      expect(await db.gyms.orderBy('since').toArray()).toEqual(gymsOfMoves);
+      expect(await db.baselines.count()).toBe(moves.length);
+      db.close();
+    });
+
+    it('restores a v3 backup with its gyms from its baselines, and no machines', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      await db.machines.put({ id: 'm0', gymId: 'g0', exerciseId: 'leg-press', createdAt: 1 });
+      const { restoreBackup } = await import('./backup');
+      expect(await restoreBackup(backup(3, { baselines: moves }))).toEqual({ workouts: 1, dropped: 0 });
+      expect(await db.gyms.orderBy('since').toArray()).toEqual(gymsOfMoves);
+      expect(await db.machines.toArray()).toEqual([]);
+      expect(await db.baselines.toArray()).toEqual([...moves].sort((a, b) => a.id.localeCompare(b.id)));
+      db.close();
+    });
+
+    it('adds the gyms of a v3 backup once, and keeps the ones on the device as they are', async () => {
+      await seedV3(moves);
+      const db = await openCurrent();
+      await db.gyms.update('gym-2026-02-01', { name: 'Downtown' });
+      const { importHistory } = await import('./backup');
+      const text = backup(3, { baselines: [...moves, { id: 'gym-2026-06-01-leg-press', exerciseId: 'leg-press', date: '2026-06-01', note: 'Trip' }] });
+      await importHistory(text);
+      await importHistory(text);
+      expect(await db.gyms.orderBy('since').toArray()).toEqual([
+        { ...gymsOfMoves[0], name: 'Downtown' },
+        gymsOfMoves[1],
+        { id: 'gym-2026-06-01', name: 'Trip', since: '2026-06-01' },
+      ]);
+      expect(await db.baselines.count()).toBe(moves.length + 1);
+      db.close();
+    });
+
+    it('turns v2 gym-change baselines into gyms on the way to v4', async () => {
+      const d = oldDb(2, V2);
+      await d.table('workouts').put(v1Workout);
+      await d.table('baselines').bulkPut(moves);
+      d.close();
+      const db = await openCurrent();
+      expect(db.verno).toBe(4);
+      expect(await db.gyms.orderBy('since').toArray()).toEqual(gymsOfMoves);
+      expect(await db.baselines.count()).toBe(moves.length);
+      db.close();
+    });
+
+    it('keeps a gym the user deleted gone when an old file with its move comes in again', async () => {
+      await seedV3(moves);
+      const db = await openCurrent();
+      await db.gyms.delete('gym-2026-02-01');
+      const { importHistory } = await import('./backup');
+      const edited = { id: 'gym-2026-04-10', name: 'Hotel', since: '2026-04-10', dumbbellMaxKg: 20 };
+      await db.gyms.delete('gym-2026-04-10');
+      await importHistory(backup(3, { baselines: moves }));
+      expect(await db.gyms.count()).toBe(0);
+      // A v4 file's gym with the user's own facts in it still comes along.
+      await importHistory(backup(4, { baselines: moves, gyms: [edited] }));
+      expect(await db.gyms.toArray()).toEqual([edited]);
+      db.close();
+    });
+
+    it('makes no gyms from the baselines of a v4 backup, which has its own', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const { restoreBackup } = await import('./backup');
+      await restoreBackup(backup(4, { baselines: moves, gyms: [] }));
+      expect(await db.gyms.count()).toBe(0);
+      db.close();
+    });
+
+    it('keeps a v4 gym, machine, machineId, gymId and workSets through a backup and restore unchanged', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const gym: Gym = { id: 'g1', name: 'Club', since: '2026-02-01', gear: { 'leg-press': 'yes', 'pec-deck': 'no' }, dumbbellMaxKg: 32.5, missing: ['hack-squat'] };
+      const machine = { id: 'm1', gymId: 'g1', exerciseId: 'leg-press', name: 'Old one', primary: true, maxKg: 200, setting: 'seat 3', createdAt: 7 } as const;
+      await db.gyms.put(gym);
+      await db.machines.put(machine);
+      await db.workouts.update('w1', { gymId: 'g1' });
+      await db.sets.update('s1', { machineId: 'm1' });
+      await db.exerciseSettings.update('machine-chest-press', { workSets: 4 });
+      const { exportBackup, restoreBackup } = await import('./backup');
+      const text = await (await exportBackup()).text();
+      expect(JSON.parse(text).version).toBe(4);
+      await db.gyms.clear();
+      await db.machines.clear();
+      expect(await restoreBackup(text)).toEqual({ workouts: 1, dropped: 0 });
+      expect(await db.gyms.toArray()).toEqual([gym]);
+      expect(await db.machines.toArray()).toEqual([machine]);
+      expect(await db.workouts.get('w1')).toEqual({ ...v1Workout, gymId: 'g1' });
+      expect(await db.sets.get('s1')).toEqual({ ...v1Set, machineId: 'm1' });
+      expect(await db.exerciseSettings.get('machine-chest-press')).toEqual({ exerciseId: 'machine-chest-press', machineSetting: 'seat 8', workSets: 4 });
+      db.close();
+    });
+
+    it('drops a gym or machine it can’t read, and bad fields from ones it can', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const { restoreBackup } = await import('./backup');
+      const gyms = [
+        { id: 'nodate', name: 'A' },
+        { id: 'badday', name: 'B', since: '2026-02-30' },
+        { name: 'C', since: '2026-02-01' },
+        { id: 'odd', name: 5, since: '2026-02-01', gear: { 'leg-press': 'maybe', 'rack-x': 'yes', '': 'no' }, dumbbellMaxKg: -2, missing: ['a', 3], future: 1 },
+        { id: 'lists', name: 'D', since: '2026-03-01', gear: ['x'], dumbbellMaxKg: '20', missing: 'all' },
+      ];
+      const machines = [
+        { id: 'nogym', exerciseId: 'leg-press', createdAt: 1 },
+        { id: 'noexercise', gymId: 'g1', createdAt: 1 },
+        { id: 'odd', gymId: 'gone', exerciseId: 'leg-press', name: 3, setting: false, primary: 'yes', maxKg: 0 },
+        { id: 'cap', gymId: 'g1', exerciseId: 'leg-press', primary: false, maxKg: 120, createdAt: 2 },
+      ];
+      const data = {
+        workouts: [{ ...v1Workout, gymId: 4 }],
+        sets: [{ ...v1Set, machineId: 'gone' }, { ...v1Set, id: 's2', machineId: ['m1'] }],
+        exerciseSettings: [
+          { exerciseId: 'leg-press', workSets: 0 },
+          { exerciseId: 'lat-pulldown', workSets: 2.5 },
+          { exerciseId: 'seated-cable-row', workSets: 11 },
+          { exerciseId: 'barbell-row', workSets: 10 },
+        ],
+        gyms,
+        machines,
+      };
+      expect(await restoreBackup(JSON.stringify({ app: 'training', version: 4, exportedAt: '', data }))).toEqual({ workouts: 1, dropped: 5 });
+      expect(await db.gyms.toArray()).toEqual([
+        { id: 'lists', name: 'D', since: '2026-03-01' },
+        { id: 'odd', name: '', since: '2026-02-01', gear: { 'rack-x': 'yes' }, missing: ['a'], future: 1 },
+      ]);
+      expect(await db.machines.toArray()).toEqual([
+        { id: 'cap', gymId: 'g1', exerciseId: 'leg-press', maxKg: 120, createdAt: 2 },
+        { id: 'odd', gymId: 'gone', exerciseId: 'leg-press', createdAt: 0 },
+      ]);
+      expect(await db.workouts.get('w1')).toEqual(v1Workout);
+      expect(await db.sets.get('s1')).toEqual({ ...v1Set, machineId: 'gone' });
+      expect(await db.sets.get('s2')).toEqual({ ...v1Set, id: 's2' });
+      expect((await db.exerciseSettings.toArray()).map((s) => s.workSets)).toEqual([10, undefined, undefined, undefined]);
+      db.close();
+    });
+
+    it('adds a backup’s gyms and machines once, keeping the ones on the device', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const mine = { id: 'g1', name: 'Mine', since: '2026-01-01' };
+      await db.gyms.put(mine);
+      const { importHistory } = await import('./backup');
+      const gyms = [{ ...mine, name: 'Theirs' }, { id: 'g2', name: 'New', since: '2026-05-01' }];
+      const machines = [{ id: 'm1', gymId: 'g2', exerciseId: 'leg-press', createdAt: 1 }];
+      const text = JSON.stringify({ app: 'training', version: 4, exportedAt: '', data: { workouts: [], sets: [], gyms, machines } });
+      await importHistory(text);
+      await importHistory(text);
+      expect(await db.gyms.toArray()).toEqual([mine, gyms[1]]);
+      expect(await db.machines.toArray()).toEqual(machines);
+      db.close();
+    });
+
+    it('leaves v3 data alone in a tab that a newer version overtakes', async () => {
+      await seedV3(moves);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const db = await openCurrent();
+      const later = oldDb(5, V4);
+      await later.open();
+      await expect(db.gyms.put({ id: 'g1', name: 'X', since: '2026-03-01' })).rejects.toThrow();
+      expect(await later.table('gyms').count()).toBe(2);
+      later.close();
+      warn.mockRestore();
+    });
   });
 
   it('lists every table in USER_TABLES, so backups miss nothing', async () => {

@@ -13,6 +13,7 @@ export const defaultSettings: Settings = {
   backupEvery: 14,
   lastBackupAt: 0,
   backupSnoozeUntil: 0,
+  gymId: '',
 };
 
 export const settings = $state<Settings>({ ...defaultSettings });
@@ -55,6 +56,7 @@ export function normalizeSettings(saved: Partial<Settings> | null | undefined): 
     backupEvery: count(merged.backupEvery, defaultSettings.backupEvery),
     lastBackupAt: count(merged.lastBackupAt, defaultSettings.lastBackupAt),
     backupSnoozeUntil: count(merged.backupSnoozeUntil, defaultSettings.backupSnoozeUntil),
+    gymId: typeof merged.gymId === 'string' ? merged.gymId : defaultSettings.gymId,
   };
 }
 

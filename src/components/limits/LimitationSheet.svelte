@@ -419,7 +419,8 @@
     appearance: none;
     -webkit-appearance: none;
     color: var(--text);
-    font-size: 14px;
+    /* 16px or more, so iOS doesn't zoom in on focus. */
+    font-size: 16px;
     font-weight: 700;
     text-overflow: ellipsis;
     cursor: pointer;

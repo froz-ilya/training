@@ -234,6 +234,10 @@ body {
   /* Horizontal only: keeps iOS's vertical rubber-band bounce. Going back by swiping from the edge is
      WebKit's own gesture, Home Screen apps included, and the page can't turn it off. */
   overscroll-behavior-x: none;
+  /* Fast taps (a stepper, a set's done mark) never trigger iOS's double-tap zoom; pinch-zoom still
+     works, so no maximum-scale in the viewport. Areas that need less, like a chart's pan-y or a
+     sheet grip's none, narrow it further on their own element. */
+  touch-action: manipulation;
 }
 
 /* A faint blue dawn at the top of every screen, so the ink isn't a flat slab. */
@@ -266,6 +270,24 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+}
+
+/* iOS zooms in on a field under 16px when it gets focus. */
+input,
+select,
+textarea {
+  font-size: max(16px, 1em);
+}
+
+a,
+button,
+input,
+select,
+textarea,
+label,
+summary,
+[role='button'] {
+  touch-action: manipulation;
 }
 
 /* ≥16px prevents iOS from zooming into focused inputs. */

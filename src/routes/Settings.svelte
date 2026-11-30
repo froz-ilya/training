@@ -231,6 +231,18 @@
   </section>
 
   <section class="section">
+    <h2 class="section-title">{t('nutrition.settings.title')}</h2>
+    <div class="list">
+      <a class="list-item" href="#/nutrition-settings">
+        <span class="body grow"><span class="title">{t('nutrition.settings.row')}</span></span>
+        <span class="muted">{settings.nutrition.protein || settings.nutrition.creatine ? t('nutrition.settings.on') : t('nutrition.settings.off')}</span>
+        <Icon name="chevron" size={16} />
+      </a>
+    </div>
+    <p class="hint small muted">{t('nutrition.settings.hint')}</p>
+  </section>
+
+  <section class="section">
     <h2 class="section-title">{t('settings.training.title')}</h2>
     <div class="field">
       <span class="label" id="frequency">{t('settings.training.frequency')}</span>

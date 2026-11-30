@@ -25,6 +25,8 @@
   import PlanSetup from './routes/PlanSetup.svelte';
   import Frequency from './routes/Frequency.svelte';
   import WeekPlan from './routes/WeekPlan.svelte';
+  import Nutrition from './routes/Nutrition.svelte';
+  import NutritionSettings from './routes/NutritionSettings.svelte';
 
   /*
    * Routes (hash based). Tab roots (show the bottom tab bar): /, /history, /progress, /exercises,
@@ -45,6 +47,8 @@
    *   /plan-setup       Настройка плана: the mode, days a week, workout length, region goals
    *   /frequency        Сколько ходить: the planner's options for the week, what each covers
    *   /week-plan        План недели: this week's workouts, their exercises, edits, start one
+   *   /nutrition        Питание: a day's protein and creatine, the week, the user's foods
+   *   /nutrition-settings  Settings → Nutrition: switches, protein target, quick chips, creatine routine
    * Any other path shows a not-found page with the tab bar, so a bad link is never a dead end.
    * Route components read route.parts / route.query themselves.
    */
@@ -64,6 +68,8 @@
     'plan-setup': PlanSetup,
     frequency: Frequency,
     'week-plan': WeekPlan,
+    nutrition: Nutrition,
+    'nutrition-settings': NutritionSettings,
   } as const;
 
   // Backup reminder pop-up (waits for the first screen and any workout; once per launch).

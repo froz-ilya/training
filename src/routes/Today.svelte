@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte';
   import NextWorkoutCard, { type WorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
   import LimitsToday from '../components/limits/LimitsToday.svelte';
+  import NutritionCard from '../components/nutrition/NutritionCard.svelte';
   import { fmtDate, toISODate } from '../lib/dates';
   import { activeWorkout, createFromPlan, createWorkout, finishedWorkouts, planForEditing, repeatWorkout, summarize } from '../lib/db/repo';
   import { db } from '../lib/db/schema';
@@ -78,6 +79,8 @@
         </div>
       {/if}
 
+      <div class="nutrition"><NutritionCard /></div>
+
       {#if data.value.planned.length}
         <section class="section">
           <h2 class="section-title">{t('workout.planned')}</h2>
@@ -129,6 +132,10 @@
   /* Only takes room when there's a limitation or a hint to show. */
   .limits:not(:empty) {
     margin-bottom: 12px;
+  }
+  /* Only takes room when protein or creatine is on. */
+  .nutrition:not(:empty) {
+    margin-top: 12px;
   }
   .hero {
     display: flex;

@@ -106,6 +106,14 @@ describe('creatineRun: due', () => {
     expect(creatineRun([dose('2026-06-10')], routine(morning, before), '2026-06-10', true).open.map((s) => s.id)).toEqual(['p']);
   });
 
+  it('reads a dose for a slot the routine no longer has as logged by hand', () => {
+    const old = dose('2026-06-10', 'removed-slot');
+    const today = creatineRun([old], routine(morning, before), '2026-06-10', true);
+    expect(today.filled).toEqual({ m: old });
+    expect(today.open.map((s) => s.id)).toEqual(['p']);
+    expect(tapSlot(morning, today, '2026-06-10', '09:00')).toEqual({ kind: 'remove', id: old.id });
+  });
+
   it('keeps the pre-workout chip away once a hand dose fills the slot', () => {
     const today = creatineRun([dose('2026-06-10')], routine(before), '2026-06-10', true);
     expect(slotToLog(today, 'preWorkout')).toBeUndefined();

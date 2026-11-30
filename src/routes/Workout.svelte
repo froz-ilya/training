@@ -16,6 +16,7 @@
   import { loadPositionCost, unsuggestedAt } from '../lib/coach/data';
   import { bodyKg } from '../lib/coach/strength';
   import { fmtDate } from '../lib/dates';
+  import { today as clock } from '../lib/today.svelte';
   import {
     activeWorkout,
     addExercise,
@@ -59,7 +60,10 @@
   import { chooseAction, confirmAction, promptText, showToast, ui, undoToast } from '../lib/ui/dialogs.svelte';
   import { groupEntries, nextOpenSet, type Entry } from '../lib/workout/entries';
   import { workoutTitle } from '../lib/workout/title';
-  import type { Exercise, ExerciseSettings, WorkoutSet } from '../lib/types';
+  import { creatineRun, slotToLog, tapSlot } from '../lib/nutrition/creatine';
+  import { applyCreatineTap, timeOf } from '../lib/nutrition/store';
+  import { slotLabel } from '../lib/nutrition/text';
+  import type { CreatineDose, Exercise, ExerciseSettings, WorkoutSet } from '../lib/types';
 
   const id = route.parts[1];
 
@@ -95,6 +99,43 @@
     );
     return { workout, details };
   });
+
+  // ---------- Creatine before training ----------
+
+  /** Today's doses, only read while creatine is on. */
+  const doses = live(
+    async ({ on, date }): Promise<{ date: string; rows: CreatineDose[] } | null> =>
+      on ? { date, rows: await db.creatineDoses.where('date').equals(date).toArray() } : null,
+    () => ({ on: appSettings.nutrition.creatine, date: clock.date }),
+  );
+  /** The slot a tap is storing: its chip stays away until the stored dose comes back, so a second tap logs nothing more. */
+  let pendingSlot = $state<string | null>(null);
+  $effect(() => {
+    void doses.value;
+    pendingSlot = null;
+  });
+  /** The open pre-workout dose for the chip at the top of a workout being logged: one tap logs it. */
+  const preWorkout = $derived.by(() => {
+    if (!appSettings.nutrition.creatine || workout?.status !== 'active' || !doses.value) return undefined;
+    const { date, rows } = doses.value;
+    // A workout being logged is a workout started today, whatever day it's filed under.
+    const run = creatineRun(rows, appSettings.nutrition.creatineRoutine, date, true);
+    const slot = slotToLog(run, 'preWorkout');
+    return slot && slot.id !== pendingSlot ? { slot, run, date } : undefined;
+  });
+
+  async function logPreWorkout() {
+    if (!preWorkout) return;
+    const { slot, run, date } = preWorkout;
+    pendingSlot = slot.id;
+    try {
+      await applyCreatineTap(tapSlot(slot, run, date, timeOf()));
+      showToast(t('nutrition.dose.logged'));
+    } catch (err) {
+      pendingSlot = null;
+      saveFailed(err);
+    }
+  }
 
   type Detail = { exercise?: Exercise; settings?: ExerciseSettings; choices: MachineChoice[]; current?: MachineChoice };
 
@@ -471,6 +512,13 @@
 
     {#if workout.note}<p class="note muted">{workout.note}</p>{/if}
 
+    {#if preWorkout}
+      <button type="button" class="chip creatine" transition:fade={{ duration: dur(MOTION.fast), easing: easeOut }} onclick={logPreWorkout}>
+        <Icon name="plus" size={16} />
+        {slotLabel(preWorkout.slot)}
+      </button>
+    {/if}
+
     <div class="exercises content-in">
       {#each details as detail, index (detail.entry.entry)}
         <div
@@ -595,6 +643,15 @@
 </div>
 
 <style>
+  .creatine {
+    margin: 0 4px 12px;
+    border: 0;
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
   .note {
     margin: 0 4px 12px;
     white-space: pre-wrap;

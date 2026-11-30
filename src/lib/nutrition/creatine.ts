@@ -76,9 +76,11 @@ export function creatineRun(
     if (own) filled[slot.id] = own;
   }
   // A dose logged by hand fills the first open slot, 'every' before 'workout', one slot a dose, so
-  // the check and the pre-workout chip don't invite a second dose.
+  // the check and the pre-workout chip don't invite a second dose. A dose for a slot the routine no
+  // longer has (the user removed it) counts as logged by hand.
+  const known = new Set(routine.slots.map((slot) => slot.id));
   const order = [...due.filter((slot) => slot.days === 'every'), ...due.filter((slot) => slot.days !== 'every')];
-  for (const dose of taken.filter((dose) => !dose.slot)) {
+  for (const dose of taken.filter((dose) => !dose.slot || !known.has(dose.slot))) {
     const slot = order.find((slot) => !filled[slot.id]);
     if (!slot) break;
     filled[slot.id] = dose;

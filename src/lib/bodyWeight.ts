@@ -17,18 +17,7 @@ import type { BodyWeight } from './types';
 /** Sanity limit for what can be logged, so a typo can't flatten the chart. */
 export const MAX_BODY_KG = 500;
 
-/**
- * What the log says for a day: the latest weigh-in up to it, or the first one for a day before the
- * log begins. `log` runs oldest first.
- */
-export function weightOn(log: BodyWeight[], date: string): number | undefined {
-  let kg = log[0]?.kg;
-  for (const entry of log) {
-    if (entry.date > date) break;
-    kg = entry.kg;
-  }
-  return kg;
-}
+export { weightOn } from './weightOn';
 
 /** Weight as typed, in kg, or null when it can't be logged. A comma works as a decimal mark. */
 export function parseBodyKg(value: string): number | null {

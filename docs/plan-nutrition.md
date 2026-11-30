@@ -78,7 +78,7 @@ empty and `nutrition` at its defaults.
 ```ts
 type ProteinTarget = { kind: 'perKg'; gPerKg: number } | { kind: 'fixed'; grams: number };
 
-/** Grams a day, rounded to 5; null when it's per kg and there's no weigh-in yet. */
+/** Grams a day: per kg rounded to 5, fixed as typed; null when it's per kg and there's no weigh-in yet. */
 export function targetGrams(target: ProteinTarget, bodyKg: number): number | null;
 export function targetReason(target: ProteinTarget, bodyKg: number): ReasonCode;
 ```
@@ -101,7 +101,7 @@ export function targetReason(target: ProteinTarget, bodyKg: number): ReasonCode;
 ### Day and week (calculated)
 
 ```ts
-type DayProtein = { date: string; grams: number; state: 'reached' | 'close' | 'under' | 'none' };
+type DayProtein = { date: string; grams: number; state: 'reached' | 'close' | 'under' | 'logged' | 'none' };
 export function dayProtein(entries: ProteinEntry[], date: string, target: number | null): DayProtein;
 export function weekProtein(entries: ProteinEntry[], weekStart: string, target: number | null): {
   days: DayProtein[]; logged: number; reached: number; averageLogged: number;
@@ -109,6 +109,8 @@ export function weekProtein(entries: ProteinEntry[], weekStart: string, target: 
 ```
 
 - `close` is at least `CLOSE_SHARE = 0.8` of the target. The value is a starting one.
+- `logged` is a day with entries but no target (per kg with no weigh-in): it counts as logged, never
+  as under.
 - **A day with no entries is `'none'`, never 0 g.** It counts as not logged everywhere: the week
   average is over logged days only, and N4's note needs enough logged days before it says anything.
   This matters more than anything else in this part, because a forgotten log would otherwise read
@@ -147,6 +149,8 @@ the facts, so changing the cycle never rewrites history.
   started that day.
 - The logger has a chip at the top of a workout, "Creatine before training, 5 g", when a
   `preWorkout` dose is due and not yet taken. One tap logs it.
+- A dose logged by hand (no slot) fills the first open slot due that day, `'every'` before
+  `'workout'`, so the check and the chip never invite a second dose.
 - A tap logs a dose for its slot at the current time, and another tap removes it. The Nutrition
   screen edits the grams and time for a day.
 

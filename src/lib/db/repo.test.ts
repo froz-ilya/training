@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   activeWorkout,
   addExercise,
@@ -664,6 +664,15 @@ describe('editing the next workout', () => {
     expect(await db.workouts.count()).toBe(2);
   });
 
+  it('stores the slot a plan is edited for, also on a plan with the same exercises made before', async () => {
+    const plain = await planForEditing(draft('deadlift', 'dips'));
+    expect((await db.workouts.get(plain))?.slot).toBeUndefined();
+    expect(await planForEditing({ ...draft('deadlift', 'dips'), slot: 'B' })).toBe(plain);
+    expect((await db.workouts.get(plain))?.slot).toBe('B');
+    const fresh = await planForEditing({ ...draft('bench-press'), slot: 'A' });
+    expect((await db.workouts.get(fresh))?.slot).toBe('A');
+  });
+
   it('tells apart two plans that start the same but share little', async () => {
     const first = await planForEditing(draft('treadmill', 'deadlift', 'dips', 'row'));
     expect(await planForEditing(draft('treadmill', 'push-up', 'curl', 'plank'))).not.toBe(first);
@@ -961,6 +970,61 @@ describe('the week plan in Plan mode', () => {
       expect((await db.workouts.get(id))!.slot).toBe(a.letter);
     } finally {
       settings.planMode = mode;
+    }
+  });
+
+  it('gives Today’s card the next slot, the others to switch to, and stores the slot it starts', async () => {
+    const { settings } = await import('../settings.svelte');
+    const { loadPlanNext, loadWeekPlan } = await import('../coach/data');
+    const { toISODate } = await import('../dates');
+    // A Monday, so the whole week is still ahead whatever day the tests run.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 2, 12));
+    const ago = (days: number) => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return toISODate(d);
+    };
+    // Invented: push, pull and legs days of four exercises, every other day.
+    const days = [
+      ['barbell-bench-press', 'incline-dumbbell-press', 'cable-pushdown', 'lateral-raise'],
+      ['lat-pulldown', 'seated-cable-row', 'dumbbell-curl', 'face-pull'],
+      ['barbell-squat', 'leg-press', 'lying-leg-curl', 'standing-calf-raise'],
+    ];
+    for (let i = 0; i < 12; i++) {
+      const id = await createFromPlan({ exercises: days[i % 3].map((exerciseId) => ({ exerciseId, sets: [1, 2, 3].map(() => ({ kind: 'work' as const, weightKg: 40, reps: 10 })) })) }, 'active');
+      await finishWorkout(id, 'done');
+      await updateWorkout(id, { date: ago(8 + (11 - i) * 2) });
+    }
+    const mode = settings.planMode;
+    try {
+      // Today's card: the next slot, one Start with the slot stored, the other open slots to switch to.
+      settings.planMode = 'history';
+      expect(await loadPlanNext()).toBeNull();
+      settings.planMode = 'plan';
+      const next = (await loadPlanNext())!;
+      const state = (await loadWeekPlan())!.state;
+      expect(next.empty).toBe(false);
+      expect(next.slot!.letter).toBe(state.next);
+      expect(next.slot!.draft.slot).toBe(state.next);
+      for (const e of next.slot!.exercises) expect(e.item.reason.code).toBeTruthy();
+      const open = state.slots.filter((s) => (s.status === 'open' || s.status === 'next') && s.letter !== state.next && s.items.length);
+      expect(next.slot!.others.map((o) => o.letter)).toEqual(open.map((s) => s.letter));
+      expect(open.length).toBeGreaterThan(0);
+      const other = (await loadPlanNext(open[0].letter))!;
+      expect(other.slot!.letter).toBe(open[0].letter);
+      expect(other.slot!.others.map((o) => o.letter)).toContain(state.next);
+      // A letter that can't be started falls back to the next slot.
+      expect((await loadPlanNext('Z'))!.slot!.letter).toBe(state.next);
+      // Doing the switched-to slot today: it's done, and the next slot is still offered.
+      const done = await createFromPlan(other.slot!.draft, 'active');
+      await finishWorkout(done, 'done');
+      const after = (await loadPlanNext())!;
+      expect(after.slot?.letter).not.toBe(open[0].letter);
+      expect(after.slot?.others.map((o) => o.letter) ?? []).not.toContain(open[0].letter);
+    } finally {
+      settings.planMode = mode;
+      vi.useRealTimers();
     }
   });
 });

@@ -181,6 +181,19 @@ describe('through the week', () => {
     expect(done.short).toEqual([]);
   });
 
+  it('a reserve the plan offers stays open on Monday when the user’s own days were longer than the max', () => {
+    // Invented: own days of 20 sets, now 45 minutes at most (15 sets). The planner read a normal day
+    // within that room; so must the week, or the reserve would close before anything is done.
+    const long = before.map((w) => ({ ...w, workSets: Object.fromEntries(w.exerciseIds.map((id) => [id, 5])) }));
+    const p = planned({ workouts: long, days: { min: 2, max: 3, more: false }, maxMinutes: 45 });
+    expect(p.daySets).toBe(20);
+    const option = p.options.find((o) => o.plan.some((slot) => !slot.core))!;
+    expect(option).toBeDefined();
+    const choice = { slots: option.slots, minutes: option.minutes };
+    const s = weekState({ today: MONDAY, exercises, planned: p, choice, workouts: long, minutesPerSet: 3, maxMinutes: 45, usualPoints: 10 });
+    for (const slot of s.slots) expect(slot.status === 'closed').toBe(false);
+  });
+
   it('the next workout puts what worked hard yesterday last, with why', () => {
     const [a, b] = slotsOf(THREE);
     // Yesterday, started from A, with leg presses on top: the quads are still recovering today.

@@ -217,13 +217,16 @@ export function planForEditing(plan: WorkoutPlan): Promise<string> {
     const planned = [];
     for (const workout of await db.workouts.where('status').equals('planned').toArray()) {
       const sets = await db.sets.where('workoutId').equals(workout.id).toArray();
-      planned.push({ id: workout.id, today: workout.date === today, ids: groupEntries(sets).map((e) => e.exerciseId) });
+      planned.push({ id: workout.id, slot: workout.slot, today: workout.date === today, ids: groupEntries(sets).map((e) => e.exerciseId) });
     }
     const same = (ids: string[]) => ids.join('|') === wanted.join('|');
     const edited = (ids: string[]) => ids[0] === wanted[0] && wanted.filter((id) => ids.includes(id)).length / wanted.length >= SAME_PLAN_SHARE;
     const fromToday = planned.filter((p) => p.today);
     const found = fromToday.find((p) => same(p.ids)) ?? fromToday.find((p) => edited(p.ids)) ?? planned.find((p) => same(p.ids));
-    return found?.id ?? createFromPlan(plan, 'planned');
+    if (!found) return createFromPlan(plan, 'planned');
+    // Opened for a plan slot: it's that slot's workout now, whatever slot (or none) it was planned for.
+    if (plan.slot !== undefined && found.slot !== plan.slot) await db.workouts.update(found.id, { slot: plan.slot, updatedAt: Date.now() });
+    return found.id;
   });
 }
 

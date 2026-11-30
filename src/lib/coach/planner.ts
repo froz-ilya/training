@@ -209,12 +209,36 @@ export function usualPoints(workouts: RotationWorkout[], exercises: Map<string, 
   return recent.length ? median(recent.map((w) => workoutPoints(w, exercises))) : DEFAULT_USUAL_POINTS;
 }
 
+/**
+ * The workouts the user did on their own, not started from a plan slot (`fromPlan`). What the user's
+ * habit is (their own types, a normal day's sets, a usual difficulty) reads these only, so the plan's
+ * output never feeds back into its own inputs week after week.
+ */
+export const ownWorkouts = (input: Pick<PlannerInput, 'workouts' | 'fromPlan'>): RotationWorkout[] =>
+  input.fromPlan?.size ? input.workouts.filter((w) => !input.fromPlan!.has(w.id)) : input.workouts;
+
+/**
+ * The day the user's own types are read back from (OWN_SPLIT_DAYS): today, or with the plan's workouts
+ * since, their last own workout, so following the plan for weeks doesn't age their habit away and
+ * change the split under them.
+ */
+function ownUntil(input: Pick<PlannerInput, 'workouts' | 'fromPlan' | 'today'>): string {
+  if (!input.fromPlan?.size) return input.today;
+  const last = ownWorkouts(input).filter((w) => w.date <= input.today).at(-1)?.date;
+  return last ?? input.today;
+}
+
 /** A usual workout's work sets with no history: four or five exercises of three sets. */
 export const DEFAULT_DAY_SETS = 15;
 
-/** A usual workout's work sets: the median of the recent ones. */
-export function usualDaySets(workouts: RotationWorkout[], exercises: ReadonlyMap<string, Exercise>): number {
-  const recent = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id))).slice(-USUAL_POINTS_WORKOUTS);
+/**
+ * A usual workout's work sets: the median of the user's own recent workouts, the ones not started from
+ * a plan slot (`fromPlan`). The plan's workouts don't count, so the reference for a normal day stays
+ * where the user's own training put it and never grows with the plan's longer workouts. With none of
+ * their own, DEFAULT_DAY_SETS.
+ */
+export function usualDaySets(workouts: RotationWorkout[], exercises: ReadonlyMap<string, Exercise>, fromPlan: ReadonlySet<string> = new Set()): number {
+  const recent = workouts.filter((w) => !fromPlan.has(w.id) && w.exerciseIds.some((id) => exercises.has(id))).slice(-USUAL_POINTS_WORKOUTS);
   const sets = recent.map((w) => Object.values(w.workSets).reduce((sum, n) => sum + n, 0)).filter((n) => n > 0);
   return sets.length ? median(sets) : DEFAULT_DAY_SETS;
 }
@@ -247,6 +271,8 @@ export interface PlannerInput {
   exercises: ReadonlyMap<string, Exercise>;
   /** Finished workouts, oldest first. */
   workouts: RotationWorkout[];
+  /** Ids of those started from a plan slot: they don't set what a normal day is (`usualDaySets()`). */
+  fromPlan?: ReadonlySet<string>;
   /** Sessions per exercise at the gym the user trains at now, oldest first: known weights and sets. */
   sessions?: ReadonlyMap<string, Session[]>;
   settings?: ReadonlyMap<string, Pick<ExerciseSettings, 'workSets' | 'goal'>>;
@@ -391,6 +417,8 @@ export interface RegionTarget {
 
 export interface PlannedWeek {
   targets: RegionTarget[];
+  /** A normal day's work sets (`usualDaySets()`): what a day worth the trip is measured against. */
+  daySets: number;
   /** Regions a limitation leaves nothing to train: no need, never short. */
   paused: BodyRegion[];
   /** A pinned count: options are lengths. Otherwise one per day count. */
@@ -428,13 +456,15 @@ interface Context {
   marked: Set<string>;
   targets: Map<BodyRegion, RegionTarget>;
   paused: Set<BodyRegion>;
-  /** A usual workout's work sets, for light days. */
+  /** A normal day's work sets (`usualDaySets()`), for days worth the trip. */
   daySets: number;
   /** The big groups of the user's own rotation types, as `signature()` writes them. */
   ownTypes: Set<string>;
   splits: Map<number, { templates: SlotTemplate[]; unlike: number }[]>;
   /** Per slot letter, what the user removed (or swapped out) this week. */
   removed: Map<string, Set<string>>;
+  /** `bestOption()` results by count, core and length. */
+  best: Map<string, { option: PlanOption; templates: SlotTemplate[]; passes: boolean }>;
   /** `longerFor()` results by count, core and length. */
   longer: Map<string, { minutes: number; short: BodyRegion[] } | undefined>;
 }
@@ -472,11 +502,13 @@ function context(input: PlannerInput): Context {
     if (forIt.length && forIt.every((e) => limited.has(e.id))) paused.add(region);
   }
   const targets = new Map(weeklyTargets(input.goals, paused, input.week).map((t) => [t.region, t]));
-  const recent = workouts.filter((w) => daysBetween(w.date, input.today) >= 0 && daysBetween(w.date, input.today) < OWN_SPLIT_DAYS);
+  // The user's own types come from their own workouts: the plan's would make its split their habit.
+  const until = ownUntil(input);
+  const recent = ownWorkouts(input).filter((w) => daysBetween(w.date, until) >= 0 && daysBetween(w.date, until) < OWN_SPLIT_DAYS);
   const ownTypes = new Set(rotationKeys(recent, exercises as Map<string, Exercise>).filter(Boolean).map((key) => typeGroups(key).filter((g) => ROTATION_GROUPS.includes(g)).sort((a, b) => ROTATION_GROUPS.indexOf(a) - ROTATION_GROUPS.indexOf(b)).join('+')));
   const removed = new Map<string, Set<string>>();
   for (const edit of input.edits ?? []) if (edit.kind === 'remove') removed.set(edit.slot, (removed.get(edit.slot) ?? new Set()).add(edit.exerciseId));
-  return { input, candidates, order, done, lastDone, excluded, marked, targets, paused, daySets: usualDaySets(workouts, exercises), ownTypes, splits: new Map(), removed, longer: new Map() };
+  return { input, candidates, order, done, lastDone, excluded, marked, targets, paused, daySets: usualDaySets(workouts, exercises, input.fromPlan), ownTypes, splits: new Map(), removed, best: new Map(), longer: new Map() };
 }
 
 function newSlot(template: SlotTemplate, index: number, core: boolean, maxSets: number): WorkSlot {
@@ -946,20 +978,28 @@ function fillWeek(ctx: Context, templates: SlotTemplate[], core: number, maxSets
   for (const slot of slots) {
     orderSlot(ctx, slot);
     slot.minutes = roundUp(slot.sets * ctx.input.minutesPerSet, MINUTES_ROUND);
-    if (isLight(ctx, slot)) slot.light = true;
+    if (!worthTheTrip(slot.items, ownRegions(slot.template), Math.min(ctx.daySets, slot.maxSets), ctx.input.exercises)) slot.light = true;
   }
   return { slots: slots.map(({ regionSets: _, spine: __, maxSets: ___, template: ____, ...slot }) => slot), remaining };
 }
 
 /**
- * Not worth the trip, as a limitation's light day reads it (next.ts): fewer than MIN_LIGHT_EXERCISES
- * exercises for what the slot is for, or under LIGHT_DAY_SHARE of a usual workout's sets on them.
+ * Worth the trip, as a limitation's light day reads it (next.ts): at least MIN_LIGHT_EXERCISES
+ * exercises for what the slot is for (`own`), with at least LIGHT_DAY_SHARE of a normal day's work
+ * sets on them (`normal`: `PlannedWeek.daySets`, within the slot's room).
  */
-function isLight(ctx: Context, slot: WorkSlot): boolean {
-  const own = ownRegions(slot.template);
-  const mine = slot.items.filter((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.some((region) => own.includes(region)));
+export function worthTheTrip(items: readonly Pick<PlanItem, 'exerciseId' | 'sets'>[], own: readonly BodyRegion[], normal: number, exercises: ReadonlyMap<string, Exercise>): boolean {
+  const mine = items.filter((item) => {
+    const exercise = exercises.get(item.exerciseId);
+    return !!exercise && regionsOf(exercise).main.some((region) => own.includes(region));
+  });
   const sets = mine.reduce((sum, item) => sum + item.sets, 0);
-  return mine.length < MIN_LIGHT_EXERCISES || sets < LIGHT_DAY_SHARE * Math.min(ctx.daySets, slot.maxSets);
+  return mine.length >= MIN_LIGHT_EXERCISES && sets + 1e-9 >= LIGHT_DAY_SHARE * normal;
+}
+
+/** The regions a planned slot is for, from its kind (and its groups, for one of the user's own types). */
+export function slotRegions(slot: Pick<PlanSlot, 'kind' | 'groups'>): BodyRegion[] {
+  return ownRegions(slot.kind === 'own' ? ownTemplate(slot.groups ?? []) : fixedTemplate(slot.kind));
 }
 
 const roundUp = (n: number, step: number) => Math.ceil(n / step - 1e-9) * step;
@@ -1011,7 +1051,9 @@ function signature(template: SlotTemplate): string {
 function candidates(ctx: Context, n: number): { templates: SlotTemplate[]; unlike: number }[] {
   const cached = ctx.splits.get(n);
   if (cached) return cached;
-  const { split, workouts, exercises, today } = ctx.input;
+  const { split, exercises } = ctx.input;
+  const workouts = ownWorkouts(ctx.input);
+  const today = ownUntil(ctx.input);
   const own = split === 'auto' || n !== 3 ? ownSplit(n, workouts, exercises, today) : undefined;
   const list = [...(own ? [own] : []), ...fixedSplits(n, split, workouts, exercises).map((kinds) => kinds.map(fixedTemplate))];
   const result = list.map((templates) => ({ templates, unlike: templates.filter((t) => !ctx.ownTypes.has(signature(t))).length }));
@@ -1029,17 +1071,20 @@ function needed(ctx: Context, templates: SlotTemplate[], core: number): { fill: 
 /**
  * `templates` as long as the goals need, up to `limit` minutes. A reserve day that isn't worth the
  * trip isn't a day: the week is filled again without it, so its work goes into the other days where
- * it fits, and what doesn't is `notPlaced`. The option then has fewer days.
+ * it fits, and what doesn't is `notPlaced`. The option then has fewer days. A core day that isn't
+ * worth the trip stays `light` here: `bestOption()` rejects the split for it.
  */
 function optionWith(ctx: Context, templates: SlotTemplate[], core: number, limit: number): PlanOption {
   let list = templates;
   let option = fillOption(ctx, list, core, limit);
   const dropped: PlanItem[] = [];
   for (;;) {
-    const light = new Set(option.plan.flatMap((slot, i) => (slot.light && !slot.core ? [i] : [])));
-    if (!light.size || light.size >= list.length) break;
-    dropped.push(...option.plan.filter((_, i) => light.has(i)).flatMap((slot) => slot.items));
-    list = list.filter((_, i) => !light.has(i));
+    // One day at a time, the one with the least work first: the others may take its work and pass.
+    const light = option.plan.flatMap((slot, i) => (slot.light && !slot.core ? [i] : []));
+    if (!light.length || list.length <= 1) break;
+    const drop = light.reduce((at, i) => (option.plan[i].sets < option.plan[at].sets ? i : at));
+    dropped.push(...option.plan[drop].items);
+    list = list.filter((_, i) => i !== drop);
     option = fillOption(ctx, list, Math.min(core, list.length), limit);
   }
   const planned = new Set(option.plan.flatMap((slot) => slot.items.map((item) => item.exerciseId)));
@@ -1049,30 +1094,60 @@ function optionWith(ctx: Context, templates: SlotTemplate[], core: number, limit
 
 function fillOption(ctx: Context, templates: SlotTemplate[], core: number, limit: number): PlanOption {
   const free = needed(ctx, templates, core);
-  if (free.minutes <= limit) return optionOf(ctx, free.fill, free.minutes);
-  return optionOf(ctx, fillWeek(ctx, templates, core, maxSetsIn(limit, ctx.input.minutesPerSet)), free.minutes);
+  const capped = () => optionOf(ctx, fillWeek(ctx, templates, core, maxSetsIn(limit, ctx.input.minutesPerSet)), free.minutes);
+  if (free.minutes > limit) return capped();
+  const option = optionOf(ctx, free.fill, free.minutes);
+  // With no limit the work can pile onto some days and leave another light; filled within the
+  // longest workout it spreads, so that fill stands in when it keeps every day worth the trip.
+  if (option.plan.some((slot) => slot.light)) {
+    const spread = capped();
+    if (!spread.plan.some((slot) => slot.light)) return spread;
+  }
+  return option;
 }
 
-/** What an option costs the goals: goal-weighted sets short, and LIGHT_DAY_COST a light day. */
+/** What an option costs the goals: goal-weighted sets short, and LIGHT_DAY_COST a light day kept (see bestOption()). */
 function cost(ctx: Context, option: PlanOption): number {
   const short = option.short.reduce((sum, s) => sum + s.sets * GOAL_WEIGHT(ctx.input.goals[s.region]), 0);
-  // A reserve day only tops up what's short, so it may be light; a core day must be worth the trip.
-  return short + LIGHT_DAY_COST * option.plan.filter((slot) => slot.light && slot.core).length;
+  return short + LIGHT_DAY_COST * option.plan.filter((slot) => slot.light).length;
 }
 
 /**
- * `n` workouts up to `limit` minutes, in the split that serves the goals best: the least cost, then
- * the most like the user's own types, then the usual split. Returns the templates too, so a pinned
- * count's shorter lengths keep the same split.
+ * Every day worth the trip. A day the user made light by removing its exercises this week doesn't
+ * reject the split: it stays, with its note on План недели.
  */
-function bestOption(ctx: Context, n: number, core: number, limit: number): { option: PlanOption; templates: SlotTemplate[] } {
-  let best: { option: PlanOption; templates: SlotTemplate[]; cost: number; unlike: number } | undefined;
+const allWorthIt = (ctx: Context, option: PlanOption) => option.plan.every((slot) => !slot.light || ctx.removed.has(slot.letter));
+
+/**
+ * `n` workouts up to `limit` minutes, in the split that serves the goals best. A split with a day that
+ * isn't worth the trip is rejected (the owner's rule: never a trip to the gym for one exercise); when
+ * no split for `n` passes, `n` isn't offered and the best of fewer days that passes stands in. When no
+ * count passes at all, `n` stays, its light days costed. Among those that pass: the least cost, the
+ * most like the user's own types, the usual split. Returns the templates
+ * too, so a pinned count's shorter lengths keep the same split.
+ */
+function bestOption(ctx: Context, n: number, core: number, limit: number): { option: PlanOption; templates: SlotTemplate[]; passes: boolean } {
+  const key = `${n}/${core}/${limit}`;
+  const cached = ctx.best.get(key);
+  if (cached) return cached;
+  let best: { option: PlanOption; templates: SlotTemplate[]; passes: boolean; cost: number; unlike: number } | undefined;
   for (const { templates, unlike } of candidates(ctx, n)) {
     const option = optionWith(ctx, templates, core, limit);
+    const passes = allWorthIt(ctx, option);
     const c = Math.round(cost(ctx, option) * 100) / 100;
-    if (!best || c < best.cost || (c === best.cost && unlike < best.unlike)) best = { option, templates, cost: c, unlike };
+    const better = !best || (passes && !best.passes) || (passes === best.passes && (c < best.cost || (c === best.cost && unlike < best.unlike)));
+    if (better) best = { option, templates, passes, cost: c, unlike };
   }
-  return best!;
+  // Fewer days stand in only when they pass. When no count does (days the user's own usual difficulty
+  // can't fill with enough exercises), the count asked for stays, its light days costed: never a
+  // week cut to one light day.
+  let result: { option: PlanOption; templates: SlotTemplate[]; passes: boolean } = best!;
+  if (!best!.passes && n > 1) {
+    const fewer = bestOption(ctx, n - 1, Math.min(core, n - 1), limit);
+    if (fewer.passes) result = fewer;
+  }
+  ctx.best.set(key, result);
+  return result;
 }
 
 const optionFor = (ctx: Context, n: number, core: number, limit: number) => bestOption(ctx, n, core, limit).option;
@@ -1097,6 +1172,9 @@ export function planWeek(input: PlannerInput): PlannedWeek {
   const maxMinutes = Math.max(MIN_LENGTH, Math.min(MAX_LENGTH, input.maxMinutes));
   const pinned = input.days.pinned !== undefined ? Math.max(1, Math.min(MAX_SLOTS, Math.round(input.days.pinned))) : undefined;
   const options: PlanOption[] = [];
+  // The count and core days each option was asked for: one that folded into fewer days is still read
+  // at that count by the levers, so "longer" says what the planner would really give.
+  const asked = new Map<PlanOption, { n: number; core: number }>();
   let tried: number;
   if (pinned !== undefined) {
     tried = pinned;
@@ -1105,20 +1183,28 @@ export function planWeek(input: PlannerInput): PlannedWeek {
     const top = free.minutes <= maxMinutes ? free.minutes : maxMinutes;
     const topStep = Math.max(MIN_LENGTH, roundUp(top, LENGTH_STEP));
     const lengths = Array.from({ length: LENGTH_OPTIONS - 1 }, (_, i) => topStep - (LENGTH_OPTIONS - 1 - i) * LENGTH_STEP).filter((m) => m >= MIN_LENGTH && m < top);
-    for (const length of lengths) options.push(optionWith(ctx, chosen.templates, pinned, length));
+    // A length whose days aren't all worth the trip folds into fewer days: not offered at this count.
+    for (const length of lengths) {
+      const option = optionWith(ctx, chosen.templates, pinned, length);
+      if (option.slots === chosen.option.slots) options.push(option);
+    }
     options.push(chosen.option);
+    for (const option of options) asked.set(option, { n: pinned, core: pinned });
   } else {
     const range = counts(input.days);
     const core = range[0];
     // A count whose extra day was too light to go for comes back with fewer days: shown once.
-    const add = (option: PlanOption) => {
-      if (!options.some((o) => o.slots === option.slots)) options.push(option);
+    const add = (n: number) => {
+      const option = optionFor(ctx, n, core, maxMinutes);
+      if (options.some((o) => o.slots === option.slots)) return;
+      options.push(option);
+      asked.set(option, { n, core });
     };
-    for (const n of range) add(optionFor(ctx, n, core, maxMinutes));
+    for (const n of range) add(n);
     tried = range[range.length - 1];
     if (input.days.more && !options.some((o) => !o.short.length) && tried < MAX_SLOTS) {
       tried++;
-      add(optionFor(ctx, tried, core, maxMinutes));
+      add(tried);
     }
     // A count that folded into a smaller one not in the range comes in its place by day count.
     options.sort((a, b) => a.slots - b.slots);
@@ -1126,7 +1212,8 @@ export function planWeek(input: PlannerInput): PlannedWeek {
   // What each short option would need, read the same way as the doesn't-fit lever.
   for (const option of options) {
     if (!option.short.length) continue;
-    const longer = longerFor(ctx, option.slots, option.plan.filter((slot) => slot.core).length || option.slots, maxMinutes);
+    const { n, core } = asked.get(option)!;
+    const longer = longerFor(ctx, n, core, maxMinutes);
     if (longer) {
       option.longer = longer.minutes;
       if (longer.short.length) option.longerShort = longer.short;
@@ -1137,12 +1224,13 @@ export function planWeek(input: PlannerInput): PlannedWeek {
     fits >= 0 ? fits : options.reduce((best, o, i) => (shortTotal(o) < shortTotal(options[best]) ? i : best), 0);
   const result: PlannedWeek = {
     targets: [...ctx.targets.values()],
+    daySets: ctx.daySets,
     paused: BODY_REGIONS.filter((region) => ctx.paused.has(region)),
     pinned: pinned !== undefined,
     options,
     recommended,
   };
-  if (fits < 0) result.doesntFit = doesntFit(ctx, tried, maxMinutes, options[recommended]);
+  if (fits < 0) result.doesntFit = doesntFit(ctx, tried, asked.get(options[recommended])!.core, maxMinutes, options[recommended]);
   return result;
 }
 
@@ -1152,8 +1240,7 @@ export function planWeek(input: PlannerInput): PlannedWeek {
  * count, when that's less than now; `longerShort` is what it still leaves short. `needs` reads from
  * the same: that count and length, else the days that fit at `maxMinutes`.
  */
-function doesntFit(ctx: Context, tried: number, maxMinutes: number, best: PlanOption): DoesntFit {
-  const core = best.plan.filter((slot) => slot.core).length || tried;
+function doesntFit(ctx: Context, tried: number, core: number, maxMinutes: number, best: PlanOption): DoesntFit {
   const fit: DoesntFit = { needs: { slots: tried, minutes: maxMinutes }, trim: best.short.map((s) => s.region) };
   for (let n = tried + 1; n <= MAX_SLOTS; n++) {
     // Every one of the `n` days counted on, so none folds away as a light reserve.

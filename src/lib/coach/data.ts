@@ -34,10 +34,10 @@ import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type RepRange, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
-import { planMinutesPerSet, planWeek, usualPoints, type PlannedWeek } from './planner';
-import { slotCount, slotSets } from './planView';
+import { planMinutesPerSet, planWeek, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek } from './planner';
+import { canStart, isEmptyWeek, nextSlot, slotCount, slotSets } from './planView';
 import { sometimesState } from './sometimes';
-import { weekState, type DoneWorkout, type WeekState } from './weekPlan';
+import { weekState, type DoneWorkout, type SlotState, type WeekState } from './weekPlan';
 import { regionWeek, weekStrip, type RegionWeekRow, type StripDay } from './week';
 import {
   choseFewer,
@@ -1305,12 +1305,16 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
   const perWeek = weeklyFrequency(before.map((w) => w.date), settings.workoutsPerWeek);
   const usual = Math.max(1, Math.min(PLAN_MAX_DAYS, perWeek));
   const days = range.max > 0 ? { ...range, min: range.min || range.max } : { min: usual, max: usual, more: range.more };
+  // Workouts started from a slot: the plan's own, which don't set what a normal day is.
+  const fromPlan = new Set((await db.workouts.filter((w) => w.slot !== undefined).primaryKeys()) as string[]);
   const perSet = planMinutesPerSet(before);
-  const points = usualPoints(before, exercises);
+  // A usual difficulty from the user's own workouts: the plan's, a point over it each, would raise it week by week.
+  const points = usualPoints(before.filter((w) => !fromPlan.has(w.id)), exercises);
   const planned = planWeek({
     today: week,
     exercises,
     workouts: before,
+    fromPlan,
     sessions,
     settings: stored.settings,
     goals: settings.regionGoals,
@@ -1339,16 +1343,23 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
   return { planned, state, choices, reps };
 }
 
+/** One exercise of a slot as it would start now: the plan's item with the coach's sets. */
+export interface SlotExercise {
+  exercise: Exercise;
+  item: PlanItem;
+  sets: SetPlan[];
+  /** No known weights: the card says it's the first time. */
+  fresh: boolean;
+  careful?: Joint;
+  machineId?: string;
+  maybe?: true;
+}
+
 /**
- * A workout from this week's slot `letter`, to start: its exercises in the plan's order, each with
- * the sets the coach suggests now (weights, reps, breaks and careful holds as on the next-workout
- * card), resized to the plan's count, and the slot stored on it. Null in History mode or with no such
- * slot.
+ * A slot's exercises in the plan's order, each with the sets the coach suggests now (weights, reps,
+ * breaks and careful holds as on the next-workout card), resized to the plan's count.
  */
-export async function loadSlotDraft(letter: string): Promise<WorkoutPlan | null> {
-  const plan = await loadWeekPlan();
-  const slot = plan?.state.slots.find((s) => s.letter === letter);
-  if (!slot) return null;
+async function slotExercises(slot: SlotState): Promise<SlotExercise[]> {
   const today = toISODate();
   const [{ sets, workouts }, stored, exercises, training, notes] = await Promise.all([
     finishedSets(),
@@ -1360,12 +1371,13 @@ export async function loadSlotDraft(letter: string): Promise<WorkoutPlan | null>
   const ranks = entryRanks(sets);
   const noted = noteIndex(notes);
   const limits = limitsToday(stored, exercises, today, sets, notes);
+  const gear = gearAt(stored, exercises, sets, workouts, today);
   const perExercise = group(sets, (s) => s.exerciseId);
   const body = bodyKg(settings.bodyWeightKg);
   const around = { perWorkout: group(sets, (s) => s.workoutId), exercises, body };
   const others = elsewhere(sets, exercises);
   const planned: WorkoutRow[] = [];
-  const list: WorkoutPlan['exercises'] = [];
+  const list: SlotExercise[] = [];
   for (const item of slot.items) {
     const exercise = exercises.get(item.exerciseId);
     if (!exercise) continue;
@@ -1382,12 +1394,114 @@ export async function loadSlotDraft(letter: string): Promise<WorkoutPlan | null>
     const suggestion = view.suggestion;
     const held = !!suggestion && (HOLDS_BACK.includes(suggestion.reason) || !!suggestion.params.fewerSets);
     const suggested = suggestion ? suggestion.sets.filter((set) => set.kind === 'work').length : undefined;
-    const { count, extra } = slotCount(item, suggested, held, !limits.careful.has(exercise.id) && takesMore(view));
+    const careful = limits.careful.get(exercise.id);
+    const { count, extra } = slotCount(item, suggested, held, !careful && takesMore(view));
     const draft = slotSets(suggestion?.sets ?? [], count, extra);
-    list.push({ exerciseId: exercise.id, sets: draft, ...(machineId && { machineId }) });
+    list.push({
+      exercise,
+      item,
+      sets: draft,
+      fresh: !suggestion,
+      ...(careful && { careful }),
+      ...(machineId && { machineId }),
+      ...((item.maybe || gear.maybe.has(exercise.id)) && { maybe: true as const }),
+    });
     planned.push(...draft.map((set) => ({ ...set, exerciseId: exercise.id, entry: position })));
   }
-  return { slot: slot.letter, exercises: list };
+  return list;
+}
+
+const toDraft = (letter: string, list: SlotExercise[]): WorkoutPlan => ({
+  slot: letter,
+  exercises: list.map((e) => ({ exerciseId: e.exercise.id, sets: e.sets, ...(e.machineId && { machineId: e.machineId }) })),
+});
+
+/**
+ * A workout from this week's slot `letter`, to start: its exercises in the plan's order with the sets
+ * the coach suggests now (`slotExercises()`), and the slot stored on it. Null in History mode or with
+ * no such slot.
+ */
+export async function loadSlotDraft(letter: string): Promise<WorkoutPlan | null> {
+  const plan = await loadWeekPlan();
+  const slot = plan?.state.slots.find((s) => s.letter === letter);
+  if (!slot) return null;
+  return toDraft(slot.letter, await slotExercises(slot));
+}
+
+/** A slot as a type: the groups it trains, for typeTitle(), read as a day's title is. */
+function slotGroups(items: readonly { exerciseId: string; sets: number }[], exercises: ReadonlyMap<string, Exercise>): MuscleGroup[] {
+  return mainGroups(items.flatMap((item) => {
+    const exercise = exercises.get(item.exerciseId);
+    return exercise ? [{ exercise, sets: item.sets }] : [];
+  }));
+}
+
+/** The next workout in Plan mode: a slot of this week's plan, as the next-workout card shows it. */
+export interface NextSlot {
+  letter: string;
+  core: boolean;
+  minutes: number;
+  groups: MuscleGroup[];
+  exercises: SlotExercise[];
+  /** What starting it creates, with the slot stored on it. */
+  draft: WorkoutPlan;
+  /** Locked or chosen exercises a limitation, the gym or `avoid` keeps out now, and why. */
+  held: { exercise: Exercise; why: HeldWhy }[];
+  /** The week's other slots that can still be started: «Или: …». */
+  others: { letter: string; core: boolean; groups: MuscleGroup[] }[];
+}
+
+/** Plan mode's next workout, or where the week stands when there's none. */
+export interface PlanNext {
+  /** The slot picked, else the week's next one; none when the week has nothing more to start. */
+  slot?: NextSlot;
+  /** Nothing to plan this week at all: every region paused or ignored. */
+  empty: boolean;
+  /** This week's workouts against the plan's core slots. */
+  week: WeekProgress;
+  /** Every exercise, for the exercises a reason names (a swap's or a headroom pick's original). */
+  known: ReadonlyMap<string, Exercise>;
+}
+
+/**
+ * The next workout in Plan mode: the week's next slot (`nextSlot()`), or the open one `letter` the
+ * user tapped. Its items carry the planner's reasons. Null in History mode, whose card is the
+ * rotation's (`loadNextWorkout()`).
+ */
+export async function loadPlanNext(letter?: string): Promise<PlanNext | null> {
+  const plan = await loadWeekPlan();
+  if (!plan) return null;
+  const [exercises, { workouts }] = await Promise.all([exerciseMap(), finishedSets()]);
+  const today = toISODate();
+  const { state } = plan;
+  const core = state.slots.filter((slot) => slot.core).length;
+  const week = weekProgress([...workouts.values()].map((w) => w.date), today, core);
+  const empty = isEmptyWeek(plan.planned);
+  const startable = state.slots.filter((slot) => canStart(slot) && slot.items.length);
+  const upNext = nextSlot(state);
+  // The week's next slot, unless it has nothing left to do: then the first other slot that has.
+  const chosen = (letter !== undefined ? startable.find((slot) => slot.letter === letter) : undefined) ?? (upNext?.items.length ? upNext : startable[0]);
+  if (!chosen || empty) return { empty, week, known: exercises };
+  const list = await slotExercises(chosen);
+  const named = (id: string) => exercises.get(id);
+  return {
+    empty,
+    week,
+    known: exercises,
+    slot: {
+      letter: chosen.letter,
+      core: chosen.core,
+      minutes: chosen.minutes,
+      groups: mainGroups(list.map((e) => ({ exercise: e.exercise, sets: namingSets(e.sets) || e.item.sets }))),
+      exercises: list,
+      draft: toDraft(chosen.letter, list),
+      held: chosen.held.flatMap(({ exerciseId, why }) => {
+        const exercise = named(exerciseId);
+        return exercise ? [{ exercise, why }] : [];
+      }),
+      others: startable.filter((slot) => slot.letter !== chosen.letter).map((slot) => ({ letter: slot.letter, core: slot.core, groups: slotGroups(slot.items, exercises) })),
+    },
+  };
 }
 
 /** Regions a limitation leaves nothing to train today: their goals wait, and they're never short. */

@@ -5,12 +5,16 @@
   export interface WorkoutDraft {
     /** `machineId`: the machine the numbers are for, when it isn't the primary one. */
     exercises: { exerciseId: string; sets: SetPlan[]; machineId?: string }[];
+    /** Plan mode: the week plan's slot it comes from, stored on the workout. */
+    slot?: string;
   }
 </script>
 
 <script lang="ts">
   import Icon, { type IconName } from '../Icon.svelte';
-  import { loadAllowOffers, loadNextWorkout, loadSkippedRotation, type AllowOffer, type NextWorkout, type TypeName } from '../../lib/coach/data';
+  import { loadAllowOffers, loadNextWorkout, loadPlanNext, loadSkippedRotation, type AllowOffer, type NextSlot, type NextWorkout, type PlanNext, type TypeName } from '../../lib/coach/data';
+  import { heldText, reasonText } from '../../lib/coach/planText';
+  import { settings } from '../../lib/settings.svelte';
   import type { NextPick } from '../../lib/coach/next';
   import { daysBetween, fmtDate, toISODate } from '../../lib/dates';
   import { db } from '../../lib/db/schema';
@@ -23,7 +27,8 @@
   import { fmtPlanned } from '../workout/display';
 
   /**
-   * The workout the user's rotation points to. `onstart` starts it as it is; `onedit`, when given,
+   * The workout the user's rotation points to; in Plan mode, the week plan's next slot, with the
+   * other open slots to switch to and each exercise's reason from the planner. `onstart` starts it as it is; `onedit`, when given,
    * opens the same draft for changes first. Shows nothing for someone with no history. The week line
    * opens the Week screen, unless `weekLink` is false (on that screen itself).
    */
@@ -41,28 +46,52 @@
   /** The type or variant tapped on the card. Only for now: the rotation decides next time. */
   let picked = $state.raw<NextPick>({});
   let shown = $state.raw<NextPick | null>(null);
+  /** Plan mode: the next slot, or where the week stands; null in History mode. */
+  let planNext = $state.raw<PlanNext | null>(null);
+  /** Plan mode: the open slot tapped on the card. Only for now: the plan decides next time. */
+  let pickedSlot = $state<string | undefined>(undefined);
+  let shownSlot = $state<string | undefined | null>(null);
   /** Start and Edit wait for the switched plan, so a quick tap never takes the old one. */
-  const switching = $derived(shown !== picked);
+  const switching = $derived(shown !== picked || (planNext !== null && shownSlot !== pickedSlot));
 
   /** Saving, ending or deleting a limitation from the sheet over this screen plans again. */
   const limitRows = live(() => db.limitations.toArray());
+  /** So does a change to this week's plan (Plan mode). */
+  const weekRows = live(() => db.planWeeks.toArray());
 
   $effect(() => {
-    if (!limitRows.value) return;
+    if (!limitRows.value || !weekRows.value) return;
     let stale = false;
     const pick = picked;
-    void loadNextWorkout(pick).then(async (plan) => {
-      const [paused, allow] = await Promise.all([plan ? [] : loadSkippedRotation(), loadAllowOffers()]);
+    const slot = pickedSlot;
+    // Settings aren't in the tables the queries follow: reading them here plans again when they change.
+    const mode = settings.planMode;
+    void [settings.plan, settings.regionGoals];
+    void (async () => {
+      const ahead = mode === 'plan' ? await loadPlanNext(slot) : null;
+      const plan = ahead ? null : await loadNextWorkout(pick);
+      const [paused, allow] = await Promise.all([plan || ahead ? [] : loadSkippedRotation(), loadAllowOffers()]);
       if (stale) return;
+      planNext = ahead;
       next = plan;
       allPaused = paused;
       offers = allow;
       shown = pick;
-    });
+      shownSlot = slot;
+    })();
     return () => {
       stale = true;
     };
   });
+
+  function slotDraft(slot: NextSlot): WorkoutDraft {
+    return {
+      slot: slot.letter,
+      exercises: slot.exercises.map((e) => ({ exerciseId: e.exercise.id, sets: e.sets, ...(e.machineId && { machineId: e.machineId }) })),
+    };
+  }
+
+  const workSets = (sets: SetPlan[]) => sets.filter((set) => set.kind === 'work').length;
 
   /**
    * An exercise lives in a workout through its sets, so one with no history starts with empty sets:
@@ -147,7 +176,7 @@
   }
 
   /** One line per joint for the careful exercises in the plan. */
-  function carefulLines(list: NextWorkout['exercises']): string[] {
+  function carefulLines(list: { exercise: Exercise; careful?: Joint }[]): string[] {
     const byJoint = new Map<Joint, string[]>();
     for (const item of list) if (item.careful) byJoint.set(item.careful, [...(byJoint.get(item.careful) ?? []), nameOf(item.exercise)]);
     return [...byJoint].map(([j, names]) => t('coach.next.limit.careful', { joint: joint(j), names: names.join(', ') }));
@@ -218,7 +247,82 @@
   {/each}
 {/snippet}
 
-{#if next}
+{#if planNext?.slot}
+  {@const slot = planNext.slot}
+  {@const careful = carefulLines(slot.exercises)}
+  {@const weekLine = planNext.week.done < planNext.week.total ? t('coach.week.progress', { done: planNext.week.done, total: planNext.week.total }) : tn('coach.week.count', planNext.week.done)}
+  <section class="card next">
+    <div class="plan">
+      <div class="head">
+        <span class="muted small">{t(slot.core ? 'coach.next.slot' : 'coach.next.slotReserve', { letter: slot.letter })}</span>
+        {#if slot.groups.length}<h2>{typeTitle(slot.groups, [])}</h2>{/if}
+        {#if weekLink}
+          <a class="muted small week week-link" href="#/week" aria-label={`${weekLine}. ${t('week.open')}`}>{weekLine}<Icon name="chevron" size={14} /></a>
+        {:else}
+          <span class="muted small week">{weekLine}</span>
+        {/if}
+      </div>
+      <ul class="exercises">
+        {#each slot.exercises as item (item.exercise.id)}
+          {@const top = item.fresh ? undefined : topOf(item.sets)}
+          <li>
+            <a class="name" href="#/exercise/{encodeURIComponent(item.exercise.id)}">
+              <span>{nameOf(item.exercise)}</span>
+              {#if item.careful}<span class="mark"><Icon name="flame" size={12} />{t('limits.mark', { joint: joint(item.careful) })}</span>{/if}
+              {#if item.maybe}<span class="mark maybe">{t('gym.maybe')}</span>{/if}
+              <span class="why">{tn('common.sets', workSets(item.sets))} · {reasonText(item.item.reason, planNext.known)}</span>
+            </a>
+            <span class="top {top ? 'numbers' : 'muted small'}">{top ? fmtPlanned(top, item.exercise.load) : t('coach.next.first')}</span>
+          </li>
+        {/each}
+      </ul>
+      <div class="actions">
+        <button class="btn btn-primary" disabled={switching} onclick={() => onstart(slotDraft(slot))}><Icon name="play" size={18} />{t('common.start')}</button>
+        {#if onedit}
+          <button class="btn" disabled={switching} onclick={() => onedit?.(slotDraft(slot))}>{t('coach.next.edit')}</button>
+        {/if}
+      </div>
+    </div>
+    {#if slot.held.length || offers.length || careful.length || slot.others.length}
+      <div class="tray" class:inline={!slot.held.length && !offers.length && !careful.length}>
+        {#if slot.held.length || offers.length || careful.length}
+          <ul class="notes">
+            {#each slot.held as held (held.exercise.id)}
+              {@render note('minus', t('coach.next.slot.held', { name: nameOf(held.exercise), why: heldText(held.why) }))}
+            {/each}
+            {@render offerLines()}
+            {#each careful as line (line)}
+              {@render note('flame', line)}
+            {/each}
+          </ul>
+        {/if}
+        {#if slot.others.length}
+          <div class="switches">
+            <div class="switch" role="group" aria-label={t('coach.next.type.switch')}>
+              <span>{t('coach.next.type.switch')}</span>
+              {#each slot.others as other (other.letter)}
+                <button class="tap" onclick={() => (pickedSlot = other.letter)}><span class="chip">{t('coach.next.slot.other', { letter: other.letter, type: typeTitle(other.groups, []) })}</span></button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+  </section>
+{:else if planNext}
+  <section class="card next">
+    <div class="plan">
+      <span class="muted small">{t('coach.next.title')}</span>
+      <p class="paused-text">{planNext.empty ? t('freq.empty.title') : t('coach.next.slot.weekDone')}</p>
+    </div>
+    <div class="tray inline">
+      <a class="tap" href="#/week-plan"><span class="chip">{t('coach.next.slot.plan')}</span></a>
+      {#if offers.length}
+        <ul class="notes">{@render offerLines()}</ul>
+      {/if}
+    </div>
+  </section>
+{:else if next}
   {@const plan = next}
   {@const reasons = [plan.week.behind, plan.typeReason, plan.reason].filter(Boolean).length}
   {@const careful = carefulLines(plan.exercises)}
@@ -426,6 +530,12 @@
     flex-direction: column;
     align-items: flex-start;
     justify-content: center;
+  }
+  .why {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
   }
   .mark.maybe {
     color: var(--muted);

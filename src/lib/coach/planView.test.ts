@@ -20,7 +20,7 @@ const option = (over: Partial<PlanOption> = {}): PlanOption => ({
   ...over,
 });
 
-const week = (options: PlanOption[]): PlannedWeek => ({ targets: [], paused: [], pinned: false, options, recommended: 0 });
+const week = (options: PlanOption[]): PlannedWeek => ({ targets: [], daySets: 15, paused: [], pinned: false, options, recommended: 0 });
 
 describe('coverBars', () => {
   it('shows short regions first, met ones after, and paused ones last as a pause, never short', () => {

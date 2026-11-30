@@ -11,10 +11,14 @@ const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
 const goals = { chest: 'focus', biceps: 'focus', calves: 'focus', sideDelts: 'focus', lats: 'maintain', quads: 'ignore' } as const;
 
 describe('coachGoals', () => {
-  it('freezes Focus in History mode, and leaves Plan mode on today’s coach until the planner', () => {
-    expect(MODE_GATING).toEqual({ history: true, plan: false });
+  it('freezes Focus in History mode, and runs none in Plan mode, where the planner owns the goals', () => {
+    expect(MODE_GATING).toEqual({ history: true, plan: true });
     expect(coachGoals('history', goals)).toEqual({ goals: { biceps: 'focus', calves: 'focus', lats: 'maintain', quads: 'ignore' }, picks: false });
-    expect(coachGoals('plan', goals)).toEqual({ goals, picks: true });
+    expect(coachGoals('plan', goals)).toEqual({ goals: { lats: 'maintain', quads: 'ignore' }, picks: false });
+  });
+
+  it('with a gate off, passes every goal through with picks, as both modes did before', () => {
+    expect(coachGoals('plan', goals, false)).toEqual({ goals, picks: true });
   });
 
   it('passes no goals through as none', () => {
@@ -66,7 +70,9 @@ describe('the rotation in each mode', () => {
 
   it('History mode brings in nothing new and adds a set only for a small muscle', () => {
     const goals = { chest: 'focus', triceps: 'focus' } as const;
-    expect(plan('plan', goals).focus.map((pick) => pick.exerciseId)).toEqual(['cable-pushdown']);
+    const open = coachGoals('plan', goals, false);
+    const unfrozen = planNextType(history, exercises, pace, {}, open.goals, new Set(), new Set(), NO_LIMITS, new Set(), open.picks)!;
+    expect(unfrozen.focus.map((pick) => pick.exerciseId)).toEqual(['cable-pushdown']);
     const frozen = plan('history', goals);
     expect(frozen.focus).toEqual([]);
     expect(frozen.exerciseIds).toEqual(CHEST);
@@ -75,6 +81,13 @@ describe('the rotation in each mode', () => {
 
   it('History mode with Focus only on big muscles plans as with no goals', () => {
     expect(plan('history', { hamstrings: 'focus', glutes: 'focus' })).toEqual(plan('history', {}));
+  });
+
+  it('Plan mode’s rotation runs no Focus at all: no picks and no set more, even for a small muscle', () => {
+    const ruled = plan('plan', { chest: 'focus', triceps: 'focus' });
+    expect(ruled.focus).toEqual([]);
+    expect(ruled.extraSets).toEqual([]);
+    expect(ruled.exerciseIds).toEqual(CHEST);
   });
 
   it('Maintain still drops a filler in History mode', () => {

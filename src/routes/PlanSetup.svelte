@@ -102,7 +102,6 @@
             <span class="grow">
               <span class="title">{t(`week.mode.${mode}`)}</span>
               <span class="sub">{t(`setup.mode.${mode}`)}</span>
-              {#if mode === 'plan'}<span class="sub">{t('setup.mode.planNow')}</span>{/if}
             </span>
           </button>
         {/each}

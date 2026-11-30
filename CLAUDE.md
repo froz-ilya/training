@@ -91,8 +91,9 @@ migration that is tested.
 - The body map on Progress shows training, never muscle size: work sets a week per region against a
   general range (src/lib/coach/balance.ts). Every count of sets per region (the map, Focus, fatigue)
   reads the exercise's weight for it, 1, 0.5 or 0.25, through `weightOf()` (src/lib/catalog/regions.ts);
-  `main` is the regions at 1. Goals per region are in `settings.regionGoals`. A goal also
-  steers the next workout (src/lib/coach/focus.ts). A week is the calendar week, Monday to Sunday
+  `main` is the regions at 1. Goals per region are in `settings.regionGoals`. In History mode a goal
+  also steers the next workout (src/lib/coach/focus.ts): Focus applies to History mode only, frozen as
+  Modes says; in Plan mode the planner fills the goals instead. A week is the calendar week, Monday to Sunday
   (`weekStart()`), for Focus and the rotation's muscle budgets (src/lib/coach/budget.ts);
   a workout counts in the week of its stored date. A new week isn't rest: the rotation never borrows a
   small muscle into a day the day after it was trained. Focus adds one exercise per region while it's short
@@ -172,7 +173,19 @@ migration that is tested.
   the chip on the Week screen (`/week`, reached from the next-workout card's week line), which opens
   Plan setup (`/plan-setup`). History mode freezes Focus through `coachGoals()`: no new exercises, a set
   more only for small muscles (`SMALL`); the Progress goal picker says so for any other Focus muscle and
-  offers the switch. Plan mode runs today's coach, Focus and all, until the planner.
+  offers the switch. Plan mode (`MODE_GATING.plan` on) takes the next workout from the week plan
+  (src/lib/coach/planner.ts, weekPlan.ts): `loadPlanNext()` gives Today's card and the Week screen the
+  next slot, one Start, the other open slots as «Или: …», each exercise with the planner's reason.
+  Focus doesn't run there (no picks, no set more); the planner fills the goals, and limitations, caps,
+  gear, families, set counts and pairing apply inside it. The goal picker's hints, Week's short lines
+  (`WeekState.short`) and the card follow the plan in that mode, never Focus's text.
+  Every planned day is worth the trip (`worthTheTrip()`, never a trip for one exercise): a split with
+  a light day is rejected, and a count no split passes isn't offered; when no count passes at all,
+  the count asked for stays, its light days costed. The plan's own workouts (`Workout.slot`) never
+  feed its inputs: a normal day's sets, usual points and the user's own types read only workouts the
+  user did on their own (`ownWorkouts()`), however old, so after months in Plan mode they stay at the
+  user's last own workouts; with none, the defaults (15 sets). A workout started from a slot counts as
+  the plan's however much the user changed it.
   `settings.plan` stays whatever the mode and is saved through `normalizePlan()`.
 - Avoided exercises: `avoid` in `exerciseSettings` means the coach never suggests the exercise, while the
   user can still add it by hand. History, the rotation and Progress keep reading it. A plan swaps it for a

@@ -2,8 +2,8 @@
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
   import NextWorkoutCard, { type WorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
-  import { loadSlotDraft, loadWeek, loadWeekPlan } from '../lib/coach/data';
-  import { isEmptyWeek, nextSlot } from '../lib/coach/planView';
+  import { loadWeek, loadWeekPlan } from '../lib/coach/data';
+  import { isEmptyWeek } from '../lib/coach/planView';
   import { fmtDate } from '../lib/dates';
   import { activeWorkout, createFromPlan, planForEditing } from '../lib/db/repo';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
@@ -12,19 +12,17 @@
   import { settings } from '../lib/settings.svelte';
   import { typeTitle } from '../lib/workout/title';
   import type { StripDay } from '../lib/coach/week';
+  import type { BodyRegion } from '../lib/types';
 
   /*
    * Неделя: this calendar week, Monday to Sunday (src/lib/coach/week.ts). Nothing on it is stored.
    * The mode chip is the only place the coach's mode shows; it opens Настройка плана. Plan mode adds
-   * the week's slots (План недели) and a start for the next one; the next-workout card stays as it is
-   * until the coach switches to the plan (step 5.4).
+   * the week's slots (План недели); the next-workout card is then the next slot, with the one start.
    */
   const data = live(() => loadWeek());
   // Null in History mode. Settings aren't in the tables the query follows, so they're its input.
   const weekPlan = live(() => loadWeekPlan(), () => [settings.plan, settings.regionGoals, settings.planMode]);
   const plan = $derived(weekPlan.value);
-  const upNext = $derived(plan ? nextSlot(plan.state) : undefined);
-  let starting = $state(false);
   /** Null with no workout open; undefined while loading, so the next-workout card doesn't flash first. */
   const active = live(async () => (await activeWorkout()) ?? null);
   const view = $derived(data.value);
@@ -33,8 +31,16 @@
   const range = $derived(
     view ? t('week.range', { from: fmtDate(view.strip[0].date, { day: 'numeric', month: 'short' }), to: fmtDate(view.strip[6].date, { day: 'numeric', month: 'short' }) }) : '',
   );
-  /** Focus regions still short, in History mode, where Focus no longer fills them. */
-  const short = $derived(mode === 'history' ? (view?.regions ?? []).filter((row) => row.goal === 'focus' && row.state === 'short') : []);
+  /**
+   * Regions short this week. History mode: Focus regions, which Focus no longer fills. Plan mode: what
+   * the week stays short of after what's done and the workouts still planned (weekState()), so a
+   * line never promises work the plan doesn't have.
+   */
+  const short = $derived<{ region: BodyRegion; short: number }[]>(
+    mode === 'history'
+      ? (view?.regions ?? []).filter((row) => row.goal === 'focus' && row.state === 'short')
+      : (plan?.state.short ?? []).map((s) => ({ region: s.region, short: Math.max(1, Math.round(s.sets)) })),
+  );
 
   function dayLabel(day: StripDay): string {
     const name = fmtDate(day.date, { weekday: 'long', day: 'numeric', month: 'long' });
@@ -44,17 +50,6 @@
 
   async function startDraft(draft: WorkoutDraft) {
     go(`/workout/${await createFromPlan(draft, 'active')}`);
-  }
-
-  async function startSlot(letter: string) {
-    if (starting) return;
-    starting = true;
-    try {
-      const draft = await loadSlotDraft(letter);
-      if (draft) go(`/workout/${await createFromPlan(draft, 'active')}`);
-    } finally {
-      starting = false;
-    }
   }
 
   async function editDraft(draft: WorkoutDraft) {
@@ -120,18 +115,13 @@
                 </li>
               {/each}
             </ol>
-            {#if upNext && active.value === null}
-              <button class="btn btn-primary btn-block" disabled={starting} onclick={() => startSlot(upNext.letter)}>
-                <Icon name="play" size={16} />{t('week.plan.startNext', { letter: upNext.letter })}
-              </button>
-            {/if}
           </div>
         {/if}
       {/if}
       {#if active.value === null}
         <NextWorkoutCard onstart={startDraft} onedit={editDraft} weekLink={false} />
       {/if}
-      {#if view.ahead.length}
+      {#if mode === 'history' && view.ahead.length}
         <p class="muted small note">{t('week.then', { types: view.ahead.map((type) => typeTitle(type.groups, type.partners)).join(' → ') })}</p>
       {/if}
     </div>
@@ -162,7 +152,7 @@
             <li class="small">{tn('week.short', row.short, { region: t(`exercises.region.${row.region}`) })}</li>
           {/each}
         </ul>
-        <p class="muted small note">{t('week.short.hint')}</p>
+        <p class="muted small note">{t(mode === 'history' ? 'week.short.hint' : 'week.short.planHint')}</p>
       {/if}
     </section>
 

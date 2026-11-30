@@ -1,8 +1,9 @@
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toISODate } from '../dates';
 import { db } from '../db/schema';
 import { settings } from '../settings.svelte';
+import type { PlanMode } from '../types';
 import type { StallRecord, WorkoutSet } from '../types';
 import { chooseStallAction, loadExerciseView, loadNextWorkout, undoStallAction } from './data';
 import { capOptions, MAX_WORK_SETS, plateauOptions } from './plateau';
@@ -23,6 +24,15 @@ import {
   volumeHint,
   type SignalInput,
 } from './volume';
+
+/**
+ * Focus with new exercises runs in neither mode since step 5.4 (mode.ts). These cases keep its card
+ * wiring checked with Plan mode's gate off, as it was before the planner.
+ */
+vi.mock('./mode', async (importOriginal) => {
+  const mode = await importOriginal<typeof import('./mode')>();
+  return { ...mode, coachGoals: (m: PlanMode, goals: Parameters<typeof mode.coachGoals>[1]) => mode.coachGoals(m, goals, m === 'plan' ? false : undefined) };
+});
 
 /** Invented sessions, dated by days before TODAY. */
 const TODAY = '2031-03-01';
@@ -195,7 +205,7 @@ describe('dismissed hints', () => {
 });
 
 describe('in the app', () => {
-  // A user with a Focus goal starts in Plan mode, which runs today's Focus until the planner comes (mode.ts).
+  // A user with a Focus goal starts in Plan mode; its gate is off here (the mock above), so Focus runs.
   beforeEach(() => {
     settings.planMode = 'plan';
   });

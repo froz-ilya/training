@@ -5,7 +5,7 @@ import type { BodyRegion, Exercise, PlanWeek } from '../types';
 import { lastMainWork } from './focus';
 import type { RotationWorkout } from './next';
 import { chainLoad, isSpineLift, MAX_SPINE_LIFTS, PAIR_REST_DAYS, recoveringRegions } from './pairing';
-import { MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, SHORT_MIN, USERS, type PlanItem, type PlannedWeek, type PlanSlot } from './planner';
+import { MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, SHORT_MIN, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlanSlot } from './planner';
 import { weekStart } from './summary';
 import { SESSION_REGION_SETS } from './volume';
 
@@ -21,7 +21,8 @@ import { SESSION_REGION_SETS } from './volume';
  * - A missed slot is no debt: when the week has fewer days left than core slots to do, the next
  *   workout takes the missed slots' main lifts in place of its own isolation work, within its limits.
  * - Reserve slots only top up: they keep what the week is still short of, after what's done and the
- *   core slots still to come. Doing more than planned closes them early.
+ *   core slots still to come. Doing more than planned closes them early, and so does a top-up too
+ *   small to be worth the trip.
  * - The next workout puts last what's still recovering from yesterday.
  * - A new week starts clean: only this week's workouts count, and nothing carries over.
  */
@@ -273,8 +274,13 @@ export function weekState(input: WeekPlanInput): WeekState {
   const need = new Map(planned.targets.map((t) => [t.region, t.need]));
   const left = (region: BodyRegion) => (need.get(region) ?? 0) - (doneWork.get(region) ?? 0) - (toCome.get(region) ?? 0);
   let daysForReserve = daysLeft - slots.filter((s) => s.core && s.status === 'open').length;
+  // As the planner read it: a normal day's sets, within the room of the week's longest planned workout,
+  // so a reserve the plan offered isn't closed before anything is done.
+  const longest = planned.options[option]?.minutes ?? 0;
+  const normal = Math.min(planned.daySets, Math.max(1, Math.floor(longest / input.minutesPerSet + 1e-9)));
   for (const slot of slots) {
     if (slot.core || slot.status !== 'open') continue;
+    const before = new Map(toCome);
     const kept: PlanItem[] = [];
     for (const item of slot.items) {
       const exercise = exercises.get(item.exerciseId);
@@ -285,8 +291,14 @@ export function weekState(input: WeekPlanInput): WeekState {
       count([kept[kept.length - 1]]);
     }
     slot.items = kept;
-    if (!kept.length || daysForReserve <= 0) slot.status = 'closed';
-    else daysForReserve--;
+    // What's left must still be worth the trip, against the week's longest planned workout.
+    const worth = kept.some((item) => USERS.includes(item.reason.code)) || worthTheTrip(kept, slotRegions(slot), normal, exercises);
+    if (!kept.length || !worth || daysForReserve <= 0) {
+      slot.status = 'closed';
+      // A closed slot's work isn't to come.
+      toCome.clear();
+      for (const [region, sets] of before) toCome.set(region, sets);
+    } else daysForReserve--;
   }
 
   const first = next ?? (daysLeft > 0 ? slots.find((s) => s.status === 'open') : undefined);

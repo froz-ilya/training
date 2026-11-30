@@ -977,9 +977,10 @@ has nothing to add until the planner replaces the rotation there. It's switched 
 `MODE_GATING`. In step 4.1 it was `{ history: false, plan: false }`: both modes ran today's coach,
 Focus and all, because there was no way to switch modes and no planner, so freezing Focus would have
 left a goal doing nothing. Step 4.3 turned History's gate on (`{ history: true, plan: false }`) with the
-mode chip and the goal picker's line. Plan mode's (`applyFocus()` not running) waits for the planner
-(5.4), so until then Plan mode runs today's coach, Focus and all, and a user whose Focus goals put them
-in Plan mode sees no change. Plan mode's `perWeek` from the slot
+mode chip and the goal picker's line. Plan mode's (`applyFocus()` not running) waited for the planner:
+step 5.4 turned it on (`{ history: true, plan: true }`), so Focus applies to History mode only, frozen
+as above, and in Plan mode the next workout is the week plan's next slot. The rotation still runs in
+Plan mode for the Week screen's reading only, with no Focus goals and no picks. Plan mode's `perWeek` from the slot
 count and `days` 0 from `weeklyFrequency()` are read by the planner, so they come with phase 5.
 
 ### One week for the whole app
@@ -1227,10 +1228,18 @@ user's own split (`ownSplit()`): their regular rotation types of the last 8 week
 twice), in the order last done, repeated to fill the days, each a template of its groups with their
 chain partners. It's left out when they have more types than days, fewer than two, or two
 neighbouring days would lead on the same chain, the last and the first included from 4 slots. With 3 slots a `split` other than 'auto' is the only
-candidate. The best has the lowest cost: sets short weighted by goal (Focus 2, normal 1, Maintain
-0.5) plus `LIGHT_DAY_COST` (8) for each core day that isn't worth the trip, read as a limitation's
-light day is (`MIN_LIGHT_EXERCISES` exercises and `LIGHT_DAY_SHARE` of a usual workout's sets on
-what the day is for). On equal cost, the split most like the user's own types wins, then the usual
+candidate. Every day must be worth the trip (the owner's rule: never a trip to the gym for one
+exercise), read as a limitation's light day is (`worthTheTrip()`: `MIN_LIGHT_EXERCISES` exercises and
+`LIGHT_DAY_SHARE` of a normal day's sets on what the day is for). A split with a core day that isn't
+is rejected; when no split for a count passes, that count isn't offered and the best of fewer days
+that passes stands in (`bestOption()`); when no count passes at all (days the user's usual difficulty
+holds to two exercises), the count asked for stays with its light days costed, never one light day; with no time limit a fill that leaves a day light is tried again within
+the longest workout, which spreads the work. A normal day is `PlannedWeek.daySets`
+(`usualDaySets()`): the median work sets of the user's own last 12 workouts, those not started from a
+plan slot (`fromPlan`), else 15, so the plan's longer workouts never raise the bar week by week. The
+best of the splits that pass has the lowest cost: sets short weighted by goal (Focus 2, normal 1,
+Maintain 0.5) plus `LIGHT_DAY_COST` (8) for a day the user's own removals made light, which stays
+with its note. On equal cost, the split most like the user's own types wins, then the usual
 one. So with chest and delts paused, a push day of two pushdowns doesn't win.
 
 | Slots | Split | Slot templates (regions each may train at weight 1) |
@@ -1390,8 +1399,14 @@ range meets the goals, never past 6), or for `n = plan.pinned` alone when the co
 - A new week starts clean from its own targets; nothing carries over.
 - Each exercise's weights and sets come from `buildView()`/`suggestSets()` as now, so progression,
   breaks, careful holds and caps are the same in both modes (5.3 wires the card).
-- `loadWeekPlan()` returns `{ planned, state, choices }` in Plan mode and null in History mode. The
-  next-workout card isn't switched to it until 5.3/5.4 (`MODE_GATING.plan` stays false).
+- `loadWeekPlan()` returns `{ planned, state, choices }` in Plan mode and null in History mode.
+- As built in 5.4: `loadPlanNext(letter?)` (data.ts) is Plan mode's next workout: the week's next slot
+  (`nextSlot()`), or an open slot the user tapped, with each exercise's sets from `slotExercises()` (the
+  same as `loadSlotDraft()`), its planner reason, careful and "if available" marks, the slot's `held`
+  lines, and the other open slots to switch to. Today's card and the Week screen show it with one Start,
+  which stores the slot; «Или: …» lists the other open slots by letter and type. With nothing left to
+  start the card says the week's plan is done (an extra workout still counts), or that there's nothing
+  to plan. History mode's card is the rotation's, unchanged.
 
 ### Reasons
 
@@ -1420,6 +1435,12 @@ and never promise a result.
 - src/lib/coach/volume.ts and src/lib/coach/pairing.ts (phase 3): the planner calls them, so both
   modes use the same set counts and pairing.
 - Today.svelte: week line, gym chip, pain hint; Plan mode card shows the slot letter.
+- As built in 5.4: src/components/coach/NextWorkoutCard.svelte branches on the mode; the Week screen
+  drops its own start button (the card has the one) and the rotation's "then this week" line in Plan
+  mode, and its short lines read `WeekState.short` (what stays short after what's done and still
+  planned) with their own hint. The Progress goal picker says in Plan mode that the week plan gives a
+  Focus muscle more sets (a Maintain one fewer), with no Focus share line; Настройка плана drops its
+  "until the week plan is ready" line. The workout summary never showed Focus, so it's unchanged.
 
 ### Tests
 
@@ -1453,6 +1474,34 @@ and never promise a result.
     for the week, swap keeps sets;
   - missed slot hands on its main lifts; a new week starts clean; reasons on every item.
 - A browser check of every new screen at phone width in all three languages.
+- planSimulation.test.ts (5.4): invented people with 2, 3 and 4 days, with and without a shoulder
+  pause, at a gym with no barbells, follow the plan for 8 weeks (a missed day, an extra Saturday, a
+  Sunday-night workout, a week started on Saturday). Checks: each region within its goal's range in a
+  week that went as planned and never past its top; no reserve day light, no core day under a
+  limitation's light day; nothing paused, waiting or missing planned or done; on two days in a row
+  what's recovering goes last; the same inputs give the same weeks. `SIM_REPORT=1` prints the weekly
+  totals. Every planned day, core and reserve, and every day's next slot as the week left it (a
+  reserve top-up, a missed slot's lifts moved in) passes `worthTheTrip()`; `daySets` stays the
+  history's; each region moves at most 3 sets between plain weeks.
+- No feedback loops (5.4): the plan's own workouts (`Workout.slot` set, passed as `fromPlan`) never
+  set the user's habit: a normal day's sets, the usual difficulty points (`usualPoints()` in
+  `loadWeekPlan()`), the user's own types and the 3-slot auto split read only workouts the user did on
+  their own, the own-type window ending at their last one (`ownWorkouts()`, `ownUntil()`). Before
+  that, eight simulated weeks shrank a 2-day week to one day and a 3-day week to two as the plan's
+  longer workouts raised the bar, and the plan's types turned into the user's "own" split. What still
+  moves: a family member taking turns (2 sets) and the weeks of the events themselves.
+- A reserve slot whose top-up isn't worth the trip closes (`weekState()`), so the week never offers a
+  trip for one or two leftover exercises. It reads a normal day as the planner did, within the room of
+  the option's longest workout, so a reserve the plan offered isn't closed on Monday when the user's own
+  days were longer than the max now allows.
+- Own workouts are read however old: after months in Plan mode the habit stays at the user's last own
+  workouts, and with none a normal day is 15 sets. A workout started from a slot is the plan's however
+  much the user changed it.
+- Consequence of the hard rule: with modest leg goals, 4-day upper/lower rarely passes (each lower day
+  has too little of its own), so a 4-day range often plans 3; more days is offered only when the
+  extra day would have enough of its own work.
+- mode.test.ts: Plan mode's rotation runs no Focus. The Focus cases that load the card from the
+  database (focus.test.ts, volume.test.ts) mock Plan mode's gate off, as it was before 5.4.
 
 ---
 
@@ -1484,7 +1533,7 @@ committed and pushed to `main`.
 | 5.1 | Planner core: weekly sets, split, fill, options (pure functions and tests) | — |
 | 5.2 | Through the week and reasons; `planWeeks` | v5 |
 | 5.3 | Frequency and Week plan screens; starting a workout from a slot | — |
-| 5.4 | Multi-week simulation; Focus retired in plan mode | — |
+| 5.4 | Multi-week simulation; Focus retired in plan mode; the card follows the plan | — |
 
 ## Risks and open questions
 

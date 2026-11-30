@@ -53,6 +53,8 @@
   const frozen = $derived(row?.goal === 'focus' && settings.planMode === 'history' && !SMALL.includes(MUSCLE_OF[row.region]));
   /** History mode keeps Focus on a small muscle to a set more, with no new exercise. */
   const setOnly = $derived(row?.goal === 'focus' && settings.planMode === 'history' && SMALL.includes(MUSCLE_OF[row.region]));
+  /** Plan mode: Focus doesn't run there (mode.ts); the week plan fills towards the goal's range instead. */
+  const planHint = $derived(settings.planMode === 'plan' && (row?.goal === 'focus' || row?.goal === 'maintain') ? row.goal : null);
 
   function usePlanMode() {
     settings.planMode = 'plan';
@@ -124,9 +126,11 @@
             <button class="btn btn-ghost" onclick={openSetup}>{t('week.setup')}</button>
           </div>
         {:else}
-          <p class="muted small reason">{setOnly ? t('week.goalHintSmall') : t(`progress.body.goalHint.${row.goal ?? 'usual'}`)}</p>
+          <p class="muted small reason">
+            {setOnly ? t('week.goalHintSmall') : planHint ? t(`week.goalHintPlan.${planHint}`) : t(`progress.body.goalHint.${row.goal ?? 'usual'}`)}
+          </p>
         {/if}
-        {#if row.goal === 'focus' && focusCount > MANY_FOCUS}
+        {#if row.goal === 'focus' && focusCount > MANY_FOCUS && settings.planMode === 'history'}
           <p class="muted small reason">{t('progress.body.goalShared')}</p>
         {/if}
       </div>

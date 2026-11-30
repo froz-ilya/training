@@ -132,6 +132,8 @@ export const en = {
   'coach.reason.earlierWorkReps.dated': '{muscle}: more earlier work today than on {date}, so fewer reps is normal.',
   'coach.reason.atMax': 'At the machine’s max of {max}. Same weight, try for {target} reps, up to failure.',
   'coach.reason.atMaxTop': 'At the machine’s max of {max} and the top of your range. The exercise page has ways to keep going.',
+  'coach.reason.sibling': 'The weight from {name}: it’s your first time, so find your working weight from there.',
+  'coach.reason.siblingLower': 'A lighter start than {name}: it’s your first time, so find your working weight from there.',
   'coach.fatigue.earlier': '{muscle} already worked in your earlier sets.',
 
   'coach.restart.waiting': 'Comparison restarted on {date}, so earlier sessions aren’t compared. Suggestions start from your next session.',
@@ -323,6 +325,8 @@ export const de: Translation<typeof en> = {
   'coach.reason.earlierWorkReps.dated': '{muscle}: heute mehr Vorarbeit als am {date}, weniger Wiederholungen sind normal.',
   'coach.reason.atMax': 'Am Gerätelimit von {max}: gleiches Gewicht, versuch {target} Wdh., bis zum Muskelversagen.',
   'coach.reason.atMaxTop': 'Am Gerätelimit von {max} und am oberen Ende deines Bereichs. Auf der Seite der Übung findest du Wege, weiterzumachen.',
+  'coach.reason.sibling': 'Gewicht wie bei {name}. Du machst die Übung zum ersten Mal: Finde von dort aus dein Arbeitsgewicht.',
+  'coach.reason.siblingLower': 'Leichter als bei {name}. Du machst die Übung zum ersten Mal: Finde von dort aus dein Arbeitsgewicht.',
   'coach.fatigue.earlier': '{muscle}: schon in deinen früheren Sätzen belastet.',
 
   'coach.restart.waiting': 'Vergleich am {date} neu gestartet, frühere Einheiten werden nicht verglichen. Vorschläge beginnen mit deiner nächsten Einheit.',
@@ -518,6 +522,8 @@ export const ru: RuTranslation<typeof en> = {
   'coach.reason.earlierWorkReps.dated': '{muscle}: сегодня перед этим больше нагрузки, чем {date}, поэтому меньше повторений — это нормально.',
   'coach.reason.atMax': 'Потолок тренажёра — {max}. Тот же вес, попробуйте {target} повт., вплоть до отказа.',
   'coach.reason.atMaxTop': 'Потолок тренажёра — {max}, и вы на верху диапазона. На странице упражнения есть способы двигаться дальше.',
+  'coach.reason.sibling': 'Вес как в «{name}». Вы делаете это впервые — подберите от него рабочий вес.',
+  'coach.reason.siblingLower': 'Начало от «{name}»: вы делаете это упражнение впервые, подберите рабочий вес.',
   'coach.fatigue.earlier': '{muscle}: уже была нагрузка в ваших предыдущих подходах.',
 
   'coach.restart.waiting': 'Сравнение начато заново {date}, более ранние тренировки не сравниваются. Подсказки начнутся со следующей тренировки.',

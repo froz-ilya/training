@@ -46,7 +46,9 @@ export type ReasonCode =
   | 'laterInWorkout'
   | 'earlierInWorkout'
   | 'earlierWork'
-  | 'atMax';
+  | 'atMax'
+  /** A first time, from a family sibling's latest numbers (src/lib/coach/firstTime.ts). */
+  | 'sibling';
 
 export interface Suggestion {
   weightKg: number;
@@ -78,6 +80,8 @@ export interface Suggestion {
     joint?: Joint;
     /** The machine's heaviest weight, for the 'atMax' reason. */
     maxKg?: number;
+    /** The family sibling a first time starts from, for the 'sibling' reason. */
+    sibling?: Exercise;
   };
 }
 
@@ -168,7 +172,7 @@ export const USUAL_SETS_SESSIONS = 6;
 const breakLength = (tier: BreakTier, gap: number) => Math.max(tier.days, tier.gaps * gap);
 
 /** What's kept of the last numbers after `days` away, or null when that's no break. */
-function breakShare(days: number, gap: number): number | null {
+export function breakShare(days: number, gap: number): number | null {
   return BREAKS.find((tier) => days >= breakLength(tier, gap))?.share ?? null;
 }
 

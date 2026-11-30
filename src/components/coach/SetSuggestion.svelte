@@ -11,7 +11,8 @@
   /**
    * The weight and reps for today on one line, and why on a second that opens on tap. `position`
    * is the exercise's place in today's workout, `machine` the machine it's on (by default the one
-   * last used here). Shows nothing with no history to go on, so a new machine gets no guess.
+   * last used here). Shows nothing with no history to go on, so a new machine gets no guess; an
+   * exercise never done anywhere shows its start from a family sibling of the same equipment, if any.
    * While it asks for more weight than the machine has done, it offers "No more weight on this
    * machine", which sets the machine's cap. In the logger it also shows a hint on the number of work
    * sets, when the stored sets give one (VolumeHint).
@@ -40,7 +41,8 @@
 
   /** Beside the logger the reason stays short; on its own there's room to read it. */
   const open = $derived(expanded || !onapply);
-  const suggestion = $derived(view?.suggestion ?? null);
+  // Something new shows its start from a family sibling, when one fits.
+  const suggestion = $derived(view?.suggestion ?? view?.firstTime ?? null);
   const load = $derived(view?.exercise.load ?? 'weight');
   /** The level sits on the sets, not on the suggestion. */
   const level = $derived(suggestion?.sets.find((s) => s.kind === 'work')?.level);

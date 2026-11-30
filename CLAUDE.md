@@ -240,7 +240,15 @@ migration that is tested.
   session of exactly that many alone doesn't set the usual (`usualWorkSets()`), so the next time isn't
   stuck there. The planner counts a first time for the week at the sets it would have had
   (`firstTimeOf`): it's lighter on purpose, so nothing else, no extra day and no light-day verdict makes
-  up the difference; its time and slot caps go by the real sets. Signals from the stored sets only lead to a logger hint with its
+  up the difference; its time and slot caps go by the real sets. A first time with a family sibling of the same
+  `equipment` and `load` (never across a plate-loaded and a selectorized machine) that the user has done
+  starts from that sibling's latest session (`firstTimeStart()`, src/lib/coach/firstTime.ts; a tie on
+  the day goes to more sets, then the id). Machines, cables and Smith read only sets at the current
+  gym; free weights any gym. Its lead weight, cut by `BREAKS` for the days since (rounded down to a step)
+  and capped at `maxKg`, at its reps kept within the range, no failure mark, for the first time's count,
+  with the `sibling` reason (another text when the weight is lower than the sibling's). It's `ExerciseView.firstTime`; `suggestion` stays null, so
+  «впервые», `fresh`, `setSource === 'first'` and the first-time count don't change. It fills Plan slots
+  and History's new exercises (`first`), and the logger's suggestion line; without such a sibling, nothing. Signals from the stored sets only lead to a logger hint with its
   reason; taking it is a `moreSets`/`fewerSets` choice (a `stallRecord`, undoable) and the reading starts
   again after it. No hint while the plan eases off, or while a limitation touches the exercise or ended
   under 4 weeks ago; one on other work for its region leaves the region's place unread. Focus adds no set while the last set adds little or the user chose one fewer.

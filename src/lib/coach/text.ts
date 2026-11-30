@@ -2,6 +2,7 @@ import { fmtDate, toISODate } from '../dates';
 import { fmtNumber, t, tn } from '../i18n.svelte';
 import type { MachineChoice } from '../machines';
 import type { Exercise, Limitation, Load, Muscle, StallAction } from '../types';
+import { nameOf } from '../exercises.svelte';
 import { limitationPreview } from './limits';
 import type { ExerciseState, ExerciseStatus } from './status';
 import type { SessionSet } from './strength';
@@ -126,6 +127,11 @@ function mainReason(s: Suggestion): string {
       const max = fmtKg(s.params.maxKg ?? weightKg);
       // Already at the top of the range: the ways forward on the exercise page take it from here.
       return target > reps ? t('coach.reason.atMax', { max, target }) : t('coach.reason.atMaxTop', { max });
+    }
+    case 'sibling': {
+      // Lower than the sibling's (time away or the machine's cap): a start from it, not its weight.
+      const name = nameOf(s.params.sibling!);
+      return s.weightKg < weightKg ? t('coach.reason.siblingLower', { name }) : t('coach.reason.sibling', { name });
     }
   }
 }

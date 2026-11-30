@@ -95,7 +95,8 @@
 
   /**
    * An exercise lives in a workout through its sets, so one with no history starts with empty sets:
-   * as many as worked out from the week (`startSets`, src/lib/coach/volume.ts), else one.
+   * as many as worked out from the week (`startSets`, src/lib/coach/volume.ts), else one. A family
+   * sibling's numbers fill them in when one fits (`first`).
    */
   const FIRST_SET: SetPlan = { kind: 'work', weightKg: 0, reps: 0 };
 
@@ -103,7 +104,7 @@
     return {
       exercises: plan.exercises.map((e) => ({
         exerciseId: e.exercise.id,
-        sets: e.sets.length ? e.sets : Array.from({ length: e.startSets ?? 1 }, () => FIRST_SET),
+        sets: e.sets.length ? e.sets : (e.first ?? Array.from({ length: e.startSets ?? 1 }, () => FIRST_SET)),
         ...(e.machineId && { machineId: e.machineId }),
       })),
     };

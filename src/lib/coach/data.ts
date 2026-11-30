@@ -5,8 +5,9 @@ import { daysBetween, fromISODate, toISODate } from '../dates';
 import { effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek, type WorkoutPlan } from '../db/repo';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
-import { canCap, capOf, currentGym, defaultMachine, isPrimaryKey, machineIndex, machineOf, machinesWithRoom, type MachineChoice, type MachineIndex, type MachineSummary } from '../machines';
+import { canCap, capOf, currentGym, defaultMachine, gymOfMachine, isPrimaryKey, machineIndex, machineOf, machinesWithRoom, type MachineChoice, type MachineIndex, type MachineSummary } from '../machines';
 import { singleLimbOf } from '../catalog/singleLimb';
+import { siblings } from '../catalog/families';
 import { PLAN_MAX_DAYS, settings } from '../settings.svelte';
 import { hasPain, isOffDay } from '../notes/tags';
 import { groupEntries } from '../workout/entries';
@@ -35,6 +36,7 @@ import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet,
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
 import { planMinutesPerSet, planWeek, pointsRoomFor, rankForSlot, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek, type PlannerInput, type ReplaceFit } from './planner';
+import { firstTimeStart } from './firstTime';
 import { canStart, isEmptyWeek, nextSlot, slotCount, slotSets } from './planView';
 import { sometimesState } from './sometimes';
 import { weekState, type DoneWorkout, type SlotState, type WeekState } from './weekPlan';
@@ -74,6 +76,11 @@ export interface ExerciseView {
   records: StallRecord[];
   status: ExerciseStatus;
   suggestion: Suggestion | null;
+  /**
+   * For an exercise never done on any machine: its first time from a family sibling's latest numbers
+   * (`firstTimeStart()`), else null. `suggestion` stays null, so it still reads as new everywhere.
+   */
+  firstTime: Suggestion | null;
   /** What an active limitation does to this exercise today, if anything. */
   limit: LimitEffect;
   /** Workouts a week, and the days the rotation takes at that pace. */
@@ -237,11 +244,14 @@ function toSessions(sets: WorkoutSet[], ranks: Ranks, notes?: NoteIndex, around?
 interface Elsewhere {
   work: WorkoutSet[];
   exercises: Map<string, Exercise>;
+  /** The workouts those sets are in, for the gym each set was at. */
+  workouts?: Map<string, WorkoutInfo>;
 }
 
-const elsewhere = (sets: WorkoutSet[], exercises: Map<string, Exercise>): Elsewhere => ({
+const elsewhere = (sets: WorkoutSet[], exercises: Map<string, Exercise>, workouts?: Map<string, WorkoutInfo>): Elsewhere => ({
   work: sets.filter((s) => s.kind === 'work' && isMeasured(s)),
   exercises,
+  ...(workouts && { workouts }),
 });
 
 function buildView(
@@ -286,12 +296,28 @@ function buildView(
     careful: limit?.joint,
     maxKg,
   });
+  const neverDone = !allSessions.some((s) => doneWork(s).length);
+  const firstTime =
+    !suggestion && neverDone
+      ? firstTimeStart(exercise, others.work, others.exercises, {
+          today,
+          count: setCount(setting, allSessions, undefined, true).sets,
+          setting,
+          maxKg,
+          // Machines and cables only from the gym this one is at: another gym is another stack.
+          atGym: (set) => {
+            const sibling = others.exercises.get(set.exerciseId);
+            const key = sibling && machineOf(set, others.workouts?.get(set.workoutId) ?? { date: set.date }, sibling, stored.index);
+            return !!key && gymOfMachine(key, stored.index) === gymOfMachine(machine, stored.index);
+          },
+        })
+      : null;
   const shadow = limitShadow(exercise, stored.limitations, others.exercises, today);
   // No set-count hint while the plan eases off or the exercise is under a limitation or back from one.
   const held = shadow.own || status.state === 'returning' || (!!suggestion && HOLDS_BACK.includes(suggestion.reason));
   const volume = volumeView(exercise, compared, setting, records, status, today, training, { held, skewed: shadow.region });
   const cap = capView(exercise, machine, sessions, compared, setting, status, suggestion, stored, volume.place === 'high' || shadow.own);
-  return { exercise, machine, sessions, allSessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays, cap, volume };
+  return { exercise, machine, sessions, allSessions, compared, points, setting, baselines, records, status, suggestion, firstTime, limit, perWeek, expectedGapDays, cap, volume };
 }
 
 /** How long a limitation still shapes the weekly reading after it ends: the body map's recent weeks. */
@@ -696,9 +722,15 @@ export async function loadExerciseView(id: string, position?: number, machine?: 
   const allSessions = mine.rows.length === own.length ? sessions : toSessions(own, ranks, noted, surroundings);
   const prior = position === undefined ? null : await plannedPriorWork(exercise, position, exercises);
   const latest = sessions[sessions.length - 1];
-  // Reading everything is only worth it when this exercise has been away.
+  // Reading everything is only worth it when this exercise has been away, or is new with a family
+  // sibling to start from.
   const away = !!latest && daysBetween(latest.date, today) >= BREAK_MIN_DAYS;
-  const others = elsewhere(away ? (await finishedSets()).sets : [], exercises);
+  const family = !own.length ? siblings(id) : [];
+  const others = away
+    ? elsewhere((await finishedSets()).sets, exercises, workouts)
+    : family.length
+      ? elsewhere(await effectiveHistory((await db.sets.where('exerciseId').anyOf(family).toArray()).filter((s) => s.done && workouts.has(s.workoutId))), exercises, workouts)
+      : elsewhere([], exercises);
   return buildView(exercise, { machine: mine.machine, sessions, allSessions }, stored, today, training, others, position, prior);
 }
 
@@ -782,7 +814,7 @@ export async function loadProgress(): Promise<ProgressData> {
   const ranks = entryRanks(sets);
   const noted = noteIndex(notes);
   const around = { perWorkout: group(sets, (s) => s.workoutId), exercises, body };
-  const others = elsewhere(sets, exercises);
+  const others = elsewhere(sets, exercises, workouts);
   const views: ExerciseView[] = [];
   const machineBests: (NewBest & { exercise: Exercise })[] = [];
   for (const [id, rows] of group(sets, (s) => s.exerciseId)) {
@@ -947,7 +979,11 @@ export interface NextWorkout {
   /** The muscles in it that this type's days usually train too. */
   partners: Muscle[];
   /** `careful`: a limitation asks for care with this joint, for the joint mark. `maybe`: the gym may not have it. */
-  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint; machineId?: string; maybe?: true; startSets?: number }[];
+  /**
+   * `first`: the sets something new starts with when a family sibling gives its numbers (`firstTime`),
+   * at `startSets`; `sets` stays empty, so it still reads as new.
+   */
+  exercises: { exercise: Exercise; sets: SetPlan[]; suggestion: Suggestion | null; careful?: Joint; machineId?: string; maybe?: true; startSets?: number; first?: SetPlan[] }[];
   /** How this week is going against the user's usual number of workouts. */
   week: WeekProgress;
   /** Why this type, when the rotation chose between several. */
@@ -1074,10 +1110,11 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
   const perExercise = group(sets, (s) => s.exerciseId);
   const body = bodyKg(settings.bodyWeightKg);
   const around = { perWorkout: group(sets, (s) => s.workoutId), exercises, body };
-  const others = elsewhere(sets, exercises);
+  const others = elsewhere(sets, exercises, workouts);
   const list: NextWorkout['exercises'] = [];
   const extraSets: NextWorkout['extraSets'] = [];
   const planned: WorkoutRow[] = [];
+  const firstTimes = new Map<string, Suggestion>();
   for (const id of plan.exerciseIds) {
     const exercise = exercises.get(id);
     if (!exercise) continue;
@@ -1102,6 +1139,7 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     if (!sets.length && (view.setting?.workSets !== undefined || view.allSessions.some((s) => doneWork(s).length))) {
       list[list.length - 1].startSets = setCount(view.setting, view.allSessions).sets;
     }
+    if (view.firstTime) firstTimes.set(id, view.firstTime);
     planned.push(...sets.map((set) => ({ ...set, exerciseId: id, entry: position })));
   }
   // Something new starts with the count worked out from the week, in place of a single empty set, and
@@ -1119,6 +1157,11 @@ export async function loadNextWorkout(pick?: NextPick): Promise<NextWorkout | nu
     }, 0);
     const weekNeed = regionRange(region, settings.regionGoals[region]).low;
     item.startSets = firstTimeSets(derivedSets(weekNeed, regionSessions(region, sets, exercises, today), sharing, helperWork));
+  }
+  // A sibling's numbers fill those sets in, at the count worked out above.
+  for (const item of list) {
+    const start = firstTimes.get(item.exercise.id);
+    if (start && !item.sets.length) item.first = slotSets(start.sets, item.startSets ?? 1);
   }
   // Something new counts at the sets it starts with, so a light day of new presses still reads as its own.
   const groups = mainGroups(list.map((e) => ({ exercise: e.exercise, sets: e.sets.length ? namingSets(e.sets) : (e.startSets ?? 0) })));
@@ -1309,7 +1352,7 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
   const ranks = entryRanks(earlier);
   const noted = noteIndex(notes);
   const around = { perWorkout: group(earlier, (s) => s.workoutId), exercises, body: bodyKg(settings.bodyWeightKg) };
-  const others = elsewhere(earlier, exercises);
+  const others = elsewhere(earlier, exercises, workouts);
   const sessions = new Map<string, Session[]>();
   const capped = new Set<string>();
   const lastSetDrop = new Set<string>();
@@ -1405,7 +1448,7 @@ async function slotExercises(slot: SlotState): Promise<SlotExercise[]> {
   const perExercise = group(sets, (s) => s.exerciseId);
   const body = bodyKg(settings.bodyWeightKg);
   const around = { perWorkout: group(sets, (s) => s.workoutId), exercises, body };
-  const others = elsewhere(sets, exercises);
+  const others = elsewhere(sets, exercises, workouts);
   const planned: WorkoutRow[] = [];
   const list: SlotExercise[] = [];
   for (const item of slot.items) {
@@ -1428,7 +1471,8 @@ async function slotExercises(slot: SlotState): Promise<SlotExercise[]> {
     // Planned as a first time on Monday but done since: its usual count now, not the first time's.
     const counted = item.setSource === 'first' && suggestion ? { ...item, sets: setCount(view.setting, view.allSessions).sets } : item;
     const { count, extra } = slotCount(counted, suggested, held, !careful && takesMore(view));
-    const draft = slotSets(suggestion?.sets ?? [], count, extra);
+    // Something new starts from a family sibling's numbers when one fits; it still reads as new.
+    const draft = slotSets(suggestion?.sets ?? view.firstTime?.sets ?? [], count, extra);
     list.push({
       exercise,
       item,

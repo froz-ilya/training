@@ -34,7 +34,7 @@ import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type RepRange, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
-import { planMinutesPerSet, planWeek, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek } from './planner';
+import { planMinutesPerSet, planWeek, pointsRoomFor, rankForSlot, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek, type PlannerInput, type ReplaceFit } from './planner';
 import { canStart, isEmptyWeek, nextSlot, slotCount, slotSets } from './planView';
 import { sometimesState } from './sometimes';
 import { weekState, type DoneWorkout, type SlotState, type WeekState } from './weekPlan';
@@ -483,14 +483,31 @@ export async function unsuggestedAt(workoutId: string): Promise<Set<string>> {
   return (await loadUnsuggested(await exerciseMap(), workout ? (gymOf(workout, gyms) ?? null) : undefined)).avoid;
 }
 
+/** A replacement the picker offers; in Plan mode, with how it does for the week (`rankForSlot()`). */
+export interface Replacement {
+  exercise: Exercise;
+  fresh: boolean;
+  maybe?: true;
+  fit?: ReplaceFit;
+}
+
+/** Replacements read before ranking by the week, so a better fit further down can come up. */
+const REPLACE_POOL = 12;
+/** Replacements the picker shows. */
+const REPLACE_SHOWN = 4;
+
 /**
  * What the coach offers in place of `exerciseId` in a workout, best first. `inWorkout` holds the
  * workout's other exercises, which aren't offered again. What the user has done comes first. What
  * the workout's gym (`workoutId`; none = the gym the user trains at now) is known not to have is left
  * out, and what it may not have is marked. Among the exercise's family, the grip that loads a joint
  * under an active limitation least comes first.
+ *
+ * In Plan mode, for an item of this week's plan (the slot the workout was started from, or `slot` on
+ * the Week plan screen), they're ranked by what the item was meant to cover this week (`rankForSlot()`),
+ * that order breaking ties, each with its line. History mode, and anything not in the plan, as above.
  */
-export async function loadReplacements(exerciseId: string, inWorkout: string[], workoutId?: string): Promise<{ exercise: Exercise; fresh: boolean; maybe?: true }[]> {
+export async function loadReplacements(exerciseId: string, inWorkout: string[], workoutId?: string, slot?: string): Promise<Replacement[]> {
   const exercises = await exerciseMap();
   const [workout, gyms] = await Promise.all([workoutId ? db.workouts.get(workoutId) : undefined, db.gyms.toArray()]);
   const gym = workout ? (gymOf(workout, gyms) ?? null) : undefined;
@@ -503,7 +520,14 @@ export async function loadReplacements(exerciseId: string, inWorkout: string[], 
     if (date > (lastUsed.get(set.exerciseId) ?? '')) lastUsed.set(set.exerciseId, date);
   }
   const done = [...lastUsed.keys()].sort((a, b) => lastUsed.get(a)!.localeCompare(lastUsed.get(b)!));
-  return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, 4, gear.maybe, joints);
+  const letter = slot ?? (workout && workout.date >= weekStart(toISODate()) ? workout.slot : undefined);
+  const plan = letter !== undefined ? await loadWeekPlan() : null;
+  const inPlan = plan?.state.slots.find((s) => s.letter === letter);
+  const item = inPlan?.items.find((i) => i.exerciseId === exerciseId);
+  if (!plan || !inPlan || !item) return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, REPLACE_SHOWN, gear.maybe, joints);
+  const options = replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, REPLACE_POOL, gear.maybe, joints);
+  const needs = new Map(plan.planned.targets.map((target) => [target.region, target.need]));
+  return rankForSlot(options, { exercise, sets: item.sets }, needs, pointsRoomFor(inPlan, exercise, plan.usualPoints)).slice(0, REPLACE_SHOWN);
 }
 
 /** The exercises the user doesn't want suggested, in no particular order. */
@@ -1254,6 +1278,8 @@ export interface WeekPlanView {
   choices: PlanWeek;
   /** Each planned exercise's rep range (`repRange()`), as of Monday. */
   reps: Map<string, RepRange>;
+  /** The usual workout's difficulty points the week was planned with (`usualPoints()`). */
+  usualPoints: number;
 }
 
 /**
@@ -1312,7 +1338,7 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
   const perSet = planMinutesPerSet(before);
   // A usual difficulty from the user's own workouts: the plan's, a point over it each, would raise it week by week.
   const points = usualPoints(before.filter((w) => !fromPlan.has(w.id)), exercises);
-  const planned = planWeek({
+  const plannerInput: PlannerInput = {
     today: week,
     exercises,
     workouts: before,
@@ -1333,16 +1359,18 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
     edits: choices.edits,
     minutesPerSet: perSet,
     usualPoints: points,
-  });
+  };
+  const planned = planWeek(plannerInput);
   const slotOf = new Map(started.flatMap((w) => (w.status === 'done' && w.slot !== undefined ? [[w.id, w.slot] as const] : [])));
   const done: DoneWorkout[] = rotation.map((w) => (slotOf.has(w.id) ? { ...w, slot: slotOf.get(w.id) } : w));
-  const state = weekState({ today, exercises, planned, choice: choices, workouts: done, minutesPerSet: perSet, maxMinutes, usualPoints: points });
+  const inProgress = started.flatMap((w) => (w.status === 'active' && w.slot !== undefined ? [w.slot] : []));
+  const state = weekState({ today, exercises, planned, choice: choices, workouts: done, minutesPerSet: perSet, maxMinutes, usualPoints: points, replan: plannerInput, inProgress });
   const reps = new Map<string, RepRange>();
   for (const item of [...planned.options.flatMap((o) => o.plan.flatMap((slot) => slot.items)), ...state.slots.flatMap((slot) => slot.items)]) {
     const exercise = exercises.get(item.exerciseId);
     if (exercise && !reps.has(exercise.id)) reps.set(exercise.id, repRange(exercise, stored.settings.get(exercise.id), sessions.get(exercise.id)));
   }
-  return { planned, state, choices, reps };
+  return { planned, state, choices, reps, usualPoints: points };
 }
 
 /** One exercise of a slot as it would start now: the plan's item with the coach's sets. */
@@ -1465,6 +1493,10 @@ export interface PlanNext {
   week: WeekProgress;
   /** Every exercise, for the exercises a reason names (a swap's or a headroom pick's original). */
   known: ReadonlyMap<string, Exercise>;
+  /** Work that wasn't the plan's rebuilt the rest of the week (`WeekState.replanned`). */
+  replanned: boolean;
+  /** What the week will still be short of by Sunday after the rebuild, the furthest short first. */
+  short: BodyRegion[];
 }
 
 /**
@@ -1485,13 +1517,17 @@ export async function loadPlanNext(letter?: string): Promise<PlanNext | null> {
   const upNext = nextSlot(state);
   // The week's next slot, unless it has nothing left to do: then the first other slot that has.
   const chosen = (letter !== undefined ? startable.find((slot) => slot.letter === letter) : undefined) ?? (upNext?.items.length ? upNext : startable[0]);
-  if (!chosen || empty) return { empty, week, known: exercises };
+  const replanned = !!state.replanned;
+  const short = replanned ? state.short.map((s) => s.region) : [];
+  if (!chosen || empty) return { empty, week, known: exercises, replanned, short };
   const list = await slotExercises(chosen);
   const named = (id: string) => exercises.get(id);
   return {
     empty,
     week,
     known: exercises,
+    replanned,
+    short,
     slot: {
       letter: chosen.letter,
       core: chosen.core,

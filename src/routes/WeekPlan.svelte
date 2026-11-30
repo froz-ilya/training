@@ -134,7 +134,7 @@
             {#if slot.status === 'missed' || slot.status === 'closed'}
               <p class="muted small">{t(`planner.slot.${slot.status}`)}</p>
             {:else if slot.light && slot.core && slot.status !== 'done'}
-              <p class="small light">{t('weekPlan.light')}</p>
+              <p class="small light">{t(slot.rebuilt ? 'weekPlan.lightRebuilt' : 'weekPlan.light')}</p>
             {/if}
 
             <ul class="items">
@@ -195,6 +195,9 @@
           </section>
         {/each}
 
+        {#if view.state.replanned}
+          <p class="muted small note">{t('planner.replanned')}</p>
+        {/if}
         {#if view.state.short.length}
           <p class="muted small note">{t('weekPlan.short', { regions: regionList(view.state.short.map((s) => s.region)) })}</p>
         {/if}
@@ -206,7 +209,7 @@
   {/if}
 </div>
 
-<ExercisePicker bind:open={pickerOpen} onpick={picked} replacing={swapping?.exercise} inWorkout={swapping?.inSlot ?? []} />
+<ExercisePicker bind:open={pickerOpen} onpick={picked} replacing={swapping?.exercise} inWorkout={swapping?.inSlot ?? []} slot={swapping?.slot} />
 
 <style>
   .grow {

@@ -3,7 +3,7 @@ import { fmtDate } from '../dates';
 import { nameOf } from '../exercises.svelte';
 import { locale, t, tn } from '../i18n.svelte';
 import type { BodyRegion, Exercise, Joint } from '../types';
-import type { HeldWhy, LabelPart, PlanItem, PlanReason } from './planner';
+import type { HeldWhy, LabelPart, PlanItem, PlanReason, ReplaceFit } from './planner';
 import type { RepRange } from './strength';
 
 /** The planner's results as text, for Сколько ходить and План недели. Lists go through Intl.ListFormat. */
@@ -66,4 +66,11 @@ export const heldText = (why: HeldWhy) => t(`planner.held.${why}`);
 export function setsText(item: Pick<PlanItem, 'sets'>, exercise: Exercise | undefined, reps: RepRange | undefined): string {
   if (!exercise || exercise.load === 'time' || !reps) return tn('common.sets', item.sets);
   return t('weekPlan.reps', { sets: item.sets, low: reps.low, high: reps.high });
+}
+
+/** How a replacement does for what the slot's item was meant to cover this week (`rankForSlot()`). */
+export function fitText(fit: ReplaceFit): string {
+  if (fit.code === 'short') return t('planner.replace.short', { region: regionName(fit.region) });
+  if (fit.code === 'harder') return t('planner.replace.harder');
+  return tn('planner.replace.covers', Math.max(1, Math.round(fit.sets)), { region: regionName(fit.region) });
 }

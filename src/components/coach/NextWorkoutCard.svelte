@@ -13,7 +13,7 @@
 <script lang="ts">
   import Icon, { type IconName } from '../Icon.svelte';
   import { loadAllowOffers, loadNextWorkout, loadPlanNext, loadSkippedRotation, type AllowOffer, type NextSlot, type NextWorkout, type PlanNext, type TypeName } from '../../lib/coach/data';
-  import { heldText, reasonText } from '../../lib/coach/planText';
+  import { heldText, reasonText, regionList } from '../../lib/coach/planText';
   import { settings } from '../../lib/settings.svelte';
   import type { NextPick } from '../../lib/coach/next';
   import { daysBetween, fmtDate, toISODate } from '../../lib/dates';
@@ -283,10 +283,16 @@
         {/if}
       </div>
     </div>
-    {#if slot.held.length || offers.length || careful.length || slot.others.length}
-      <div class="tray" class:inline={!slot.held.length && !offers.length && !careful.length}>
-        {#if slot.held.length || offers.length || careful.length}
+    {#if slot.held.length || offers.length || careful.length || slot.others.length || planNext.replanned}
+      <div class="tray" class:inline={!slot.held.length && !offers.length && !careful.length && !planNext.replanned}>
+        {#if slot.held.length || offers.length || careful.length || planNext.replanned}
           <ul class="notes">
+            {#if planNext.replanned}
+              {@render note('refresh', t('planner.replanned'))}
+              {#if planNext.short.length}
+                {@render note('target', t('planner.replannedShort', { regions: regionList(planNext.short) }))}
+              {/if}
+            {/if}
             {#each slot.held as held (held.exercise.id)}
               {@render note('minus', t('coach.next.slot.held', { name: nameOf(held.exercise), why: heldText(held.why) }))}
             {/each}
@@ -314,6 +320,9 @@
     <div class="plan">
       <span class="muted small">{t('coach.next.title')}</span>
       <p class="paused-text">{planNext.empty ? t('freq.empty.title') : t('coach.next.slot.weekDone')}</p>
+      {#if planNext.short.length}
+        <p class="muted small">{t('planner.replannedShort', { regions: regionList(planNext.short) })}</p>
+      {/if}
     </div>
     <div class="tray inline">
       <a class="tap" href="#/week-plan"><span class="chip">{t('coach.next.slot.plan')}</span></a>

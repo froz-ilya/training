@@ -95,6 +95,7 @@ export const en = {
   'weekPlan.extra': 'Done past the plan: {n}',
   'weekPlan.change': 'Change',
   'weekPlan.light': 'A light day: too little of its own work to be worth the trip. Add back what you removed, or plan fewer days.',
+  'weekPlan.lightRebuilt': 'Lighter than usual: work done earlier this week already covered part of it. It stays for what only this day can still do.',
 } as const;
 
 export const de: Translation<typeof en> = {
@@ -191,6 +192,7 @@ export const de: Translation<typeof en> = {
   'weekPlan.extra': 'Über den Plan hinaus: {n}',
   'weekPlan.change': 'Ändern',
   'weekPlan.light': 'Ein leichter Tag: zu wenig eigene Arbeit, um sich den Weg zu lohnen. Hol zurück, was du weggelassen hast, oder plane weniger Tage.',
+  'weekPlan.lightRebuilt': 'Leichter als sonst: Was du diese Woche schon gemacht hast, deckt einen Teil ab. Er bleibt für das, was nur dieser Tag noch schafft.',
 };
 
 export const ru: RuTranslation<typeof en> = {
@@ -289,4 +291,5 @@ export const ru: RuTranslation<typeof en> = {
   'weekPlan.extra': 'Сверх плана: {n}',
   'weekPlan.change': 'Изменить',
   'weekPlan.light': 'Лёгкий день: своей работы слишком мало, чтобы стоило идти. Верните убранное или выберите меньше дней.',
+  'weekPlan.lightRebuilt': 'Легче обычного: часть уже сделана раньше на этой неделе. День остаётся ради того, что ещё может сделать только он.',
 };

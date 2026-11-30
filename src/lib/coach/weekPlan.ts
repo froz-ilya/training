@@ -5,7 +5,7 @@ import type { BodyRegion, Exercise, PlanWeek } from '../types';
 import { lastMainWork } from './focus';
 import type { RotationWorkout } from './next';
 import { chainLoad, isSpineLift, MAX_SPINE_LIFTS, PAIR_REST_DAYS, recoveringRegions } from './pairing';
-import { firstTimeCredit, MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, SHORT_MIN, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlanSlot } from './planner';
+import { firstTimeCredit, MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, replanSlots, SHORT_MIN, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
 import { weekStart } from './summary';
 import { SESSION_REGION_SETS } from './volume';
 
@@ -23,6 +23,10 @@ import { SESSION_REGION_SETS } from './volume';
  * - Reserve slots only top up: they keep what the week is still short of, after what's done and the
  *   core slots still to come. Doing more than planned closes them early, and so does a top-up too
  *   small to be worth the trip.
+ * - Work that wasn't the plan's (a workout done by hand, one past the plan, an exercise the slot didn't
+ *   have) rebuilds the core slots still to do from what the week is still short of (`replanSlots()`),
+ *   so the targets are met by Sunday where the days and the longest workout allow. What can't be met
+ *   is in `short`, and the week says so.
  * - The next workout puts last what's still recovering from yesterday.
  * - A new week starts clean: only this week's workouts count, and nothing carries over.
  */
@@ -45,6 +49,13 @@ export interface WeekPlanInput {
   /** The longest a workout may be: a workout taking a missed slot's lifts stays within it. */
   maxMinutes: number;
   usualPoints: number;
+  /**
+   * The planner input the week's plan was built from (`planWeek()`): with it, work that wasn't the
+   * plan's rebuilds the rest of the week. Without it, the slots stay as planned.
+   */
+  replan?: PlannerInput;
+  /** Slots with a workout started from them and not finished yet: never rebuilt while in progress. */
+  inProgress?: readonly string[];
 }
 
 /**
@@ -62,6 +73,8 @@ export interface SlotState extends PlanSlot {
   workoutId?: string;
   /** Started from this slot, or matched to it by what it trained. */
   matched?: 'slot' | 'closest';
+  /** Rebuilt after work that wasn't the plan's (`replanSlots()`). */
+  rebuilt?: true;
 }
 
 export interface WeekState {
@@ -78,6 +91,8 @@ export interface WeekState {
   daysLeft: number;
   /** What the week stays short of, after what's done and what's still to come. */
   short: { region: BodyRegion; sets: number }[];
+  /** Work that wasn't the plan's rebuilt the slots still to do (`replanSlots()`). */
+  replanned?: true;
 }
 
 /** The option the week follows: the one the user picked, else the recommended one. */
@@ -215,6 +230,61 @@ function takeMissed(next: SlotState, missed: SlotState[], input: WeekPlanInput):
   }
 }
 
+/**
+ * Work this week that wasn't the plan's: a workout matched by what it trained or past the plan, or one
+ * started from a slot with an exercise the slot didn't have (a replacement, something added). What the
+ * slot had when the workout was started counts as the plan's too (`asStarted`: a missed slot's lift
+ * moved into it, `takeMissed()`).
+ */
+export function offPlan(
+  slots: readonly SlotState[],
+  done: readonly DoneWorkout[],
+  exercises: ReadonlyMap<string, Exercise>,
+  asStarted: (workout: DoneWorkout) => ReadonlySet<string> = () => new Set(),
+): boolean {
+  return done.some((workout) => {
+    const slot = slots.find((s) => s.workoutId === workout.id);
+    if (!slot || slot.matched !== 'slot') return true;
+    const planned = new Set(slot.items.map((item) => item.exerciseId));
+    const off = (id: string) => !planned.has(id);
+    const extra = Object.entries(workout.workSets).filter(([id, n]) => n > 0 && exercises.has(id) && off(id));
+    if (!extra.length) return false;
+    const started = asStarted(workout);
+    return extra.some(([id]) => !started.has(id));
+  });
+}
+
+/**
+ * The core slots still to do, rebuilt from what the week is still short of after what's done
+ * (`replanSlots()`): within the longest workout, each worth the trip, locks and this week's edits
+ * kept. A Sometimes exercise done this week isn't due again. A slot left with too little is closed.
+ */
+function replanRest(rest: SlotState[], done: DoneWorkout[], doneWork: Sets, input: WeekPlanInput): void {
+  const base = input.replan!;
+  const doneIds = new Set(done.flatMap((w) => Object.entries(w.workSets).flatMap(([id, n]) => (n > 0 ? [id] : []))));
+  const known = new Set(base.workouts.map((w) => w.id));
+  const plannerInput: PlannerInput = {
+    ...base,
+    today: input.today,
+    workouts: [...base.workouts, ...done.filter((w) => !known.has(w.id))],
+    week: doneWork,
+    ...(base.sometimes && { sometimes: { ...base.sometimes, due: base.sometimes.due.filter((id) => !doneIds.has(id)) } }),
+    maxMinutes: input.maxMinutes,
+  };
+  const { slots, closed } = replanSlots(plannerInput, rest, input.planned.daySets);
+  for (const slot of rest) {
+    const rebuilt = slots.find((s) => s.letter === slot.letter);
+    if (rebuilt) {
+      slot.rebuilt = true;
+      slot.items = rebuilt.items;
+      slot.held = rebuilt.held;
+      if (rebuilt.light) slot.light = true;
+      else delete slot.light;
+    }
+    if (closed.includes(slot.letter)) Object.assign(slot, { status: 'closed', items: [] });
+  }
+}
+
 /** What's still recovering from the last PAIR_REST_DAYS goes last in the next workout, with why. */
 function recoveringLast(next: SlotState, before: DoneWorkout[], input: WeekPlanInput): void {
   const { exercises, today } = input;
@@ -244,6 +314,11 @@ function recoveringLast(next: SlotState, before: DoneWorkout[], input: WeekPlanI
  * leaves them. Deterministic: the same inputs give the same state, whatever order they came in.
  */
 export function weekState(input: WeekPlanInput): WeekState {
+  return stateOf(input, new Map());
+}
+
+/** `weekState()`, with each done workout's slot as it was started (`asStarted`), read once a call. */
+function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekState {
   const { today, exercises, planned } = input;
   const week = weekStart(today);
   const option = chosenOption(planned, input.choice);
@@ -260,12 +335,46 @@ export function weekState(input: WeekPlanInput): WeekState {
   const openCore = slots.filter((s) => s.status === 'open' && s.core);
   const missed = openCore.slice(daysLeft);
   for (const slot of missed) slot.status = 'missed';
-  const next = openCore[0] && daysLeft > 0 ? openCore[0] : undefined;
-  if (next && missed.length) takeMissed(next, missed, input);
-
-  // Reserve slots top up what the week is still short of, after what's done and the core still to come.
   const doneWork: Sets = new Map();
   for (const workout of done) for (const [region, sets] of workoutSets(workout, exercises)) doneWork.set(region, (doneWork.get(region) ?? 0) + sets);
+  // Work that wasn't the plan's: the core slots still to do are rebuilt from what's still short, which
+  // takes in what a missed slot would have done too. Otherwise they stay as planned on Monday.
+  const ahead = openCore.slice(0, daysLeft);
+  // A slot in progress is never rebuilt: its work is to come as it was started.
+  const going = ahead.filter((slot) => input.inProgress?.includes(slot.letter));
+  const rest = ahead.filter((slot) => !going.includes(slot));
+  // The slot as it stood when the workout was started from it, before anything after it was done:
+  // with a missed slot's lifts moved in, or as the rest of the week was rebuilt.
+  const asStarted = (workout: DoneWorkout): PlanItem[] => {
+    let items = started.get(workout.id);
+    if (!items) {
+      const { inProgress: _, ...then } = input;
+      items = stateOf({ ...then, today: workout.date, workouts: sorted.slice(0, sorted.indexOf(workout)) }, started).slots.find((slot) => slot.letter === workout.slot)?.items ?? [];
+      started.set(workout.id, items);
+    }
+    return items;
+  };
+  const replanned = !!input.replan && rest.length > 0 && offPlan(slots, done, exercises, (workout) => new Set(asStarted(workout).map((item) => item.exerciseId)));
+  // Once rebuilt, a first time done as started counts at the sets it would have had, as the plan
+  // that started it counted it.
+  const doneCredit: Sets = new Map();
+  if (replanned) {
+    for (const workout of done) {
+      if (slots.find((slot) => slot.workoutId === workout.id)?.matched !== 'slot') continue;
+      for (const item of asStarted(workout)) {
+        const did = workout.workSets[item.exerciseId] ?? 0;
+        if (did > 0 && item.firstTimeOf !== undefined) addWork(doneCredit, exercises.get(item.exerciseId), Math.max(0, item.firstTimeOf - Math.max(did, item.sets)));
+      }
+    }
+    const coming = new Map(doneWork);
+    for (const [region, sets] of doneCredit) coming.set(region, (coming.get(region) ?? 0) + sets);
+    for (const slot of going) for (const [region, sets] of itemSets(slot.items, exercises)) coming.set(region, (coming.get(region) ?? 0) + sets);
+    replanRest(rest, done, coming, input);
+  }
+  const next = ahead.find((slot) => slot.status === 'open');
+  if (next && missed.length && !replanned) takeMissed(next, missed, input);
+
+  // Reserve slots top up what the week is still short of, after what's done and the core still to come.
   const toCome: Sets = new Map();
   const count = (items: PlanItem[]) => {
     for (const [region, sets] of itemSets(items, exercises)) toCome.set(region, (toCome.get(region) ?? 0) + sets);
@@ -274,7 +383,8 @@ export function weekState(input: WeekPlanInput): WeekState {
   const need = new Map(planned.targets.map((t) => [t.region, t.need]));
   // What the core slots' first times leave out counts as planned: lighter on purpose, not short (planner.ts).
   const credit: Sets = new Map();
-  for (const slot of slots) if (slot.core) for (const item of slot.items) addWork(credit, exercises.get(item.exerciseId), firstTimeCredit(item));
+  for (const slot of slots) if (slot.core && !(replanned && slot.status === 'done')) for (const item of slot.items) addWork(credit, exercises.get(item.exerciseId), firstTimeCredit(item));
+  for (const [region, sets] of doneCredit) credit.set(region, (credit.get(region) ?? 0) + sets);
   const left = (region: BodyRegion) => (need.get(region) ?? 0) - (doneWork.get(region) ?? 0) - (toCome.get(region) ?? 0) - (credit.get(region) ?? 0);
   let daysForReserve = daysLeft - slots.filter((s) => s.core && s.status === 'open').length;
   // As the planner read it: a normal day's sets, within the room of the week's longest planned workout,
@@ -315,5 +425,5 @@ export function weekState(input: WeekPlanInput): WeekState {
     const sets = Math.floor(left(region) + 1e-9);
     return need.get(region)! > 0 && sets >= SHORT_MIN ? [{ region, sets }] : [];
   }).sort((a, b) => b.sets - a.sets || BODY_REGIONS.indexOf(a.region) - BODY_REGIONS.indexOf(b.region));
-  return { week, option, slots, ...(first && { next: first.letter }), extra, daysLeft, short };
+  return { week, option, slots, ...(first && { next: first.letter }), extra, daysLeft, short, ...(replanned && { replanned: true as const }) };
 }

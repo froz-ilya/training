@@ -1027,4 +1027,66 @@ describe('the week plan in Plan mode', () => {
       vi.useRealTimers();
     }
   });
+
+  it('ranks Replace by the week in Plan mode only, and rebuilds the rest of the week after work off the plan', async () => {
+    const { settings } = await import('../settings.svelte');
+    const { loadPlanNext, loadReplacements, loadWeekPlan } = await import('../coach/data');
+    const { toISODate } = await import('../dates');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 2, 12));
+    const ago = (days: number) => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return toISODate(d);
+    };
+    // Invented: push, pull and legs days of four exercises, every other day.
+    const days = [
+      ['barbell-bench-press', 'incline-dumbbell-press', 'cable-pushdown', 'lateral-raise'],
+      ['lat-pulldown', 'seated-cable-row', 'dumbbell-curl', 'face-pull'],
+      ['barbell-squat', 'leg-press', 'lying-leg-curl', 'standing-calf-raise'],
+    ];
+    for (let i = 0; i < 12; i++) {
+      const id = await createFromPlan({ exercises: days[i % 3].map((exerciseId) => ({ exerciseId, sets: [1, 2, 3].map(() => ({ kind: 'work' as const, weightKg: 40, reps: 10 })) })) }, 'active');
+      await finishWorkout(id, 'done');
+      await updateWorkout(id, { date: ago(8 + (11 - i) * 2) });
+    }
+    const mode = settings.planMode;
+    try {
+      settings.planMode = 'history';
+      const plain = await loadReplacements('leg-press', []);
+      // History mode: as ever, whatever slot is named, with no line about the week.
+      expect(await loadReplacements('leg-press', [], undefined, 'A')).toEqual(plain);
+      expect(plain.some((o) => o.fit)).toBe(false);
+      settings.planMode = 'plan';
+      const view = (await loadWeekPlan())!;
+      const slot = view.state.slots.find((s) => s.items.some((item) => item.exerciseId === 'lat-pulldown'))!;
+      const inSlot = slot.items.map((item) => item.exerciseId);
+      const ranked = await loadReplacements('lat-pulldown', inSlot, undefined, slot.letter);
+      expect(ranked.length).toBeGreaterThan(0);
+      expect(ranked.length).toBeLessThanOrEqual(4);
+      for (const option of ranked) expect(option.fit).toBeTruthy();
+      // What covers the pulldown's work comes before what leaves something short.
+      const firstShort = ranked.findIndex((o) => o.fit!.code === 'short');
+      if (firstShort >= 0) expect(ranked.slice(firstShort).every((o) => o.fit!.code === 'short')).toBe(true);
+      expect(ranked[0].fit!.code).not.toBe('short');
+      // In a workout started from the slot, the same.
+      const started = await createFromPlan({ slot: slot.letter, exercises: inSlot.map((exerciseId) => ({ exerciseId, sets: [{ kind: 'work' as const, weightKg: 40, reps: 10 }] })) }, 'active');
+      expect((await loadReplacements('lat-pulldown', inSlot, started)).map((o) => o.exercise.id)).toEqual(ranked.map((o) => o.exercise.id));
+      await db.workouts.delete(started);
+      await db.sets.where('workoutId').equals(started).delete();
+
+      expect((await loadPlanNext())!.replanned).toBe(false);
+      // A workout by hand, of arms only: the rest of the week is rebuilt, and what it can't make up is said.
+      const arms = await createFromPlan({ exercises: ['dumbbell-curl', 'cable-pushdown'].map((exerciseId) => ({ exerciseId, sets: [1, 2, 3, 4].map(() => ({ kind: 'work' as const, weightKg: 20, reps: 10 })) })) }, 'active');
+      await finishWorkout(arms, 'done');
+      const after = (await loadWeekPlan())!;
+      expect(after.state.replanned).toBe(true);
+      const next = (await loadPlanNext())!;
+      expect(next.replanned).toBe(true);
+      expect(next.short).toEqual(after.state.short.map((s) => s.region));
+    } finally {
+      settings.planMode = mode;
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1283,17 +1283,17 @@ sets in one slot, a starting value from phase 3: past that, more in one session 
 1. **Main lifts.** For each slot, one compound per big region its template leads on (chest, back,
    legs groups; delts in upper/push), in core slots first. A region with under a set still to plan
    gets no lift of its own: front delts after the chest presses, say. The planner never brings in a
-   hard exercise the user has never done. Pick order for an exercise: done before
-   (known weights), at this gym, `'yes'` before `'maybe'`; not avoided, not paused, not Sometimes
-   resting; a different family member from the other slots' lift for the same region where the user
-   has done one. Sets are counted in phase 3's order: `workSets`, then `usualWorkSets()`, then
+   hard exercise the user has never done. Pick order for an exercise: the user's own lead whose turn
+   it is (step 6), then done before (known weights), at this gym, `'yes'` before `'maybe'`; not
+   avoided, not paused, not Sometimes resting; a different family member from the other slots' lift
+   for the same region where the user has done one. Sets are counted in phase 3's order: `workSets`, then `usualWorkSets()`, then
    `derivedSets()`.
 2. **Deficits.** Repeat: take the region with the biggest remaining `need`, Focus regions first,
    then normal, then maintain; within a tier the furthest short. Find a slot, core before reserve, then
    one with nothing mainly for the region yet (so the work spreads over the week), then the one with
    the fewest sets (so the workouts come out about as long as each other), that trains it, has room in sets, exercises, points and the region's per-slot cap, and
    respects recovery and pairing (below). Add an isolation exercise mainly for it, using the same
-   pick order and light before medium, with `derivedSets()` sets. With 6 exercises already, add a set
+   pick order and light before medium, the least recently done first (step 6), with `derivedSets()` sets. With 6 exercises already, add a set
    more on an exercise mainly for it instead. When no slot has room in sets for `MIN_EXERCISE_SETS`,
    a slot's fillers give up sets past what every region they train still needs, down to
    `MIN_EXERCISE_SETS`, the most spare first, so a usual count of 4 wrist curls for a need of 2
@@ -1408,6 +1408,53 @@ range meets the goals, never past 6), or for `n = plan.pinned` alone when the co
   start the card says the week's plan is done (an extra workout still counts), or that there's nothing
   to plan. History mode's card is the rotation's, unchanged.
 
+### Step 6. Variety, Replace by the week, and the rest of the week rebuilt (5.5)
+
+Agreed after a review of the first weeks in Plan mode: the plan picked the most recently done
+exercise every time, so its own workouts kept it on the same lifts week after week.
+
+- **Variety, no fixed rule.** There's no "every N weeks" change. Main lifts take turns the way the
+  user already takes them: for each region a slot leads on, `regionLeads()` reads the lead in each
+  workout (the first compound mainly for it, oldest first, the last `LEAD_LOOKBACK` (10) that are still
+  allowed), and `leadTurns()` gives the slots leading on it, in the week's order, `nextVariant()`'s
+  pick (History mode's variant order in next.ts), each pick added before the next. Smith squat and
+  plate-loaded leg press alternate for someone who alternates them; a lead the user mostly repeats
+  stays; until a lead repeats, the step 3 order stands. Accessories go least recently done first
+  within their difficulty (`byLeastRecent()`), among those done in the `ROTATE_DAYS` (56) before the
+  week; anything left longer ago comes after them, latest first (an exercise dropped a year ago would
+  come back cut for the break and leave the week short), and what this week's plan has in another slot
+  last. Both only reorder what the fill tries, and a different pick can cost time, points or a
+  per-slot cap, so `fillWeek()` also fills without turns (`variety: false`) and keeps the turns only
+  when they leave the week no further short (goal-weighted) and no more days light. Avoided, kept out and resting Sometimes exercises never take a turn (Sometimes keeps its 21
+  days); a long gap is the break rules' job (`BREAKS`, gap-relative), with no frequency rule. The week
+  is still built from Monday's inputs, so it stays put through the week.
+- **Replace ranked by the week.** In Plan mode, for an item of this week's plan (a workout started from
+  its slot, or a swap on План недели), `loadReplacements()` reads `REPLACE_POOL` (12) of
+  `replacementOptions()` and `rankForSlot()` keeps `REPLACE_SHOWN` (4): first the weighted sets each
+  gives the item's regions the week asks for (`need > 0`), each up to what the item gave, at the item's
+  sets; then whether the slot stays within `usualPoints + POINTS_ROOM` (`pointsRoomFor()`); then the
+  incoming order (stand-ins, same muscle and region, same kind). Limitations and the gym already keep
+  what they rule out off the list. Each option has a line (`ReplaceFit`, `planner.replace.*`): covers N
+  sets for the item's main region, a region left at least a set short (the furthest, ties to what the
+  item was more for), or harder than the day allows. History mode, and anything not in the plan, keep
+  the plain order.
+- **Work off the plan rebuilds the rest.** A workout matched by what it trained or past the plan, or one
+  started from a slot with an exercise the slot didn't have (`offPlan()`), makes `weekState()` rebuild
+  the core slots still to do (`replanSlots()`, with the planner input as `replan`): the same kinds and
+  letters, the week's done work as `week`, this week's workouts added to the history (so turns go on
+  from them, and a Sometimes exercise done this week isn't due again), `maxMinutes`, pairing between
+  the open slots, the user's locks and this week's edits placed as ever, worth the trip against
+  Monday's normal day. A missed slot's work is taken in by the rebuild rather than moved lifts. A
+  workout started from a slot counts against the slot as it was started (`asStarted`): a lift moved in
+  from a missed slot is the plan's, and a first time done as started counts at its `firstTimeOf`, so
+  following a rebuilt week changes nothing more. A slot with a workout in progress (`inProgress`) is
+  never rebuilt; its items count as to come. A
+  rebuilt slot that isn't worth the trip is closed when the other slots take its work with no more
+  short (goal-weighted); otherwise it stays, light, with «Легче обычного…» on План недели. What can't be
+  met is `WeekState.short`: План недели and the card say the rest was rebuilt and what stays short by
+  Sunday, never a silent trim. Reserve slots then top up as before. A week followed as planned keeps
+  Monday's slots; without `replan` (the tests of 5.2) nothing is rebuilt.
+
 ### Reasons
 
 Each item has `reason: { code, ...params }`, turned into text by `planner.reason.*` keys in
@@ -1500,6 +1547,15 @@ and never promise a result.
 - Consequence of the hard rule: with modest leg goals, 4-day upper/lower rarely passes (each lower day
   has too little of its own), so a 4-day range often plans 3; more days is offered only when the
   extra day would have enough of its own work.
+- planRotation.test.ts (5.5, invented data): main lifts alternate the user's leads over three
+  followed weeks with the same coverage; a lead mostly repeated stays; accessories rotate least recent
+  first; avoided and resting Sometimes exercises take no turn; Replace ranking by weighted coverage,
+  only regions the week asks for, difficulty as the tie-break, lines in three languages; a week as
+  planned keeps Monday's slots; an exercise added rebuilds the rest with the targets met; an arms-only
+  workout by hand rebuilds and reports what stays short; locks survive a rebuild; turns never leave a
+  week further short than the fill without them; an accessory left long ago takes no turn; a moved
+  lift rebuilds nothing; a slot in progress isn't rebuilt; following the rebuilt week settles. repo.test.ts:
+  History mode's Replace order is unchanged, Plan mode's has lines, the card says the week was rebuilt.
 - mode.test.ts: Plan mode's rotation runs no Focus. The Focus cases that load the card from the
   database (focus.test.ts, volume.test.ts) mock Plan mode's gate off, as it was before 5.4.
 
@@ -1534,6 +1590,7 @@ committed and pushed to `main`.
 | 5.2 | Through the week and reasons; `planWeeks` | v5 |
 | 5.3 | Frequency and Week plan screens; starting a workout from a slot | — |
 | 5.4 | Multi-week simulation; Focus retired in plan mode; the card follows the plan | — |
+| 5.5 | Variety by the user's own turns, Replace ranked by the week, the rest of the week rebuilt after work off the plan | — |
 
 ## Risks and open questions
 

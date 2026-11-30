@@ -191,6 +191,25 @@ migration that is tested.
   user did on their own (`ownWorkouts()`), however old, so after months in Plan mode they stay at the
   user's last own workouts; with none, the defaults (15 sets). A workout started from a slot counts as
   the plan's however much the user changed it.
+  Variety in Plan mode has no "every N weeks" rule. A main lift takes turns among the user's own leads
+  for its region (`leadTurns()`: the first compound mainly for it in each workout, read with History
+  mode's `nextVariant()`), so a Smith squat and a leg press alternate when the user alternates them and
+  a lead they mostly repeat stays. Accessories go least recently done first within their difficulty,
+  and what this week's plan has in another slot comes after. Both only reorder what the fill tries, so
+  coverage stays as before; avoided, kept out and resting Sometimes exercises never take a turn, and long
+  gaps are the break rules' job. The week's plan still comes from Monday's inputs.
+  Replace in Plan mode (a workout started from a slot, or a swap on План недели) ranks the picks by what
+  the slot's item was meant to cover this week (`rankForSlot()`): weighted sets on the item's regions the
+  week asks for, at the item's sets, then staying within the day's usual difficulty, then the usual
+  order. Each pick has a line (covers N sets for a region, a region won't get enough, or harder than the
+  day allows).
+  Work off the plan (a workout by hand or past the plan, an exercise its slot didn't have) rebuilds the
+  core slots still to do from what's still short (`replanSlots()` through `weekState()`'s `replan`):
+  same kinds and letters, within `maxMinutes`, pairing, locks and the week's edits as ever, and a missed
+  slot's work taken in. A rebuilt day that isn't worth the trip closes when the others take its work
+  with nothing more short; otherwise it stays, light, with its own note. What still can't be met is
+  `WeekState.short`, shown on План недели and the card with the rebuild's note. A week followed as
+  planned keeps Monday's slots.
   `settings.plan` stays whatever the mode and is saved through `normalizePlan()`.
 - Avoided exercises: `avoid` in `exerciseSettings` means the coach never suggests the exercise, while the
   user can still add it by hand. History, the rotation and Progress keep reading it. A plan swaps it for a
@@ -199,7 +218,8 @@ migration that is tested.
 - Replacing: in a workout that isn't finished, an exercise with nothing done yet can be swapped from its
   menu (`replaceExercise()`), in the same place, with the sets it would get if added. The picker offers
   `replacementOptions()` (src/lib/coach/standIn.ts) first: the plan's stand-ins, then the same muscle and
-  region in any kind of lift, then the same kind of lift for the muscle. It also sets how the replaced
+  region in any kind of lift, then the same kind of lift for the muscle. In Plan mode, for an item of
+  this week's plan, those are ranked by the week first (`rankForSlot()`, see Modes). It also sets how the replaced
   exercise comes back in plans, the same Suggest / Sometimes / Don't suggest as its page.
 - Set counts (src/lib/coach/volume.ts): the user's own `workSets`, else their usual, else worked out
   from the week for something new. Something never done (on any machine) gets `FIRST_TIME_SETS` (2) at

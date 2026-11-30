@@ -4,7 +4,8 @@
   import Sheet from '../Sheet.svelte';
   import { searchExercises } from '../../lib/catalog/exercises';
   import { allExercises, nameOf } from '../../lib/exercises.svelte';
-  import { loadReplacements, saveExerciseSettings } from '../../lib/coach/data';
+  import { loadReplacements, saveExerciseSettings, type Replacement } from '../../lib/coach/data';
+  import { fitText } from '../../lib/coach/planText';
   import { quickCustomExercise, recentExerciseIds } from '../../lib/db/repo';
   import { db } from '../../lib/db/schema';
   import { t } from '../../lib/i18n.svelte';
@@ -15,7 +16,9 @@
    * picks what goes in that exercise's place: the coach's picks come first, and the user can say how
    * often the replaced exercise should come back in plans. `inWorkout` isn't offered again.
    * `onmissing` is "This gym doesn't have it": it gets the coach's first pick, if any, to swap in.
-   * What the workout's gym (`workoutId`) may not have is marked.
+   * What the workout's gym (`workoutId`) may not have is marked. In Plan mode, for an item of this
+   * week's plan (the workout's slot, or `slot` on План недели), the picks are ranked by what the item
+   * was meant to cover this week, each with a line saying how it does.
    */
   let {
     open = $bindable(false),
@@ -23,6 +26,7 @@
     replacing,
     inWorkout = [],
     workoutId,
+    slot,
     onmissing,
   }: {
     open?: boolean;
@@ -30,10 +34,11 @@
     replacing?: Exercise;
     inWorkout?: string[];
     workoutId?: string;
+    slot?: string;
     onmissing?: (nextId: string | undefined) => void;
   } = $props();
 
-  let options = $state<{ exercise: Exercise; fresh: boolean; maybe?: true }[]>([]);
+  let options = $state<Replacement[]>([]);
   let suggesting = $state<'yes' | 'sometimes' | 'no'>('yes');
 
   // Read once as the sheet opens: the workout reloads as the setting saves, and must not undo a tap.
@@ -43,7 +48,7 @@
     options = [];
     if (!id) return;
     const others = untrack(() => inWorkout);
-    void loadReplacements(id, others, untrack(() => workoutId)).then((found) => (options = found));
+    void loadReplacements(id, others, untrack(() => workoutId), untrack(() => slot)).then((found) => (options = found));
     void db.exerciseSettings.get(id).then((saved) => {
       suggesting = saved?.avoid ? 'no' : saved?.sometimes ? 'sometimes' : 'yes';
     });
@@ -111,7 +116,10 @@
         <div class="list">
           {#each options as option (option.exercise.id)}
             <button type="button" class="list-item" onclick={() => pick(option.exercise.id)}>
-              <span class="name">{nameOf(option.exercise)}</span>
+              <span class="name">
+                {nameOf(option.exercise)}
+                {#if option.fit}<span class="fit" class:short={option.fit.code !== 'covers'}>{fitText(option.fit)}</span>{/if}
+              </span>
               {#if option.maybe}<span class="badge unsure">{t('gym.maybe')}</span>{/if}
               {#if option.fresh}<span class="badge">{t('workout.replaceNew')}</span>{/if}
             </button>
@@ -184,6 +192,15 @@
     min-width: 0;
     font-weight: 600;
     overflow-wrap: anywhere;
+  }
+  .fit {
+    display: block;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+  .fit.short {
+    color: var(--warn);
   }
   .badge {
     flex-shrink: 0;

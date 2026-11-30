@@ -142,7 +142,9 @@ function machineKeys(rows: WorkoutSet[], exercise: Exercise, workouts: Map<strin
 
 /**
  * One machine's rows of an exercise: `wanted`, or the machine of the latest session at the gym the
- * user trains at now, else that gym's primary machine.
+ * user trains at now, else that gym's primary machine. With `latestIfNone`, an exercise never done
+ * at the current gym reads the machine of its latest session instead, so a list of what the user
+ * has done shows it by its latest real numbers.
  */
 function machineRows(
   rows: WorkoutSet[],
@@ -151,12 +153,18 @@ function machineRows(
   index: MachineIndex,
   today: string,
   wanted?: string,
+  latestIfNone = false,
 ): { machine: string; rows: WorkoutSet[] } {
   const keys = machineKeys(rows, exercise, workouts, index);
   const ordered = [...rows].sort((a, b) => a.date.localeCompare(b.date) || a.entry - b.entry);
   const gym = currentGym(index.gyms, settings.gymId, today);
-  const machine = wanted ?? defaultMachine(exercise, ordered.map((s) => ({ machine: keys.get(s)! })), gym?.id, index);
-  return { machine, rows: rows.filter((s) => keys.get(s) === machine) };
+  let machine = wanted ?? defaultMachine(exercise, ordered.map((s) => ({ machine: keys.get(s)! })), gym?.id, index);
+  let mine = rows.filter((s) => keys.get(s) === machine);
+  if (!wanted && latestIfNone && !mine.length && ordered.length) {
+    machine = keys.get(ordered[ordered.length - 1])!;
+    mine = rows.filter((s) => keys.get(s) === machine);
+  }
+  return { machine, rows: mine };
 }
 
 /** An exercise's rows split by machine. */
@@ -749,7 +757,8 @@ export async function loadProgress(): Promise<ProgressData> {
   for (const [id, rows] of group(sets, (s) => s.exerciseId)) {
     const exercise = exercises.get(id);
     if (!exercise) continue;
-    const mine = machineRows(rows, exercise, workouts, stored.index, today);
+    // Never done at the current gym: listed by the machine of its latest session.
+    const mine = machineRows(rows, exercise, workouts, stored.index, today, undefined, true);
     const sessions = toSessions(mine.rows, ranks, noted, around);
     const allSessions = mine.rows.length === rows.length ? sessions : toSessions(rows, ranks, noted, around);
     views.push(buildView(exercise, { machine: mine.machine, sessions, allSessions }, stored, today, training, others));

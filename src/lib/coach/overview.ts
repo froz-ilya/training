@@ -121,7 +121,9 @@ export interface StatusList<T> {
 type StatusView = { status: ExerciseStatus; sessions: Pick<Session, 'date'>[] };
 
 /** Exercises under their status headings; a heading with nothing under it is left out. */
-export function statusLists<T extends StatusView>(views: T[], today: string): StatusList<T>[] {
+export function statusLists<T extends StatusView>(all: T[], today: string): StatusList<T>[] {
+  // A view with no sessions has nothing to sort or judge by.
+  const views = all.filter((v) => v.sessions.length);
   const lastDate = (v: T) => v.sessions[v.sessions.length - 1].date;
   const latestFirst = (a: T, b: T) => lastDate(b).localeCompare(lastDate(a));
   const active = views.filter((v) => daysBetween(lastDate(v), today) <= OLDER_DAYS);

@@ -9,7 +9,8 @@
   let { items }: { items: ExerciseView[] } = $props();
 
   function latestSet(view: ExerciseView): string {
-    const top = topSet(view.sessions[view.sessions.length - 1]);
+    const last = view.sessions.at(-1);
+    const top = last ? topSet(last) : null;
     return top ? fmtSet(top, view.exercise.load) : '';
   }
 </script>

@@ -25,7 +25,7 @@
   import type { CreatineDays, CreatineSlot, CreatineWhen, NutritionSettings } from '../lib/types';
 
   /**
-   * Settings → Nutrition (`/nutrition-settings`): the two switches, the protein target and its reason,
+   * Settings → Nutrition (`/nutrition-settings`): the two switches, the online lookup's switch (N3), the protein target and its reason,
    * the quick chips, the creatine routine and its optional cycle, and the one note on general guidance.
    */
 
@@ -205,6 +205,15 @@
       </div>
     </div>
     <p class="hint small muted">{t('nutrition.settings.hint')}</p>
+    {#if nutrition.protein}
+      <div class="list">
+        <div class="list-item">
+          <label class="grow title" for="{uid}-lookup">{t('lookup.settings.title')}</label>
+          <input id="{uid}-lookup" type="checkbox" role="switch" checked={nutrition.onlineLookup} onchange={(e) => update((n) => (n.onlineLookup = e.currentTarget.checked))} />
+        </div>
+      </div>
+      <p class="hint small muted">{t('lookup.settings.hint')}</p>
+    {/if}
     {#if nutrition.protein || nutrition.creatine}
       <a class="btn btn-ghost btn-block" href="#/nutrition">{t('nutrition.card.open')}</a>
     {/if}

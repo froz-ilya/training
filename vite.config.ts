@@ -39,6 +39,17 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,webp,webmanifest,woff2}'],
         navigateFallback: `${base}index.html`,
+        // The barcode scanner's .wasm (about 1 MB) isn't precached: it's fetched from the app itself the
+        // first time the scanner opens, then kept, so scanning works offline from then on. Its name
+        // carries a hash, so a new version is a new entry and the old one is let go. Nothing from Open
+        // Food Facts is cached here: a food the user picks is saved on the device instead.
+        runtimeCaching: [
+          {
+            urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.endsWith('.wasm'),
+            handler: 'CacheFirst',
+            options: { cacheName: 'scanner-wasm', expiration: { maxEntries: 2 } },
+          },
+        ],
       },
     }),
   ],

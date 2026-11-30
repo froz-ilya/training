@@ -1,6 +1,6 @@
 import { toISODate } from '../dates';
 import { locale } from '../i18n.svelte';
-import { MAX_CREATINE_DOSE_G, MAX_PROTEIN_G, MAX_PROTEIN_PER_100 } from '../db/safety';
+import { BARCODE_DIGITS, MAX_CREATINE_DOSE_G, MAX_PROTEIN_G, MAX_PROTEIN_PER_100 } from '../db/safety';
 import { PROTEIN_FIXED_G } from '../settings.svelte';
 import { db, newId } from '../db/schema';
 import { CATALOG_FOODS, catalogFood, tagWords, type CatalogFood } from '../catalog/foods';
@@ -334,6 +334,63 @@ export async function deleteProteinEntry(id: string): Promise<ProteinEntry | und
 /** Saves a food, new or edited. Earlier entries keep their own snapshot. */
 export async function saveFood(food: Food): Promise<void> {
   await db.foods.put(plain(food));
+}
+
+/**
+ * A typed or scanned barcode in one form, or null when it can't be one (8 to 14 digits). The same
+ * product can be read as UPC-A (12 digits), EAN-13 or GTIN-14, so the GTIN-13 form is kept: a 12-digit
+ * code gets a leading 0, and a 14-digit one starting with 0 loses it. EAN-8 and other lengths stay.
+ */
+export function barcodeDigits(text: string): string | null {
+  const digits = text.replace(/[\s-]/g, '');
+  if (!/^\d+$/.test(digits) || digits.length < BARCODE_DIGITS.min || digits.length > BARCODE_DIGITS.max) return null;
+  if (digits.length === 12) return `0${digits}`;
+  if (digits.length === 14 && digits.startsWith('0')) return digits.slice(1);
+  return digits;
+}
+
+/**
+ * Every form a stored row may hold the barcode in: its GTIN-13 form, and for one starting with 0 the
+ * 12- and 14-digit forms too, since rows saved before (or typed in the food editor) keep their digits.
+ */
+export function barcodeForms(text: string): string[] {
+  const code = barcodeDigits(text);
+  if (!code) return [];
+  return code.length === 13 && code.startsWith('0') ? [code, code.slice(1), `0${code}`] : code.length === 13 ? [code, `0${code}`] : [code];
+}
+
+/**
+ * The user's food with this barcode, in any of its forms, found on the device with no request: a
+ * visible one only (a food the user deleted isn't offered back).
+ */
+export async function foodByBarcode(barcode: string): Promise<Food | undefined> {
+  const forms = barcodeForms(barcode);
+  if (!forms.length) return undefined;
+  const rows = await db.foods.where('barcode').anyOf(forms).toArray();
+  return rows.find((food) => !food.hidden);
+}
+
+/**
+ * Saves a food found online (N3) as the user's own, so it's found offline from then on, under the
+ * barcode's GTIN-13 form. There's one row per product: a visible row with the same barcode (in any
+ * form) is returned as it is, and one the user deleted comes back with the new values under its own id.
+ * A search hit with no barcode matches an online food of the same name (which carries the brand).
+ */
+export async function saveOnlineFood(food: Omit<Food, 'id' | 'source'>): Promise<Food> {
+  return db.transaction('rw', db.foods, async () => {
+    const barcode = food.barcode ? barcodeDigits(food.barcode) : null;
+    const same = barcode
+      ? await db.foods.where('barcode').anyOf(barcodeForms(barcode)).toArray()
+      : await db.foods.filter((row) => row.source === 'online' && !row.barcode && row.name === food.name).toArray();
+    const shown = same.find((row) => !row.hidden);
+    if (shown) return shown;
+    const row: Food = plain({ ...food, id: same[0]?.id ?? `food-${newId()}`, source: 'online' });
+    delete row.hidden;
+    if (barcode) row.barcode = barcode;
+    else delete row.barcode;
+    await db.foods.put(row);
+    return row;
+  });
 }
 
 /** Deleting a food hides it: the row stays, so nothing that points at it breaks. */

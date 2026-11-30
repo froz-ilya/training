@@ -6,6 +6,7 @@ import * as foods from './messages/foods';
 import * as gym from './messages/gym';
 import * as importing from './messages/import';
 import * as limits from './messages/limits';
+import * as lookup from './messages/lookup';
 import * as notes from './messages/notes';
 import * as nutrition from './messages/nutrition';
 import * as nutritionContext from './messages/nutritionContext';
@@ -34,6 +35,7 @@ const en = {
   ...nutrition.en,
   ...nutritionContext.en,
   ...foods.en,
+  ...lookup.en,
 };
 
 export type Messages = typeof en;
@@ -56,6 +58,7 @@ const de: Record<MsgKey, string> = {
   ...nutrition.de,
   ...nutritionContext.de,
   ...foods.de,
+  ...lookup.de,
 };
 
 const ru: Record<MsgKey, string> = {
@@ -75,6 +78,7 @@ const ru: Record<MsgKey, string> = {
   ...nutrition.ru,
   ...nutritionContext.ru,
   ...foods.ru,
+  ...lookup.ru,
 };
 
 export const catalogs: Record<UiLang, Record<MsgKey, string>> = { en, de, ru };

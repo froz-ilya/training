@@ -65,6 +65,9 @@ migration that is tested.
 - Suggestions and plateau detection use on-device rules. They stay editable, explain their reason
   and never promise a result.
 - Not wanted: a keep-screen-on feature or a spoken rest timer.
+- Food lookup (Open Food Facts) is the only network call. It's off until the user turns it on, runs
+  only on a tap, and sends only a barcode or the typed search text. Nothing else waits for it or
+  needs it: offline, only the lookup is unavailable.
 
 ## Conventions
 

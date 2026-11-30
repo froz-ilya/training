@@ -39,3 +39,24 @@ describe('the repository', () => {
     expect(found).toEqual([]);
   });
 });
+
+/** Ways a page can send something to another site. */
+const NETWORK_CALL = /\bfetch\s*\(|XMLHttpRequest|sendBeacon|new\s+(WebSocket|EventSource)\b/;
+/** The one module that may make a request: the opt-in food lookup (CLAUDE.md, Scope). */
+const LOOKUP = 'src/lib/nutrition/lookup.ts';
+
+describe('the app source', () => {
+  const source = repoFiles(join(ROOT, 'src')).filter((f) => /\.(ts|svelte)$/.test(f) && !/\.test\.ts$/.test(f));
+
+  it('makes network calls only in the food lookup', () => {
+    expect(source).toContain(LOOKUP);
+    expect(source.filter((f) => f !== LOOKUP && NETWORK_CALL.test(readFileSync(join(ROOT, f), 'utf8')))).toEqual([]);
+  });
+
+  it('has the food lookup call Open Food Facts only', () => {
+    const text = readFileSync(join(ROOT, LOOKUP), 'utf8');
+    const hosts = [...text.matchAll(/https?:\/\/([^/'"`\s?]+)/g)].map((m) => m[1]);
+    expect(hosts.length).toBeGreaterThan(0);
+    expect(hosts.filter((host) => !/(^|\.)openfoodfacts\.org$/.test(host))).toEqual([]);
+  });
+});

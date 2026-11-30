@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import Icon from '../Icon.svelte';
   import Sheet from '../Sheet.svelte';
   import FoodForm from './FoodForm.svelte';
+  import BarcodeScanner from './BarcodeScanner.svelte';
   import { toISODate } from '../../lib/dates';
   import { db } from '../../lib/db/schema';
   import { FOODS_SOURCE } from '../../lib/catalog/foods';
@@ -22,6 +23,7 @@
     parseProteinGrams,
     proteinIn,
     recentFoods,
+    saveOnlineFood,
     saveProteinEntry,
     searchCatalogFoods,
     searchFoods,
@@ -30,13 +32,19 @@
   import { entryLabel, fmtG, foodFacts, whenLabel } from '../../lib/nutrition/text';
   import { confirmAction, showToast } from '../../lib/ui/dialogs.svelte';
   import { writeFailed } from '../../lib/nutrition/failed';
+  import { OFF_NAME, OFF_SITE } from '../../lib/nutrition/openFoodFacts';
+  import { settings } from '../../lib/settings.svelte';
+  import { newId } from '../../lib/db/schema';
   import type { Food, ProteinEntry } from '../../lib/types';
+  import type { LookupError, OnlineFood } from '../../lib/nutrition/lookup';
 
   /**
    * The add sheet (docs/plan-nutrition.md, N1, N2): recent foods, a search over the user's foods and
    * then the built-in ones (src/lib/catalog/foods.ts), an amount in grams of food or portions with the
    * protein it comes to, and "Just grams". A built-in food works like an own one, and "Save as a food"
-   * copies it into the user's foods with its catalogue id. The day
+   * copies it into the user's foods with its catalogue id. With the online lookup on (N3), a barcode
+   * button and "Search online" ask Open Food Facts, only on a tap; a product picked is saved to the
+   * user's foods. A lookup never holds anything else up, and its errors stay in the sheet. The day
    * defaults to `date` and the time to now; the chip changes both. With `entry` it edits that entry.
    */
   let {
@@ -75,6 +83,29 @@
   /** A built-in food being saved as the user's own; none for a new food. */
   let copyOf = $state<Food | undefined>(undefined);
 
+  // ---------- Online lookup (N3) ----------
+
+  type Online =
+    | { status: 'idle' }
+    | { status: 'busy'; query?: string }
+    | { status: 'found'; query: string; foods: (OnlineFood & { proteinPer100: number })[] }
+    | { status: 'error'; query?: string; reason: LookupError | 'unavailable'; product?: OnlineFood };
+
+  const lookupOn = $derived(settings.nutrition.onlineLookup);
+  let online = $state<Online>({ status: 'idle' });
+  let scanning = $state(false);
+  let offline = $state(typeof navigator !== 'undefined' && navigator.onLine === false);
+  let gramsField = $state<HTMLInputElement | null>(null);
+  /** Where focus goes after a barcode lookup: the picked food's name, or the line saying why not. */
+  let pickedName = $state<HTMLElement | null>(null);
+  let lookupLineEl = $state<HTMLElement | null>(null);
+  /** A product being saved: a second tap does nothing until it's stored. */
+  let savingOnline = false;
+  /** Cancels the lookup in flight when the sheet closes or another one starts. */
+  let lookupAbort: AbortController | null = null;
+  /** A food from a barcode with no protein value, being added as the user's own. */
+  let ownFrom = $state<Food | undefined>(undefined);
+
   // Starts afresh each time it opens.
   $effect.pre(() => {
     if (!open) return;
@@ -89,7 +120,30 @@
       picked = null;
       newFood = false;
       copyOf = undefined;
+      ownFrom = undefined;
+      online = { status: 'idle' };
     });
+  });
+
+  // The connection is watched only while the lookup is on.
+  $effect(() => {
+    if (!lookupOn) return;
+    const update = () => (offline = navigator.onLine === false);
+    update();
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  });
+
+  // A lookup still running when the sheet closes is cancelled; its answer is dropped.
+  $effect(() => {
+    if (open) return;
+    lookupAbort?.abort();
+    lookupAbort = null;
+    scanning = false;
   });
 
   const visible = $derived((foods.value ?? []).filter((food) => !food.hidden));
@@ -185,9 +239,131 @@
     }
   }
 
+  /** The lookup module, loaded on the first tap; null when it can't be loaded. */
+  async function lookupModule() {
+    try {
+      return await import('../../lib/nutrition/lookup');
+    } catch (error) {
+      console.error(error);
+      return null;
+    }
+  }
+
+  /** A fresh controller for a lookup, cancelling the one before. */
+  function startLookup(): AbortSignal {
+    lookupAbort?.abort();
+    lookupAbort = new AbortController();
+    return lookupAbort.signal;
+  }
+
+  const lookupOptions = (signal: AbortSignal) => ({ enabled: lookupOn, lang: i18n.lang, signal });
+
+  async function searchOnline(e?: SubmitEvent) {
+    e?.preventDefault();
+    const text = query.trim();
+    // A new search cancels whatever runs (a barcode lookup or another search); the same one again waits.
+    if (!lookupOn || !text || offline || (online.status === 'busy' && online.query === text)) return;
+    const signal = startLookup();
+    online = { status: 'busy', query: text };
+    const lookup = await lookupModule();
+    if (signal.aborted) return;
+    if (!lookup) {
+      online = { status: 'error', query: text, reason: 'unavailable' };
+      return;
+    }
+    const answer = await lookup.search(text, lookupOptions(signal));
+    if (signal.aborted) return;
+    online = answer.kind === 'found' ? { status: 'found', query: text, foods: answer.foods } : { status: 'error', query: text, reason: answer.reason };
+  }
+
+  async function lookUpBarcode(code: string) {
+    if (!lookupOn) return;
+    const signal = startLookup();
+    online = { status: 'busy' };
+    const lookup = await lookupModule();
+    if (signal.aborted) return;
+    if (!lookup) {
+      online = { status: 'error', reason: 'unavailable' };
+      return;
+    }
+    const answer = await lookup.byBarcode(code, lookupOptions(signal));
+    if (signal.aborted) return;
+    if (answer.kind === 'local') {
+      online = { status: 'idle' };
+      pick(answer.food);
+    } else if (answer.kind === 'found') {
+      await pickOnline(answer.food);
+    } else if (answer.kind === 'noProtein') {
+      online = { status: 'error', reason: 'notFound', product: answer.food };
+    } else {
+      online = { status: 'error', reason: answer.reason };
+    }
+    // The scanner gave focus back to the barcode button, which goes once a food is picked.
+    await tick();
+    (picked ? pickedName : lookupLineEl)?.focus({ preventScroll: false });
+  }
+
+  /** Saves a product to the user's foods, so it's found offline next time, and opens its amount. */
+  async function pickOnline(food: OnlineFood & { proteinPer100: number }) {
+    if (savingOnline) return;
+    savingOnline = true;
+    const lookup = await lookupModule();
+    if (!lookup) {
+      savingOnline = false;
+      online = { status: 'error', reason: 'unavailable' };
+      return;
+    }
+    try {
+      const row = await saveOnlineFood(lookup.savedFields($state.snapshot(food) as OnlineFood & { proteinPer100: number }));
+      online = { status: 'idle' };
+      pick(row);
+    } catch (err) {
+      writeFailed(err);
+    } finally {
+      savingOnline = false;
+    }
+  }
+
+  function typeGrams() {
+    online = { status: 'idle' };
+    gramsField?.focus();
+  }
+
+  /** A product with no protein value: the food editor with its name and barcode, for the label's figures. */
+  function addAsOwn(product: OnlineFood) {
+    ownFrom = {
+      id: `food-${newId()}`,
+      name: product.brand ? `${product.name} (${product.brand})` : product.name,
+      source: 'own',
+      ...(product.barcode ? { barcode: product.barcode } : {}),
+    };
+    online = { status: 'idle' };
+    newFood = true;
+  }
+
+  /** The line a failed lookup shows. */
+  function lookupLine(reason: LookupError | 'unavailable', product?: OnlineFood): string {
+    if (product) return t('lookup.noProtein');
+    switch (reason) {
+      case 'offline':
+        return t('lookup.offline');
+      case 'notFound':
+        return t('lookup.notFound');
+      case 'busy':
+        return t('lookup.busy');
+      case 'invalid':
+        return t('lookup.invalid');
+      case 'unavailable':
+        return t('lookup.unavailable');
+      default:
+        return t('lookup.failed');
+    }
+  }
+
   function saved(food: Food) {
     newFood = false;
     copyOf = undefined;
+    ownFrom = undefined;
     query = '';
     pick(food);
   }
@@ -201,6 +377,7 @@
   function back() {
     newFood = false;
     copyOf = undefined;
+    ownFrom = undefined;
   }
 </script>
 
@@ -218,9 +395,34 @@
   </p>
 {/snippet}
 
+{#snippet offCredit()}
+  <p class="muted small credit">
+    {#each tParts('lookup.credit') as part, i (i)}
+      {#if part.slot === 'source'}
+        <a href={OFF_SITE} target="_blank" rel="noopener noreferrer">{OFF_NAME}</a>
+      {:else}
+        {part.text}
+      {/if}
+    {/each}
+  </p>
+{/snippet}
+
+{#snippet lookupError(reason: LookupError | 'unavailable', product?: OnlineFood)}
+  <div class="lookup-error" role="status" tabindex="-1" bind:this={lookupLineEl}>
+    {#if product}<b class="name">{product.name}</b>{/if}
+    <p class="small">{lookupLine(reason, product)}</p>
+    <div class="row wrap">
+      <button type="button" class="btn btn-ghost small-btn" onclick={typeGrams}>{t('lookup.typeGrams')}</button>
+      {#if product || reason === 'offline' || reason === 'notFound'}
+        <button type="button" class="btn btn-ghost small-btn" onclick={() => (product ? addAsOwn(product) : (newFood = true))}>{t('lookup.addOwn')}</button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 <Sheet bind:open title={entry ? t('nutrition.add.edit') : newFood ? t('nutrition.food.new') : t('nutrition.add.title')} tall={!entry && !newFood}>
   {#if newFood}
-    <FoodForm food={copyOf} copy={!!copyOf} name={query.trim()} onsaved={saved} />
+    <FoodForm food={copyOf ?? ownFrom} copy={!!copyOf || !!ownFrom} name={query.trim()} onsaved={saved} />
     <button class="btn btn-ghost btn-block back" type="button" onclick={back}>{t('common.back')}</button>
   {:else}
     <div class="stack">
@@ -250,7 +452,7 @@
       {#if picked}
         <div class="card picked">
           <div class="row">
-            <b class="grow name">{picked.name}</b>
+            <b class="grow name" tabindex="-1" bind:this={pickedName}>{picked.name}</b>
             <button type="button" class="btn btn-ghost small-btn" onclick={() => (picked = null)}>{t('nutrition.add.another')}</button>
           </div>
           {#if hasPortion(picked) && hasGrams(picked)}
@@ -283,12 +485,15 @@
             <button type="button" class="btn btn-ghost btn-block" onclick={saveCopy}>{t('nutrition.add.saveFood')}</button>
             {@render credit()}
           {/if}
+          {#if picked.source === 'online' && picked.credit}
+            {@render offCredit()}
+          {/if}
         </div>
       {:else}
         <form class="grams" onsubmit={addGrams}>
           <div class="field grow">
             <label class="label" for="{uid}-grams">{t('nutrition.add.justGrams')}</label>
-            <input id="{uid}-grams" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder={t('nutrition.g', { n: 0 })} bind:value={justGrams} />
+            <input id="{uid}-grams" class="input" type="text" inputmode="decimal" autocomplete="off" placeholder={t('nutrition.g', { n: 0 })} bind:this={gramsField} bind:value={justGrams} />
           </div>
           <button class="btn btn-primary" type="submit" disabled={grams === null || !canSaveWhen || saving}>{entry ? t('common.save') : t('common.add')}</button>
         </form>
@@ -298,10 +503,23 @@
       {/if}
 
       {#if !entry && !picked}
-        <div class="search">
-          <Icon name="search" size={18} />
-          <input class="input" type="search" autocomplete="off" aria-label={t('foods.search')} placeholder={t('foods.search')} bind:value={query} />
-        </div>
+        <form class="search-row" onsubmit={searchOnline}>
+          <div class="search">
+            <Icon name="search" size={18} />
+            <input class="input" type="search" autocomplete="off" enterkeyhint="search" aria-label={t('foods.search')} placeholder={t('foods.search')} bind:value={query} />
+          </div>
+          {#if lookupOn}
+            <button type="button" class="icon-btn scan" aria-label={t('lookup.barcode')} onclick={() => (scanning = true)}><Icon name="barcode" /></button>
+          {/if}
+        </form>
+
+        {#if lookupOn && online.status !== 'idle' && !online.query}
+          {#if online.status === 'busy'}
+            <p class="muted small note" role="status">{t('lookup.scan.looking')}</p>
+          {:else if online.status === 'error'}
+            {@render lookupError(online.reason, online.product)}
+          {/if}
+        {/if}
 
         {#if !searching && recent.length}
           <div>
@@ -353,6 +571,38 @@
           </div>
         {/if}
 
+        {#if lookupOn && searching}
+          {@const here = online.status !== 'idle' && online.query === query.trim() ? online : null}
+          <div>
+            <div class="label">{t('lookup.online')}</div>
+            {#if here?.status === 'found'}
+              <div class="list">
+                {#each here.foods as food, i (food.barcode ?? i)}
+                  <button type="button" class="list-item" onclick={() => pickOnline(food)}>
+                    <span class="grow body">
+                      <span class="title">{food.name}</span>
+                      <span class="sub">{food.brand ? `${food.brand} · ` : ''}{t('lookup.per100', { g: fmtG(food.proteinPer100) })}</span>
+                    </span>
+                    <Icon name="plus" size={18} />
+                  </button>
+                {/each}
+              </div>
+              {@render offCredit()}
+            {:else if here?.status === 'error'}
+              {@render lookupError(here.reason)}
+            {:else}
+              <div class="list">
+                <button type="button" class="list-item" disabled={offline || here?.status === 'busy'} onclick={() => searchOnline()}>
+                  <Icon name="search" size={18} />
+                  <span class="grow title">
+                    {offline ? t('lookup.offlineRow') : here?.status === 'busy' ? t('lookup.searching') : t('lookup.searchOnline', { q: query.trim() })}
+                  </span>
+                </button>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
         <button type="button" class="btn btn-ghost btn-block" onclick={() => (newFood = true)}>
           <Icon name="plus" size={18} />
           {t('nutrition.add.saveFood')}
@@ -361,6 +611,10 @@
     </div>
   {/if}
 </Sheet>
+
+{#if lookupOn}
+  <BarcodeScanner bind:open={scanning} onfound={lookUpBarcode} />
+{/if}
 
 <style>
   .when {
@@ -420,7 +674,14 @@
     align-items: flex-end;
     gap: 10px;
   }
+  .search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
   .search {
+    flex: 1;
+    min-width: 0;
     position: relative;
     display: flex;
     align-items: center;
@@ -443,6 +704,23 @@
   .body {
     display: flex;
     flex-direction: column;
+  }
+  /* Focus lands on these after a barcode lookup, for the screen reader; it isn't a tap target. */
+  .lookup-error:focus,
+  .name:focus {
+    outline: none;
+  }
+  .lookup-error {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 4px;
+  }
+  .lookup-error p {
+    margin: 0;
+  }
+  .wrap {
+    flex-wrap: wrap;
   }
   .credit {
     margin: 6px 4px 0;

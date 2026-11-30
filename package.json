@@ -13,7 +13,9 @@
     "icons": "node scripts/icons.mjs"
   },
   "dependencies": {
-    "dexie": "^4.4.7"
+    "barcode-detector": "^3.2.5",
+    "dexie": "^4.4.7",
+    "zxing-wasm": "3.1.8"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.1",

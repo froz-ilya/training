@@ -22,6 +22,7 @@
   } from '../lib/coach/data';
   import { weightOn } from '../lib/bodyWeight';
   import { difficultyOf } from '../lib/catalog/difficulty';
+  import { familyOf } from '../lib/catalog/families';
   import { photoOf } from '../lib/catalog/photos';
   import { regionsOf } from '../lib/catalog/regions';
   import { needsOptions } from '../lib/coach/plateau';
@@ -75,6 +76,8 @@
   const isTime = $derived(view?.exercise.load === 'time');
   const isBody = $derived(view?.exercise.load === 'body');
   const photo = $derived(view ? photoOf(view.exercise.id) : undefined);
+  /** Other grips, handles or machines of the same movement (src/lib/catalog/families.ts). */
+  const family = $derived(view ? familyOf(view.exercise.id) : undefined);
   /** The active limitation behind what's done to this exercise, to open it from here. */
   const limitation = $derived(view?.limit ? limitations.value?.find((l) => l.joint === view.limit!.joint && (view.limit!.why === 'rule' || l.exercises?.[view.exercise.id])) : undefined);
 
@@ -197,6 +200,22 @@
         {t(view.exercise.id.startsWith('custom-') ? 'exercise.difficulty.estimate' : 'exercise.difficulty.note')}
       </p>
     </div>
+
+    {#if family}
+      <nav class="section grips" aria-label={t('exercises.grip.title')}>
+        <div class="section-title">{t('exercises.grip.title')}</div>
+        <div class="chip-row">
+          {#each family.members as member (member.exerciseId)}
+            {#if member.exerciseId === view.exercise.id}
+              <span class="chip grip current" aria-current="page">{t(`exercises.grip.${member.grip}`)}</span>
+            {:else}
+              <a class="chip grip" href="#/exercise/{encodeURIComponent(member.exerciseId)}">{t(`exercises.grip.${member.grip}`)}</a>
+            {/if}
+          {/each}
+        </div>
+        <p class="muted small flat">{t('exercises.grip.note')}</p>
+      </nav>
+    {/if}
 
     {#if view.limit}
       <div class="card limit">
@@ -451,6 +470,27 @@
 </div>
 
 <style>
+  .grips {
+    margin-top: 0;
+    margin-bottom: 16px;
+  }
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+  /* A link chip has no hit area of its own, so it takes the full 44px. */
+  .chip.grip {
+    min-height: 44px;
+    margin-block: 0 4px;
+    color: var(--text);
+    text-decoration: none;
+  }
+  .chip.grip.current {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    box-shadow: inset 0 0 0 1px var(--accent-strong);
+  }
   .limit {
     display: flex;
     align-items: center;

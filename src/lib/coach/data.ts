@@ -334,11 +334,15 @@ const notWanted = (stored: Stored, gear: GymGear) => new Set([...avoidedIds(stor
  * What the coach doesn't suggest today: avoided, missing at the gym, paused by a limitation, or
  * waiting after one. `gym`: the gym of the workout asking, else the one the user trains at now.
  */
-async function loadUnsuggested(exercises: Map<string, Exercise>, gym?: Gym | null): Promise<{ avoid: Set<string>; gear: GymGear; sets: WorkoutSet[]; workouts: Map<string, WorkoutInfo> }> {
+async function loadUnsuggested(
+  exercises: Map<string, Exercise>,
+  gym?: Gym | null,
+): Promise<{ avoid: Set<string>; gear: GymGear; sets: WorkoutSet[]; workouts: Map<string, WorkoutInfo>; joints: Joint[] }> {
   const [stored, { sets, workouts }, notes] = await Promise.all([readStored(), finishedSets(), db.exerciseNotes.toArray()]);
   const today = toISODate();
   const gear = gearAt(stored, exercises, sets, workouts, today, gym);
-  return { avoid: unsuggested(notWanted(stored, gear), limitsToday(stored, exercises, today, sets, notes)), gear, sets, workouts };
+  const joints = [...new Set(activeOn(stored.limitations, today).map((l) => l.joint))];
+  return { avoid: unsuggested(notWanted(stored, gear), limitsToday(stored, exercises, today, sets, notes)), gear, sets, workouts, joints };
 }
 
 /** The ids of what the coach doesn't suggest today, for lists of similar exercises. */
@@ -350,13 +354,14 @@ export async function unsuggestedIds(): Promise<Set<string>> {
  * What the coach offers in place of `exerciseId` in a workout, best first. `inWorkout` holds the
  * workout's other exercises, which aren't offered again. What the user has done comes first. What
  * the workout's gym (`workoutId`; none = the gym the user trains at now) is known not to have is left
- * out, and what it may not have is marked.
+ * out, and what it may not have is marked. Among the exercise's family, the grip that loads a joint
+ * under an active limitation least comes first.
  */
 export async function loadReplacements(exerciseId: string, inWorkout: string[], workoutId?: string): Promise<{ exercise: Exercise; fresh: boolean; maybe?: true }[]> {
   const exercises = await exerciseMap();
   const [workout, gyms] = await Promise.all([workoutId ? db.workouts.get(workoutId) : undefined, db.gyms.toArray()]);
   const gym = workout ? (gymOf(workout, gyms) ?? null) : undefined;
-  const { avoid, gear, sets, workouts } = await loadUnsuggested(exercises, gym);
+  const { avoid, gear, sets, workouts, joints } = await loadUnsuggested(exercises, gym);
   const exercise = exercises.get(exerciseId);
   if (!exercise) return [];
   const lastUsed = new Map<string, string>();
@@ -365,7 +370,7 @@ export async function loadReplacements(exerciseId: string, inWorkout: string[], 
     if (date > (lastUsed.get(set.exerciseId) ?? '')) lastUsed.set(set.exerciseId, date);
   }
   const done = [...lastUsed.keys()].sort((a, b) => lastUsed.get(a)!.localeCompare(lastUsed.get(b)!));
-  return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, 4, gear.maybe);
+  return replacementOptions(exercise, exercises, avoid, new Set(inWorkout), done, 4, gear.maybe, joints);
 }
 
 /** The exercises the user doesn't want suggested, in no particular order. */

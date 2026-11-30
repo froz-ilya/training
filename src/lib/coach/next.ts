@@ -1,4 +1,5 @@
 import { difficultyPoints } from '../catalog/difficulty';
+import { siblings } from '../catalog/families';
 import { dayWork, groupOf, leadingGroup, lightDayWork, ROTATION_GROUPS, type MuscleGroup } from '../catalog/groups';
 import { daysBetween } from '../dates';
 import type { BodyRegion, Exercise, Joint, Muscle, RegionGoal } from '../types';
@@ -668,7 +669,9 @@ function planType(
   for (const id of [...slots.filter((_, at) => !cut.has(at)), ...slots.filter((_, at) => cut.has(at))]) {
     if (chosen.length >= size) break;
     const muscle = exercises.get(id)?.muscle;
-    const swap = pool.find((p) => !chosen.includes(p) && exercises.get(p)?.muscle === muscle);
+    // Another grip of the same movement (src/lib/catalog/families.ts) first, then any of the muscle.
+    const free = (p: string) => !chosen.includes(p) && exercises.get(p)?.muscle === muscle;
+    const swap = pool.find((p) => free(p) && siblings(id).includes(p)) ?? pool.find(free);
     // A combined day can leave a slot's own exercise in the pool, and an earlier slot may have taken it.
     const next = swap ?? id;
     if (!chosen.includes(next)) chosen.push(next);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CATALOG } from '../catalog/exercises';
-import type { Equipment, Exercise } from '../types';
+import type { Equipment, Exercise, Joint } from '../types';
 import { findStandIn, replaceAvoided, replacementOptions } from './standIn';
 
 const catalog = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
@@ -178,4 +178,53 @@ it('offers the same kind of lift for an exercise with no main region of its own'
   const options = replacementOptions(catalog.get('hip-adductor')!, catalog, NONE, NONE, []).map((o) => o.exercise);
   expect(options.length).toBeGreaterThan(0);
   expect(options.every((e) => e.muscle === 'legs' && !e.compound && e.load === 'weight')).toBe(true);
+});
+
+describe('families', () => {
+  const PULLDOWNS = ['close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown', 'selectorized-pulldown', 'machine-pulldown'];
+  const options = (id: string, avoid: Set<string> = NONE, done: string[] = [], joints: Joint[] = []) =>
+    replacementOptions(catalog.get(id)!, catalog, avoid, NONE, done, 20, NONE, joints).map((o) => o.exercise.id);
+
+  it('stands in with another grip of the same movement first', () => {
+    expect(PULLDOWNS).toContain(standInFor('lat-pulldown')?.exerciseId);
+    expect(standInFor('rope-pushdown')?.exerciseId).toBe('cable-pushdown');
+  });
+
+  it('still puts what the user has done before a new sibling', () => {
+    expect(standInFor('lat-pulldown', ['seated-cable-row'])).toMatchObject({ exerciseId: 'seated-cable-row', fresh: false });
+  });
+
+  it('takes a sibling the user has done before anything else they have done', () => {
+    expect(standInFor('lat-pulldown', ['neutral-grip-pulldown', 'seated-cable-row'])?.exerciseId).toBe('neutral-grip-pulldown');
+  });
+
+  it('skips a sibling that is out too', () => {
+    const avoid = new Set(['rope-pushdown', 'cable-pushdown']);
+    expect(standInFor('rope-pushdown', [], avoid)?.exerciseId).not.toBe('cable-pushdown');
+    expect(options('rope-pushdown', avoid)).not.toContain('cable-pushdown');
+  });
+
+  it('with a shoulder limitation, takes the grip that loads it least', () => {
+    const pick = findStandIn(catalog.get('lat-pulldown')!, catalog, new Set(['lat-pulldown']), NONE, [], { joint: 'shoulder' });
+    expect(['close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown']).toContain(pick?.exerciseId);
+  });
+
+  it('lists the siblings first in Replace', () => {
+    expect(options('lat-pulldown').slice(0, PULLDOWNS.length).sort()).toEqual([...PULLDOWNS].sort());
+    expect(options('barbell-curl').slice(0, 4).sort()).toEqual(['cable-curl', 'dumbbell-curl', 'ez-bar-curl', 'hammer-curl']);
+  });
+
+  it('puts the grips easiest on a limited joint first in Replace, and moves nothing else', () => {
+    const plain = options('lat-pulldown');
+    const limited = options('lat-pulldown', NONE, [], ['shoulder']);
+    expect(limited.slice(0, 3).sort()).toEqual(['close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown']);
+    expect(limited.slice(3, 5).sort()).toEqual(['machine-pulldown', 'selectorized-pulldown']);
+    expect(limited.slice(PULLDOWNS.length)).toEqual(plain.slice(PULLDOWNS.length));
+    // An elbow limitation puts the underhand grip last of the cable ones.
+    expect(options('lat-pulldown', NONE, [], ['elbow']).indexOf('underhand-pulldown')).toBeGreaterThan(2);
+  });
+
+  it('leaves an exercise without a family as it was, limitation or not', () => {
+    expect(options('barbell-squat', NONE, [], ['knee', 'shoulder'])).toEqual(options('barbell-squat'));
+  });
 });

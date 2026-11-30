@@ -582,12 +582,24 @@ export function siblings(id: string): string[];
 - The rule: what changes the muscles is a family member (its own exercise id); what only changes
   the numbers is a machine (phase 2). Catalogue ids that only differ in the numbers (a selectorized
   and a plate-loaded chest press) stay separate ids, since ids never change; they join one family
-  with grip `'machine'`, which "Another machine" and headroom search read.
+  with grips `'machine'` and `'plateLoaded'` (grips stay unique within a family), which "Another
+  machine" and headroom search read.
+- Built (3.2): families for pull-ups, pulldowns, cable rows, machine rows, barbell rows, the machine
+  chest press, the leg press, curls (bar, EZ, dumbbells, hammer, cable) and pushdowns (bar, rope).
+  Single-limb versions aren't members: they never stand in for their two-limb exercise. Joint stress
+  already differed by grip from phase 1; families.test.ts now holds every family to it (neutral,
+  close or V grip ≤ wide or overhand on the shoulder; underhand ≥ the others on elbow and wrist;
+  hammer, EZ or rope ≤ a straight bar on the wrist; machine = plate-loaded).
 - Progression, records and suggestions stay per exercise id, so per grip.
 - `rankStandIns()` (src/lib/coach/standIn.ts): a sibling comes before anything else at the same
-  likeness. `replacementOptions()` lists siblings first. `planType()`'s pool swap
-  (src/lib/coach/next.ts) prefers a sibling over another exercise of the same muscle.
-- Exercise page: grip chips for the family, each opens its sibling. Logger: grip chips on an
+  likeness, after what the user has done and, for a limitation, after less stress on its joint.
+  `replacementOptions()` lists the stand-ins `findStandIn()` picks from (siblings first among them),
+  then the rest of the family, then the wider tiers; among siblings the grip that loads a joint under
+  an active limitation least comes first. A sibling that's avoided, paused or missing at the gym is
+  skipped like anything else. `planType()`'s pool swap (src/lib/coach/next.ts) prefers a sibling
+  over another exercise of the same muscle.
+- Exercise page: grip chips for the family ("Variations"), each a link that opens its sibling, the
+  current one marked; no numbers on them, since each keeps its own. Logger (not built yet): grip chips on an
   exercise with nothing done swap through `replaceExercise()`; with sets done they add the sibling
   next.
 - Single-limb exercises: the catalogue has few (`single-leg-press`, `single-leg-calf-raise`,

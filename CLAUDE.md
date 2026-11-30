@@ -173,6 +173,11 @@ migration that is tested.
   exercise comes back in plans, the same Suggest / Sometimes / Don't suggest as its page.
 - Applying a suggestion ("Use") updates the open sets in place, keeping their ids, so rows don't
   close and reopen.
+- Families (src/lib/catalog/families.ts): catalogue exercises that are one movement with another grip,
+  handle or machine. Each keeps its own id and progression; the family only links them. Stand-ins and
+  Replace prefer a sibling (Replace puts the one easiest on a limited joint first), the rotation's pool
+  swap does too, and the exercise page shows them as chips. Single-limb versions are never members.
+  Grips differ in joints.ts where the joint does, and families.test.ts holds every family to that.
 - Sometimes: `sometimes` in `exerciseSettings` is for a hard exercise the user wants to do now and then
   (src/lib/coach/sometimes.ts). `avoid` wins if a row has both. It goes by the date last done, not the
   rotation's window, so skipping it never makes it drop out. From 21 days after it was last done, or if

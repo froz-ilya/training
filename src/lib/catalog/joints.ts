@@ -5,6 +5,11 @@ import type { Exercise, Joint, Muscle } from '../types';
  * most and asks for care on the rest. These are general starting values, not advice, and the user
  * can move any exercise on a limitation. This table lives apart from the catalogue and from anything
  * stored, so it can change freely. src/lib/catalog/joints.test.ts keeps it in step with the catalogue.
+ *
+ * Grips of one movement (src/lib/catalog/families.ts) differ where the joint does: a neutral, close or
+ * V grip loads the shoulder no more than a wide or overhand one, palms up loads the elbow and the
+ * wrist at least as much as palms down, and a machine and its plate-loaded version rate alike.
+ * src/lib/catalog/families.test.ts holds every family to that.
  */
 
 export const JOINTS: Joint[] = ['shoulder', 'elbow', 'wrist', 'knee', 'lowerBack', 'hip', 'neck'];

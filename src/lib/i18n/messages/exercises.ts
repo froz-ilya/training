@@ -85,6 +85,7 @@ export const en = {
   'exercises.grip.narrow': 'Narrow stance',
   'exercises.grip.machine': 'Machine',
   'exercises.grip.plateLoaded': 'Plate-loaded',
+  'exercises.grip.floor': 'From the floor',
   'exercises.grip.note': 'Same movement, another grip or machine. Each keeps its own numbers.',
 } as const;
 
@@ -172,6 +173,7 @@ export const de: Translation<typeof en> = {
   'exercises.grip.narrow': 'Enger Stand',
   'exercises.grip.machine': 'Maschine',
   'exercises.grip.plateLoaded': 'Hammer-Gerät',
+  'exercises.grip.floor': 'Vom Boden',
   'exercises.grip.note': 'Gleiche Bewegung, anderer Griff oder ein anderes Gerät. Jede hat ihre eigenen Werte.',
 };
 
@@ -259,5 +261,6 @@ export const ru: RuTranslation<typeof en> = {
   'exercises.grip.narrow': 'Узкая постановка',
   'exercises.grip.machine': 'Тренажёр',
   'exercises.grip.plateLoaded': 'Хаммер',
+  'exercises.grip.floor': 'С пола',
   'exercises.grip.note': 'То же движение, другой хват или тренажёр. У каждого свои результаты.',
 };

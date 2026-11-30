@@ -18,7 +18,7 @@ import { compareExercise, pairSets, type ExerciseComparison } from './compare';
 import { priorWork, type WorkoutRow } from './fatigue';
 import { weekSets, type FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
-import { activeOn, limitEffect, limitState, NO_LIMITS, painHint, unsuggested, type LimitEffect, type LimitState } from './limits';
+import { activeOn, limitEffect, limitState, NO_LIMITS, notOffered, painHint, type LimitEffect, type LimitState } from './limits';
 import type { PairingReason } from './pairing';
 import { pausedRotation, planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
 import { coachGoals } from './mode';
@@ -450,8 +450,8 @@ function gearAt(stored: Stored, exercises: Map<string, Exercise>, sets: WorkoutS
 const notWanted = (stored: Stored, gear: GymGear) => new Set([...avoidedIds(stored.settings), ...gear.no]);
 
 /**
- * What the coach doesn't suggest today: avoided, missing at the gym, paused by a limitation, or
- * waiting after one. `gym`: the gym of the workout asking, else the one the user trains at now.
+ * What the coach doesn't suggest today: avoided, missing at the gym, paused by a limitation, waiting
+ * after one, or medium stress a pause doesn't offer (limits.ts, `notOffered()`). `gym`: the gym of the workout asking, else the one the user trains at now.
  */
 async function loadUnsuggested(
   exercises: Map<string, Exercise>,
@@ -461,7 +461,7 @@ async function loadUnsuggested(
   const today = toISODate();
   const gear = gearAt(stored, exercises, sets, workouts, today, gym);
   const joints = [...new Set(activeOn(stored.limitations, today).map((l) => l.joint))];
-  return { avoid: unsuggested(notWanted(stored, gear), limitsToday(stored, exercises, today, sets, notes)), gear, sets, workouts, joints };
+  return { avoid: notOffered(notWanted(stored, gear), limitsToday(stored, exercises, today, sets, notes)), gear, sets, workouts, joints };
 }
 
 /** The ids of what the coach doesn't suggest today, for lists of similar exercises. */
@@ -786,7 +786,7 @@ export async function loadProgress(): Promise<ProgressData> {
   });
   const load = bodyLoad(work.filter(isMeasured), [...workouts.values()].map((w) => w.date), exercises, today);
   const limits = limitsToday(stored, exercises, today, sets, notes);
-  const avoid = unsuggested(notWanted(stored, gearAt(stored, exercises, sets, workouts, today)), limits);
+  const avoid = notOffered(notWanted(stored, gearAt(stored, exercises, sets, workouts, today)), limits);
   return {
     views,
     bests: allBests.slice(0, BESTS_SHOWN),

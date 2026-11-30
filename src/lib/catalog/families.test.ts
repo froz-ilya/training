@@ -64,8 +64,8 @@ describe('joint stress by grip', () => {
       f.members.flatMap((x) => (a.includes(x.grip) ? f.members.filter((y) => b.includes(y.grip)).map((y) => [x.exerciseId, y.exerciseId] as const) : [])),
     );
 
-  it('a neutral, close or V grip loads the shoulder no more than a wide or overhand one', () => {
-    const found = pairs(['neutral', 'close', 'vBar'], ['wide', 'overhand']);
+  it('a neutral, close or V grip, or a press from the floor, loads the shoulder no more than a wide or overhand one', () => {
+    const found = pairs(['neutral', 'close', 'vBar', 'floor'], ['wide', 'overhand']);
     expect(found.length).toBeGreaterThan(0);
     for (const [easy, wide] of found) expect(rank(easy, 'shoulder'), `${easy} vs ${wide}`).toBeLessThanOrEqual(rank(wide, 'shoulder'));
   });

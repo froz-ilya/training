@@ -125,7 +125,8 @@ function rankStandIns(
 
 /**
  * `ids` with each avoided exercise swapped for its stand-in, or gone when it has none. `causes` says
- * which of them a limitation took out, and why.
+ * which of them a limitation took out, and why. `noNew`: what may stay where it is but never stands
+ * in, like medium stress under a pause the user didn't switch on (limits.ts); `avoid` by default.
  */
 export function replaceAvoided(
   ids: string[],
@@ -134,12 +135,13 @@ export function replaceAvoided(
   done: string[],
   causes: ReadonlyMap<string, StandInCause> = new Map(),
   maybe: ReadonlySet<string> = new Set(),
+  noNew: ReadonlySet<string> = avoid,
 ): { exerciseIds: string[]; standIns: StandIn[] } {
   const taken = new Set(ids.filter((id) => !avoid.has(id)));
   const standIns: StandIn[] = [];
   const exerciseIds = ids.flatMap((id) => {
     if (!avoid.has(id)) return [id];
-    const standIn = findStandIn(exercises.get(id)!, exercises, avoid, taken, done, causes.get(id), maybe);
+    const standIn = findStandIn(exercises.get(id)!, exercises, noNew, taken, done, causes.get(id), maybe);
     if (!standIn) return [];
     taken.add(standIn.exerciseId);
     standIns.push(standIn);

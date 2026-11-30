@@ -27,9 +27,10 @@ export type Grip =
   | 'cable'
   | 'narrow'
   | 'machine'
-  | 'plateLoaded';
+  | 'plateLoaded'
+  | 'floor';
 
-export const GRIPS: Grip[] = ['wide', 'close', 'neutral', 'underhand', 'overhand', 'vBar', 'bar', 'ez', 'hammer', 'rope', 'dumbbell', 'cable', 'narrow', 'machine', 'plateLoaded'];
+export const GRIPS: Grip[] = ['wide', 'close', 'neutral', 'underhand', 'overhand', 'vBar', 'bar', 'ez', 'hammer', 'rope', 'dumbbell', 'cable', 'narrow', 'machine', 'plateLoaded', 'floor'];
 
 export interface Family {
   id: string;
@@ -68,6 +69,16 @@ export const FAMILIES: Family[] = [
   family('barbell-row', [
     ['barbell-row', 'overhand'],
     ['underhand-barbell-row', 'underhand'],
+  ]),
+  // A neutral grip and a floor press keep the shoulder out of the end of the range.
+  family('dumbbell-press', [
+    ['dumbbell-bench-press', 'overhand'],
+    ['neutral-grip-dumbbell-press', 'neutral'],
+    ['dumbbell-floor-press', 'floor'],
+  ]),
+  family('barbell-press', [
+    ['barbell-bench-press', 'overhand'],
+    ['barbell-floor-press', 'floor'],
   ]),
   family('chest-press', [
     ['machine-chest-press', 'machine'],

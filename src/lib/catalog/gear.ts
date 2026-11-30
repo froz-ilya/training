@@ -57,15 +57,18 @@ const NEEDS: [GearId[], string[]][] = [
   [['barbell', 'flat-bench'], ['barbell-bench-press', 'close-grip-bench-press', 'skull-crusher', 'hip-thrust']],
   [['barbell', 'adjustable-bench'], ['incline-barbell-press']],
   [['barbell', 'decline-bench'], ['decline-barbell-press']],
-  [['barbell', 'squat-rack'], ['barbell-squat', 'front-squat', 'overhead-press', 'inverted-row']],
+  // A floor press starts from the rack's safeties set low, since the bar can't be pulled off the floor.
+  [['barbell', 'squat-rack'], ['barbell-squat', 'front-squat', 'overhead-press', 'inverted-row', 'barbell-floor-press']],
   [['barbell', 'preacher-bench'], ['preacher-curl']],
   [['barbell'], ['barbell-row', 't-bar-row', 'underhand-barbell-row', 'deadlift', 'romanian-deadlift', 'upright-row', 'barbell-curl', 'ez-bar-curl', 'clean-and-press', 'plate-front-raise']],
 
-  [['dumbbells', 'flat-bench'], ['dumbbell-bench-press', 'dumbbell-fly', 'dumbbell-row', 'bulgarian-split-squat', 'step-up']],
+  [['dumbbells', 'flat-bench'], ['dumbbell-bench-press', 'neutral-grip-dumbbell-press', 'dumbbell-fly', 'dumbbell-row', 'bulgarian-split-squat', 'step-up']],
   [['dumbbells', 'adjustable-bench'], ['incline-dumbbell-press', 'incline-dumbbell-fly', 'dumbbell-shoulder-press', 'incline-dumbbell-curl']],
   [
     ['dumbbells'],
     [
+      // On the floor, so no bench.
+      'dumbbell-floor-press',
       'shrug',
       'plie-squat',
       'goblet-squat',

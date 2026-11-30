@@ -210,7 +210,14 @@ migration that is tested.
   per exercise); src/lib/coach/limits.ts works out the rest. src/lib/catalog/joints.ts rates each
   catalogue exercise's stress per joint: general starting values, never advice. A pause pauses high
   stress on its joint and asks for care on medium; careful asks for care on both. Paused counts as
-  avoided, and its stand-in puts less stress on that joint first. Careful never adds weight; reps
+  avoided, and its stand-in puts less stress on that joint first. Under a pause, medium stress stays
+  careful where it already is in the plan, but nothing brings it in (a stand-in, Replace, a Focus pick,
+  Sometimes, grip chips, `notOffered()`) unless the user chose careful or allowed for it on the
+  limitation; the sheet lists those as replacements to switch on. So a medium exercise never brings a
+  paused day back by itself, and a region whose only work left is medium the user neither does nor
+  switched on reads as paused. Chest work is never low on the shoulder: full-range presses, dips, flyes
+  and push-ups are high, and only presses that stop short of the end of the range (neutral grip, floor)
+  are medium. A user's own chest exercise reads as high. Careful never adds weight; reps
   climb to the top of the range at most. A paused exercise added by hand gets the same care. A region
   with nothing left to train it is paused: its goal reads as ignore, and the body map shows it paused,
   never short. The rotation skips a type when half or more of its latest workout's work sets are

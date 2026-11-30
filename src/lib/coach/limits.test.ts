@@ -23,6 +23,8 @@ import {
   regionsPausedBy,
   ruleChoice,
   SHOULDER_RETURN_SESSIONS,
+  notOffered,
+  offerPreview,
   shoulderWaiting,
   unsuggested,
   withChoice,
@@ -30,7 +32,7 @@ import {
   type LimitState,
 } from './limits';
 import { nextKey, overdueKey, planNextType, type RotationWorkout } from './next';
-import { findStandIn } from './standIn';
+import { findStandIn, replacementOptions } from './standIn';
 import type { Session } from './strength';
 import { suggestSets } from './suggest';
 
@@ -55,6 +57,18 @@ const on = (daysAgo: number, exerciseIds: string[], sets = 3): RotationWorkout =
 const shoulderPause: Limitation = { id: 'l1', joint: 'shoulder', level: 'pause', from: daysBefore(14) };
 const shoulderCareful: Limitation = { id: 'l2', joint: 'shoulder', level: 'careful', from: daysBefore(14) };
 const kneePause: Limitation = { id: 'l3', joint: 'knee', level: 'pause', from: daysBefore(14) };
+/** A pause where the user switched on every medium exercise for the joint, so any of them may stand in. */
+const offerMedium = (limitation: Limitation): Limitation => ({
+  ...limitation,
+  exercises: Object.fromEntries(CATALOG.filter((e) => stressOn(e, limitation.joint) === 'medium').map((e) => [e.id, 'careful' as const])),
+});
+/** Presses that keep out of the range where the shoulder is loaded most: medium on it, never high. */
+const SHORT_RANGE = ['neutral-grip-dumbbell-press', 'dumbbell-floor-press', 'barbell-floor-press'];
+/** A shoulder pause where the user switched on two gentle presses. */
+const offerTwo: Limitation = { ...shoulderPause, exercises: { 'neutral-grip-dumbbell-press': 'careful', 'dumbbell-floor-press': 'careful' } };
+/** All three switched on. */
+const offerShortRange: Limitation = { ...shoulderPause, exercises: Object.fromEntries(SHORT_RANGE.map((id) => [id, 'careful' as const])) };
+const doneSets = (ids: string[]): DoneSet[] => ids.map((exerciseId) => ({ workoutId: 'w', date: daysBefore(20), exerciseId }));
 
 /** Chest and shoulders, where most of the work loads the shoulder hard and has nothing to stand in. */
 const PUSH = ['barbell-bench-press', 'pec-deck', 'overhead-press', 'lateral-raise', 'cable-crossover'];
@@ -114,11 +128,16 @@ describe('limitEffect', () => {
 });
 
 describe('paused regions', () => {
-  it('pause where nothing that’s mainly for them is left: chest and the front and side delts for a shoulder', () => {
+  it('pause where nothing that’s mainly for them is left: chest and the delts for a shoulder', () => {
     const { regions, paused } = state([shoulderPause]);
-    expect([...regions].sort()).toEqual(['chest', 'frontDelts', 'sideDelts']);
+    expect([...regions].sort()).toEqual(['chest', 'frontDelts', 'rearDelts', 'sideDelts']);
     expect(paused.get('lateral-raise')).toBe('shoulder');
-    expect(regions.has('rearDelts')).toBe(false);
+    // Rear-delt work is medium: a pause doesn't bring it in, so they pause too, unless the user does it.
+    expect(regions.has('rearDelts')).toBe(true);
+    expect(limitState([shoulderPause], exercises, TODAY, doneSets(['face-pull'])).regions.has('rearDelts')).toBe(false);
+    expect(state([offerMedium(shoulderPause)]).regions.has('rearDelts')).toBe(false);
+    // The gentle presses train the chest again once switched on.
+    expect(state([offerTwo]).regions.has('chest')).toBe(false);
   });
 
   it('take a user’s own chest exercise along', () => {
@@ -169,7 +188,7 @@ describe('stand-ins for a paused exercise', () => {
   const legsNext = () => [20, 18, 16, 14, 12, 10].map((daysAgo, i) => on(daysAgo, i % 2 ? BACK : LEGS));
 
   it('act as avoided in the plan, with the joint on the stand-in', () => {
-    const next = planNextType(legsNext(), exercises, pace, {}, {}, new Set(), new Set(), state([kneePause]))!;
+    const next = planNextType(legsNext(), exercises, pace, {}, {}, new Set(), new Set(), state([offerMedium(kneePause)]))!;
     expect(next.key).toBe('legs');
     for (const id of next.exerciseIds) expect(stressOn(get(id), 'knee')).not.toBe('high');
     expect(next.standIns.map((s) => [s.instead, s.joint])).toEqual([
@@ -182,7 +201,7 @@ describe('stand-ins for a paused exercise', () => {
   });
 
   it('work alongside the user’s own avoided exercises, which get no joint', () => {
-    const next = planNextType(legsNext(), exercises, pace, {}, {}, new Set(['lying-leg-curl']), new Set(), state([kneePause]))!;
+    const next = planNextType(legsNext(), exercises, pace, {}, {}, new Set(['lying-leg-curl']), new Set(), state([offerMedium(kneePause)]))!;
     expect(next.exerciseIds).not.toContain('lying-leg-curl');
     const byInstead = new Map(next.standIns.map((s) => [s.instead, s]));
     if (byInstead.has('lying-leg-curl')) expect(byInstead.get('lying-leg-curl')!.joint).toBeUndefined();
@@ -274,7 +293,121 @@ describe('a type a limitation mostly pauses', () => {
 
   it('stays in the rotation when stand-ins cover most of it', () => {
     const history = [20, 18, 16, 14, 12, 10].map((daysAgo, i) => on(daysAgo, i % 2 ? BACK : LEGS));
-    expect(planNextType(history, exercises, pace, {}, {}, new Set(), new Set(), state([kneePause]))!.pausedTypes).toEqual([]);
+    expect(planNextType(history, exercises, pace, {}, {}, new Set(), new Set(), state([offerMedium(kneePause)]))!.pausedTypes).toEqual([]);
+  });
+});
+
+describe('medium stress under a pause', () => {
+  const standIn = (limitation: Limitation, id: string, done: string[] = []) =>
+    findStandIn(get(id), exercises, notOffered(new Set(), state([limitation])), new Set(), done, { joint: 'shoulder' })?.exerciseId;
+
+  it('stays careful where it is, but isn’t offered until the user switches it on', () => {
+    for (const id of SHORT_RANGE) {
+      expect(stressOn(get(id), 'shoulder'), id).toBe('medium');
+      expect(limitEffect(get(id), [shoulderPause]), id).toEqual({ state: 'careful', joint: 'shoulder', why: 'rule' });
+      expect(limitEffect(get(id), [shoulderCareful]), id).toEqual({ state: 'careful', joint: 'shoulder', why: 'rule' });
+    }
+    const limits = state([shoulderPause]);
+    expect([...SHORT_RANGE, 'lat-pulldown'].filter((id) => !limits.unoffered.has(id))).toEqual([]);
+    expect(limits.paused.has('lat-pulldown')).toBe(false);
+    const two = state([offerTwo]);
+    expect(SHORT_RANGE.filter((id) => two.unoffered.has(id))).toEqual(['barbell-floor-press']);
+    expect(two.careful.get('dumbbell-floor-press')).toBe('shoulder');
+    // A careful limitation, or none, holds nothing back.
+    expect(state([shoulderCareful]).unoffered.size).toBe(0);
+    expect(NO_LIMITS.unoffered.size).toBe(0);
+  });
+
+  it('never stands in by itself: a paused chest press has nothing then', () => {
+    for (const id of ['barbell-bench-press', 'dumbbell-bench-press', 'machine-chest-press', 'incline-dumbbell-press']) expect(standIn(shoulderPause, id), id).toBeUndefined();
+  });
+
+  it('stands in once switched on, the same family first', () => {
+    expect(standIn(offerShortRange, 'barbell-bench-press')).toBe('barbell-floor-press');
+    expect(SHORT_RANGE.slice(0, 2)).toContain(standIn(offerShortRange, 'dumbbell-bench-press'));
+    // Less stress on the joint wins over what the user has done.
+    expect(standIn(offerShortRange, 'barbell-bench-press', ['machine-chest-press', 'dumbbell-floor-press'])).toBe('dumbbell-floor-press');
+    // Only what's switched on.
+    expect(SHORT_RANGE.slice(0, 2)).toContain(standIn(offerTwo, 'barbell-bench-press'));
+    // Nothing like a fly or a dip spares the shoulder.
+    for (const id of ['pec-deck', 'dips']) expect(standIn(offerShortRange, id), id).toBeUndefined();
+  });
+
+  it('isn’t offered as a replacement until switched on', () => {
+    const options = (limitation: Limitation) =>
+      replacementOptions(get('barbell-bench-press'), exercises, notOffered(new Set(), state([limitation])), new Set(), [], 20).map((o) => o.exercise.id);
+    expect(options(shoulderPause).filter((id) => SHORT_RANGE.includes(id))).toEqual([]);
+    expect(options(offerTwo).filter((id) => SHORT_RANGE.includes(id)).sort()).toEqual(['dumbbell-floor-press', 'neutral-grip-dumbbell-press']);
+  });
+
+  const chestDays = (day: string[]) => [20, 18, 16, 14, 12, 10].map((daysAgo, i) => on(daysAgo, i % 2 ? LEGS : day));
+
+  it('keeps a chest day paused with nothing switched on', () => {
+    const next = planNextType(chestDays(['barbell-bench-press', 'dumbbell-bench-press', 'cable-pushdown']), exercises, pace, {}, {}, new Set(), new Set(), state([shoulderPause]))!;
+    expect(next.key).toBe('legs');
+    expect(next.pausedTypes).toEqual([{ key: 'chest', joint: 'shoulder' }]);
+  });
+
+  it('brings a chest day back with the two switched on, first and careful', () => {
+    const limits = state([offerTwo]);
+    const next = planNextType(chestDays(['barbell-bench-press', 'dumbbell-bench-press', 'cable-pushdown']), exercises, pace, {}, {}, new Set(), new Set(), limits)!;
+    expect(next.key).toBe('chest');
+    expect(next.pausedTypes).toEqual([]);
+    expect(next.exerciseIds.slice(0, 2).sort()).toEqual(['dumbbell-floor-press', 'neutral-grip-dumbbell-press']);
+    expect(next.standIns.map((s) => [s.instead, s.joint])).toEqual([
+      ['barbell-bench-press', 'shoulder'],
+      ['dumbbell-bench-press', 'shoulder'],
+    ]);
+    for (const id of next.exerciseIds.slice(0, 2)) expect(limits.careful.get(id), id).toBe('shoulder');
+  });
+
+  it('brings a day of machine presses back once all three are switched on', () => {
+    const limits = state([offerShortRange]);
+    const next = planNextType(chestDays(CHEST), exercises, pace, {}, {}, new Set(), new Set(), limits)!;
+    expect(next.key).toBe('chest');
+    expect(next.standIns.map((s) => s.instead)).toEqual(['barbell-bench-press', 'incline-dumbbell-press', 'machine-chest-press']);
+    for (const s of next.standIns) expect(SHORT_RANGE).toContain(s.exerciseId);
+    expect(next.exerciseIds).not.toContain('pec-deck');
+  });
+
+  it('leaves a back day its pulldowns and pull-ups, careful', () => {
+    const backDays = [20, 18, 16, 14, 12, 10].map((daysAgo, i) => on(daysAgo, i % 2 ? LEGS : ['pull-up', 'lat-pulldown', 'seated-cable-row', 'barbell-curl']));
+    const limits = state([shoulderPause]);
+    const next = planNextType(backDays, exercises, pace, {}, {}, new Set(), new Set(), limits)!;
+    expect(next.key).toBe('back');
+    expect(next.exerciseIds).toEqual(expect.arrayContaining(['pull-up', 'lat-pulldown']));
+    expect(limits.careful.get('pull-up')).toBe('shoulder');
+    expect(limits.careful.get('lat-pulldown')).toBe('shoulder');
+    expect(next.standIns).toEqual([]);
+  });
+
+  it('pauses a legs day whose only stand-ins load the knee medium, until they’re switched on', () => {
+    const days = [20, 18, 16, 14, 12, 10].map((daysAgo, i) => on(daysAgo, i % 2 ? BACK : ['barbell-squat', 'leg-press', 'leg-extension', 'lying-leg-curl']));
+    const paused = planNextType(days, exercises, pace, {}, {}, new Set(), new Set(), state([kneePause]))!;
+    expect(paused.pausedTypes).toEqual([{ key: 'legs', joint: 'knee' }]);
+    expect(state([kneePause]).regions.has('quads')).toBe(true);
+    const offered = planNextType(days, exercises, pace, {}, {}, new Set(), new Set(), state([offerMedium(kneePause)]))!;
+    expect(offered.pausedTypes).toEqual([]);
+    expect(offered.standIns.length).toBeGreaterThan(0);
+  });
+
+  it('shows on the sheet as replacements to switch on, the paused exercise’s family first', () => {
+    const done = ['barbell-bench-press', 'lat-pulldown', 'seated-cable-row'].map(get);
+    const offers = (limitation: Limitation) => offerPreview(limitation, done, exercises).map((o) => [o.exercise.id, o.offered]);
+    const off = offers(shoulderPause);
+    expect(off[0]).toEqual(['barbell-floor-press', false]);
+    expect(off).toEqual(expect.arrayContaining(SHORT_RANGE.map((id) => [id, false])));
+    // Only what could replace a paused one: the pulldown is careful, not paused, so nothing for it.
+    for (const [id] of off) expect(get(id as string).muscle, id as string).toBe('chest');
+    expect(offers(offerTwo)).toEqual(expect.arrayContaining([['neutral-grip-dumbbell-press', true], ['dumbbell-floor-press', true], ['barbell-floor-press', false]]));
+    expect(offerPreview(shoulderCareful, done, exercises)).toEqual([]);
+  });
+
+  it('counts a region as paused when only medium work nobody switched on is left', () => {
+    const later: Limitation = { ...shoulderPause, id: 'new', from: daysBefore(-10, TODAY) };
+    expect(regionsPausedBy(later, [], exercises, TODAY)).toEqual(expect.arrayContaining(['chest', 'rearDelts']));
+    expect(regionsPausedBy({ ...offerTwo, id: 'new' }, [], exercises, TODAY)).not.toContain('chest');
+    expect(regionsPausedBy(later, [], exercises, TODAY, new Set(['face-pull']))).not.toContain('rearDelts');
   });
 });
 
@@ -307,7 +440,7 @@ describe('Focus with a paused region', () => {
   });
 
   it('still adds for a region the limitation leaves alone, with nothing paused', () => {
-    const limits = state([shoulderPause]);
+    const limits = state([offerMedium(shoulderPause)]);
     const next = planNextType(history, exercises, pace, {}, { rearDelts: 'focus' }, new Set(), new Set(), limits)!;
     expect(next.focus.map((pick) => pick.region)).toEqual(['rearDelts']);
     for (const id of next.exerciseIds) expect(limits.paused.has(id)).toBe(false);
@@ -326,7 +459,7 @@ describe('Sometimes and a pause', () => {
   });
 
   it('brings it in when the user allows it on the limitation', () => {
-    const allowed = { ...kneePause, exercises: { 'bulgarian-split-squat': 'allowed' as const } };
+    const allowed = { ...kneePause, exercises: { ...offerMedium(kneePause).exercises, 'bulgarian-split-squat': 'allowed' as const } };
     const next = planNextType(history, exercises, pace, {}, {}, new Set(), new Set(['bulgarian-split-squat']), state([allowed]))!;
     expect(next.exerciseIds).toContain('bulgarian-split-squat');
   });
@@ -565,7 +698,9 @@ describe('the stored limitation', () => {
     const chest = body.regions.find((row) => row.region === 'chest')!;
     expect(chest.paused).toBe(true);
     expect(regionStatus(chest, 'focus')).toBe('paused');
-    expect(body.regions.find((row) => row.region === 'rearDelts')!.paused).toBeUndefined();
+    // Nothing done for the rear delts, and a pause brings in nothing medium the user didn't switch on.
+    expect(body.regions.find((row) => row.region === 'rearDelts')!.paused).toBe(true);
+    expect(body.regions.find((row) => row.region === 'lats')!.paused).toBeUndefined();
     for (const row of body.regions) for (const e of row.others) expect(stressOn(e, 'shoulder')).not.toBe('high');
     expect((await unsuggestedIds()).has('overhead-press')).toBe(true);
   });
@@ -588,7 +723,10 @@ describe('the limitation sheet', () => {
   it('keeps only real exceptions as the user’s choices', () => {
     const moved = withChoice(shoulderPause, get('lat-pulldown'), 'allowed');
     expect(moved).toEqual({ 'lat-pulldown': 'allowed' });
-    expect(withChoice({ ...shoulderPause, exercises: moved }, get('lat-pulldown'), 'careful')).toBeUndefined();
+    expect(withChoice({ ...shoulderPause, exercises: moved }, get('lat-pulldown'), 'pause')).toEqual({ 'lat-pulldown': 'pause' });
+    // Careful is the rule for medium stress, but chosen under a pause it also lets the exercise stand in.
+    expect(withChoice({ ...shoulderPause, exercises: moved }, get('lat-pulldown'), 'careful')).toEqual({ 'lat-pulldown': 'careful' });
+    expect(withChoice({ ...shoulderCareful, exercises: moved }, get('lat-pulldown'), 'careful')).toBeUndefined();
     const curl = withChoice(shoulderPause, get('dumbbell-curl'), 'pause');
     const preview = limitationPreview({ ...shoulderPause, exercises: curl }, done);
     // The curl doesn't load the shoulder, but the user's choice puts it on the list.

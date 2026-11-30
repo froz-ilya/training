@@ -20,7 +20,7 @@ const EXERCISES: [Difficulty, string[]][] = [
   // Balance under load: one leg does the work with nothing to steady the body.
   ['hard', ['bulgarian-split-squat', 'lunge', 'pistol-squat', 'step-up']],
 
-  // A bench or a seat holds the body still.
+  // A bench, a seat or the floor holds the body still.
   [
     'medium',
     [
@@ -29,6 +29,9 @@ const EXERCISES: [Difficulty, string[]][] = [
       'decline-barbell-press',
       'close-grip-bench-press',
       'dumbbell-bench-press',
+      'neutral-grip-dumbbell-press',
+      'dumbbell-floor-press',
+      'barbell-floor-press',
       'incline-dumbbell-press',
       'machine-chest-press',
       'plate-loaded-chest-press',

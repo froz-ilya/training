@@ -47,6 +47,21 @@ export const CATALOG: Exercise[] = [
     ...COMPOUND,
     helpers: ['triceps', 'shoulders'],
   }),
+  ex('neutral-grip-dumbbell-press', 'chest', 'dumbbell', ['Neutral-grip dumbbell press', 'Kurzhantel-Bankdrücken im Neutralgriff', 'Жим гантелей нейтральным хватом'], {
+    ...COMPOUND,
+    helpers: ['triceps', 'shoulders'],
+    aliases: ['жим гантелей лёжа нейтральным хватом', 'жим гантелей параллельным хватом', 'neutral grip dumbbell bench press', 'hammer grip dumbbell press', 'kurzhantel bankdrücken neutralgriff'],
+  }),
+  ex('dumbbell-floor-press', 'chest', 'dumbbell', ['Dumbbell floor press', 'Kurzhantel-Bodendrücken', 'Жим гантелей лёжа с пола'], {
+    ...COMPOUND,
+    helpers: ['triceps', 'shoulders'],
+    aliases: ['жим гантелей с пола', 'жим гантелей на полу', 'floor press dumbbell', 'bodendrücken kurzhantel'],
+  }),
+  ex('barbell-floor-press', 'chest', 'barbell', ['Barbell floor press', 'Bodendrücken mit Langhantel', 'Жим штанги лёжа с пола'], {
+    ...COMPOUND,
+    helpers: ['triceps', 'shoulders'],
+    aliases: ['жим штанги с пола', 'жим штанги на полу', 'жим с пола', 'floor press', 'bodendrücken'],
+  }),
   ex('incline-dumbbell-press', 'chest', 'dumbbell', ['Incline dumbbell press', 'Kurzhantel-Schrägbankdrücken', 'Жим гантелей на наклонной скамье'], {
     ...COMPOUND,
     helpers: ['triceps', 'shoulders'],

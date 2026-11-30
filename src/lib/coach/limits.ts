@@ -1,4 +1,5 @@
 import { JOINTS, jointStress, STRESS_RANK, stressedJoints, stressOn, type Stress } from '../catalog/joints';
+import { siblings } from '../catalog/families';
 import { BODY_REGIONS, regionsOf } from '../catalog/regions';
 import { daysBetween } from '../dates';
 import type { BodyRegion, Exercise, ExerciseNote, Joint, LimitChoice, Limitation } from '../types';
@@ -50,14 +51,15 @@ export function limitEffect(exercise: Pick<Exercise, 'id' | 'muscle' | 'compound
 
 /**
  * Regions with nothing left to train them: every exercise that has the region as a main one is
- * paused. Their goals pause too, and the body map shows them as paused rather than short.
+ * paused, or is one a pause won't bring in (`idle`: medium stress the user neither does nor switched
+ * on). Their goals pause too, and the body map shows them as paused rather than short.
  */
-export function pausedRegions(exercises: Iterable<Exercise>, paused: ReadonlyMap<string, Joint>): Set<BodyRegion> {
+export function pausedRegions(exercises: Iterable<Exercise>, paused: ReadonlyMap<string, Joint>, idle: ReadonlySet<string> = new Set()): Set<BodyRegion> {
   const list = [...exercises];
   return new Set(
     BODY_REGIONS.filter((region) => {
       const forIt = list.filter((e) => regionsOf(e).main.includes(region));
-      return forIt.length > 0 && forIt.every((e) => paused.has(e.id));
+      return forIt.length > 0 && forIt.every((e) => paused.has(e.id) || idle.has(e.id));
     }),
   );
 }
@@ -132,9 +134,23 @@ export interface LimitState {
   waiting: Set<string>;
   /** Regions with nothing left to train them. */
   regions: Set<BodyRegion>;
+  /**
+   * Medium stress under a pause, with no choice of the user's: careful where it already is in the
+   * plan, but never brought in as a stand-in, a replacement, a Focus pick or a Sometimes exercise.
+   */
+  unoffered: Set<string>;
 }
 
-export const NO_LIMITS: LimitState = { paused: new Map(), careful: new Map(), waiting: new Set(), regions: new Set() };
+export const NO_LIMITS: LimitState = { paused: new Map(), careful: new Map(), waiting: new Set(), regions: new Set(), unoffered: new Set() };
+
+/**
+ * Medium stress on a pause's joint stays careful in the plan, but it doesn't come in to replace or add
+ * to anything unless the user chose careful or allowed for it on that limitation: a medium exercise
+ * never brings a paused day back by itself.
+ */
+export function offeredUnder(exercise: Rated, limitation: Pick<Limitation, 'joint' | 'level' | 'exercises'>): boolean {
+  return limitation.level !== 'pause' || limitation.exercises?.[exercise.id] !== undefined || stressOn(exercise, limitation.joint) !== 'medium';
+}
 
 /** The limitations' effect on every exercise on `today`, and what waits after a shoulder pause. */
 export function limitState(
@@ -149,17 +165,29 @@ export function limitState(
   if (!active.length && !waiting.size) return NO_LIMITS;
   const paused = new Map<string, Joint>();
   const careful = new Map<string, Joint>();
+  const unoffered = new Set<string>();
   for (const exercise of exercises.values()) {
     const effect = limitEffect(exercise, active);
     if (effect?.state === 'pause') paused.set(exercise.id, effect.joint);
     else if (effect) careful.set(exercise.id, effect.joint);
+    if (effect && !active.every((l) => offeredUnder(exercise, l))) unoffered.add(exercise.id);
   }
-  return { paused, careful, waiting, regions: pausedRegions(exercises.values(), paused) };
+  const done = new Set(work.map((s) => s.exerciseId));
+  const idle = new Set([...unoffered].filter((id) => !done.has(id)));
+  return { paused, careful, waiting, regions: pausedRegions(exercises.values(), paused, idle), unoffered };
 }
 
 /** What the coach never suggests today: avoided, paused or waiting. */
 export function unsuggested(avoid: ReadonlySet<string>, limits: LimitState): Set<string> {
   return new Set([...avoid, ...limits.paused.keys(), ...limits.waiting]);
+}
+
+/**
+ * What the coach never brings in today, to replace or add to the plan: `unsuggested()` and what a
+ * pause leaves unoffered. What's already planned stays, careful.
+ */
+export function notOffered(avoid: ReadonlySet<string>, limits: LimitState): Set<string> {
+  return new Set([...unsuggested(avoid, limits), ...limits.unoffered]);
 }
 
 /** How far back the pain hint looks, and how long a dismissed hint stays away. */
@@ -230,7 +258,10 @@ export function withChoice(
   choice: LimitChoice,
 ): Record<string, LimitChoice> | undefined {
   const { [exercise.id]: _, ...rest } = limitation.exercises ?? {};
-  const next = choice === ruleChoice(exercise, limitation) ? rest : { ...rest, [exercise.id]: choice };
+  // Careful on medium stress under a pause is what the rule does too, but chosen, it also lets the
+  // exercise stand in for a paused one (`offeredUnder()`), so it's kept.
+  const offers = choice === 'careful' && limitation.level === 'pause' && stressOn(exercise, limitation.joint) === 'medium';
+  const next = choice === ruleChoice(exercise, limitation) && !offers ? rest : { ...rest, [exercise.id]: choice };
   return Object.keys(next).length ? next : undefined;
 }
 
@@ -261,23 +292,64 @@ export function limitationPreview<E extends Rated>(limitation: Pick<Limitation, 
 /**
  * Regions this limitation would leave with nothing to train them, on top of what the `others` active
  * on `date` already pause. The limitation is read as active, so a later start shows what it will do.
+ * `done`: the exercises the user does, which stay in the plan careful even when a pause won't bring
+ * them in.
  */
 export function regionsPausedBy(
   limitation: Limitation,
   others: Limitation[],
   exercises: Map<string, Exercise>,
   date: string,
+  done: ReadonlySet<string> = new Set(),
 ): BodyRegion[] {
   const rest = activeOn(others.filter((l) => l.id !== limitation.id), date);
   const pausedWith = (list: Limitation[]) => {
     const paused = new Map<string, Joint>();
+    const idle = new Set<string>();
     for (const exercise of exercises.values()) {
       const effect = limitEffect(exercise, list);
       if (effect?.state === 'pause') paused.set(exercise.id, effect.joint);
+      else if (effect && !done.has(exercise.id) && !list.every((l) => offeredUnder(exercise, l))) idle.add(exercise.id);
     }
-    return pausedRegions(exercises.values(), paused);
+    return pausedRegions(exercises.values(), paused, idle);
   };
   const before = pausedWith(rest);
   const after = pausedWith([...rest, { ...limitation, from: date, until: undefined }]);
   return BODY_REGIONS.filter((region) => after.has(region) && !before.has(region));
+}
+
+/** An exercise a pause could offer in place of a paused one, if the user switches it on. */
+export interface OfferItem<E extends Exercise = Exercise> {
+  exercise: E;
+  /** The user chose careful or allowed for it, so it may stand in. */
+  offered: boolean;
+}
+
+/**
+ * For a pause: the medium-stress exercises that could stand in for what it pauses among `done` (same
+ * muscle, kind of lift and load, and they train its first main region), the paused exercise's family
+ * first. They aren't offered unless the user switches them on, which keeps them careful.
+ */
+export function offerPreview<E extends Exercise>(limitation: Pick<Limitation, 'joint' | 'level' | 'exercises'>, done: E[], exercises: Map<string, E>): OfferItem<E>[] {
+  if (limitation.level !== 'pause') return [];
+  const found = new Map<string, E>();
+  for (const out of done) {
+    if (choiceOf(out, limitation) !== 'pause') continue;
+    const main = regionsOf(out).main[0];
+    if (!main) continue;
+    const fits = (e: E) =>
+      e.id !== out.id &&
+      e.muscle === out.muscle &&
+      e.compound === out.compound &&
+      e.load === out.load &&
+      stressOn(e, limitation.joint) === 'medium' &&
+      regionsOf(e).main.includes(main);
+    const family = siblings(out.id);
+    const list = [...exercises.values()].filter(fits).sort((a, b) => Number(family.includes(b.id)) - Number(family.includes(a.id)));
+    for (const e of list) if (!found.has(e.id)) found.set(e.id, e);
+  }
+  return [...found.values()].map((exercise) => {
+    const choice = limitation.exercises?.[exercise.id];
+    return { exercise, offered: choice === 'careful' || choice === 'allowed' };
+  });
 }

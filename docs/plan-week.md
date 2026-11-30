@@ -129,14 +129,18 @@ A joint not listed is `low` (`stressOn()` reads it so). A user's own exercise go
 fallback with a compound and an isolation entry per muscle, as `regionsOf()` does (compound
 shoulders work: shoulder medium; legs compound: knee medium; and so on). It rates one high only for
 chest work on the shoulder: all chest work is pressing or flying.
-**All chest work is high on the shoulder:** every chest press whatever the kit (barbell, dumbbell,
-machine, plate-loaded, incline, decline), every push-up, dips and the dip machine, close-grip presses,
-burpees and every fly, crossover and pec deck. A machine guides the path but the upper arm goes back
-under load the same way, so a shoulder pause stops chest training: the chest region pauses and a
-chest day pauses in the rotation, rather than turning into a day of machine presses.
+**Chest work is never low on the shoulder:** every full-range chest press whatever the kit (barbell,
+dumbbell, machine, plate-loaded, incline, decline), every push-up, dips and the dip machine,
+close-grip presses, burpees and every fly, crossover and pec deck are high. A machine guides the path
+but the upper arm goes back under load the same way. Only presses that stop short of the end of the
+range, the neutral-grip dumbbell press and the dumbbell and barbell floor presses, are medium. Since a
+pause never brings in medium stress the user didn't switch on (below), a shoulder pause still stops
+chest training: the chest region pauses and a chest day pauses in the rotation, rather than turning
+into a day of machine presses. Switched on, the gentle presses stand in, careful, their family first.
 src/lib/catalog/joints.test.ts: every catalogue id appears exactly once and nothing else is listed;
 every compound has at least one entry; each joint has exercises above low; anything that works the
-chest, as its main muscle or as a helper, is high on the shoulder, so a new press can't come in lower. Phase 3 refines the grips in it.
+chest, as its main muscle or as a helper, is at least medium on the shoulder, and high unless it's one
+of the short-range presses, so a new press can't come in lower by accident. Phase 3 refines the grips in it.
 
 ### Rules (src/lib/coach/limits.ts, new)
 
@@ -150,7 +154,15 @@ export function limitEffect(exercise: Exercise, active: Limitation[]): LimitEffe
 | `pause` | pause | careful | — |
 | `careful` | careful | careful | — |
 
-A user choice in `exercises` wins (`'allowed'` gives null). With several active limitations the
+A user choice in `exercises` wins (`'allowed'` gives null).
+
+**Medium under a pause isn't offered.** It stays careful where it already is in the plan, but nothing
+brings it in, as a stand-in, a Replace option, a Focus pick, a due Sometimes exercise or a grip chip,
+unless the user chose careful or allowed for it on that limitation (`offeredUnder()`; the state's
+`unoffered`, `notOffered()` = unsuggested plus those). `withChoice()` keeps an explicit careful on
+medium under a pause for that reason. A region whose only work left is paused or unoffered medium the
+user doesn't do reads as paused. The sheet lists, for each paused exercise the user does, the medium
+ones that could stand in (`offerPreview()`), family first, each off until switched on. With several active limitations the
 strongest effect wins, pause over careful; the reason names its joint.
 
 - **One day's state.** `limitState(limitations, exercises, today, work, notes)` gives `paused` and

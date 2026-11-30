@@ -2,7 +2,7 @@
   import Sheet from '../Sheet.svelte';
   import { JOINTS } from '../../lib/catalog/joints';
   import { loadLimitations, type LimitationsData } from '../../lib/coach/data';
-  import { isActiveOn, limitationPreview, regionsPausedBy, withChoice, type PreviewItem } from '../../lib/coach/limits';
+  import { isActiveOn, limitationPreview, offerPreview, regionsPausedBy, withChoice, type PreviewItem } from '../../lib/coach/limits';
   import { toISODate } from '../../lib/dates';
   import { nameOf } from '../../lib/exercises.svelte';
   import { fmtNumber, t } from '../../lib/i18n.svelte';
@@ -68,7 +68,9 @@
   const badDates = $derived(!!until && until < (from || today));
   const items = $derived(data ? limitationPreview(draft, data.done) : []);
   const groups = $derived(CHOICES.map((choice) => ({ choice, items: items.filter((item) => item.choice === choice) })));
-  const paused = $derived(data && level === 'pause' ? regionsPausedBy(draft, data.all, data.exercises, today) : []);
+  // Medium-stress exercises that could take a paused one's place, off until the user switches them on.
+  const offers = $derived(data ? offerPreview(draft, data.done, data.exercises) : []);
+  const paused = $derived(data && level === 'pause' ? regionsPausedBy(draft, data.all, data.exercises, today, new Set(data.done.map((e) => e.id))) : []);
   const focusPaused = $derived(paused.filter((region) => settings.regionGoals[region] === 'focus'));
   const regionNames = (list: typeof paused) => list.map((region) => t(`exercises.region.${region}`)).join(', ');
   const focusLine = $derived(
@@ -92,6 +94,15 @@
 
   function choose(exercise: Exercise, choice: LimitChoice) {
     choices = withChoice({ joint, level, exercises: choices }, exercise, choice);
+  }
+
+  function offer(exercise: Exercise, on: boolean) {
+    if (on) {
+      choices = withChoice({ joint, level, exercises: choices }, exercise, 'careful');
+      return;
+    }
+    const { [exercise.id]: _, ...rest } = choices ?? {};
+    choices = Object.keys(rest).length ? rest : undefined;
   }
 
   function why(item: PreviewItem): string {
@@ -216,6 +227,29 @@
                 {/each}
               </div>
             {/each}
+            {#if offers.length}
+              <div class="group">
+                <div class="group-title offer"><i class="dot"></i>{t('limits.offer.title')} <span class="muted count">{fmtNumber(offers.length)}</span></div>
+                <p class="muted small empty-line">{t('limits.offer.hint')}</p>
+                {#each offers as item (item.exercise.id)}
+                  <div class="item">
+                    <span class="item-text">
+                      <span class="item-name">{nameOf(item.exercise)}</span>
+                      <span class="muted small">{t('limits.stress.medium')}</span>
+                    </span>
+                    <select
+                      class="choice"
+                      aria-label={t('limits.offer.label', { name: nameOf(item.exercise) })}
+                      value={item.offered ? 'on' : 'off'}
+                      onchange={(e) => offer(item.exercise, e.currentTarget.value === 'on')}
+                    >
+                      <option value="off">{t('limits.offer.off')}</option>
+                      <option value="on">{t('limits.offer.on')}</option>
+                    </select>
+                  </div>
+                {/each}
+              </div>
+            {/if}
           </div>
         {:else}
           <p class="muted small">{t('limits.preview.none')}</p>
@@ -382,6 +416,9 @@
   }
   .group-title.allowed {
     color: var(--good);
+  }
+  .group-title.offer {
+    color: var(--text-2);
   }
   .empty-line {
     margin: 0;

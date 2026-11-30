@@ -27,8 +27,15 @@ const EXERCISES: [JointStress, string[]][] = [
   // The upper arm goes behind the body under the heaviest loads the shoulder takes; a bar fixes the wrists.
   [{ shoulder: 'high', elbow: 'medium', wrist: 'medium' }, ['barbell-bench-press', 'incline-barbell-press', 'decline-barbell-press']],
   [{ shoulder: 'high', elbow: 'medium' }, ['dumbbell-bench-press', 'incline-dumbbell-press']],
+  // Two presses that keep out of the range where the shoulder is loaded most, so they're medium, never
+  // low: still a press with the front of the shoulder under load. Palms facing each other let the
+  // elbows stay in at about 45°, so the upper arm doesn't flare out and back. From the floor, the
+  // upper arms stop on the floor before they go behind the body; the bar still fixes the wrists.
+  [{ shoulder: 'medium', elbow: 'medium' }, ['neutral-grip-dumbbell-press', 'dumbbell-floor-press']],
+  [{ shoulder: 'medium', elbow: 'medium', wrist: 'medium' }, ['barbell-floor-press']],
   // A machine guides the path, but the upper arm still goes back under the load the same way, so a
-  // sore shoulder feels it just as much. Every chest press is high on the shoulder, whatever the kit.
+  // sore shoulder feels it just as much. Every full-range chest press is high on the shoulder, whatever
+  // the kit.
   [{ shoulder: 'high', elbow: 'low' }, ['machine-chest-press', 'plate-loaded-chest-press', 'plate-loaded-incline-press']],
   // The arm opens wide with the weight far from the shoulder.
   [{ shoulder: 'high', elbow: 'low' }, ['pec-deck', 'dumbbell-fly', 'incline-dumbbell-fly', 'cable-crossover']],
@@ -151,7 +158,8 @@ export const DUPLICATE_JOINT_IDS = EXERCISES.flatMap(([, ids]) => ids).filter((i
 
 /** A user's own exercise has only a muscle and `compound` to go by, so this is the usual way of training it. */
 const BY_MUSCLE: Record<Muscle, { compound: JointStress; isolation: JointStress }> = {
-  // Chest work is pressing or flying, both high on the shoulder, so a shoulder pause stops it all.
+  // Chest work is mostly full-range pressing or flying, both high on the shoulder, so a shoulder pause
+  // stops a user's own chest exercise: the app can't tell a floor press from a bench press by its name.
   chest: { compound: { shoulder: 'high', elbow: 'medium' }, isolation: { shoulder: 'high' } },
   back: { compound: { shoulder: 'medium', elbow: 'low', lowerBack: 'medium' }, isolation: { shoulder: 'low' } },
   shoulders: { compound: { shoulder: 'medium', elbow: 'medium' }, isolation: { shoulder: 'medium' } },

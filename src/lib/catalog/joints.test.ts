@@ -38,11 +38,25 @@ describe('joint stress', () => {
     for (const id of high) expect(stressOn(of(id), 'shoulder'), id).toBe('high');
   });
 
-  it('puts all chest work high on the shoulder: every press, push-up, dip and fly, whatever the kit', () => {
-    // Anything the chest works in, as its main muscle or as a helper, is a press, a dip or a fly.
-    const chestWork = CATALOG.filter((e) => e.muscle === 'chest' || regionsOf(e).main.includes('chest') || regionsOf(e).helpers.includes('chest'));
+  // Anything the chest works in, as its main muscle or as a helper, is a press, a dip or a fly.
+  const chestWork = CATALOG.filter((e) => e.muscle === 'chest' || regionsOf(e).main.includes('chest') || regionsOf(e).helpers.includes('chest'));
+  /** Presses that keep out of the range where the shoulder is loaded most. */
+  const SHORT_RANGE = ['neutral-grip-dumbbell-press', 'dumbbell-floor-press', 'barbell-floor-press'];
+
+  it('puts all chest work at least medium on the shoulder: never low, whatever the kit', () => {
     expect(chestWork.length).toBeGreaterThan(15);
-    for (const e of chestWork) expect(stressOn(e, 'shoulder'), e.id).toBe('high');
+    for (const e of chestWork) expect(atLeast(stressOn(e, 'shoulder'), 'medium'), e.id).toBe(true);
+  });
+
+  it('keeps every full-range press, push-up, dip and fly high on the shoulder', () => {
+    for (const e of chestWork.filter((e) => !SHORT_RANGE.includes(e.id))) expect(stressOn(e, 'shoulder'), e.id).toBe('high');
+    for (const id of ['barbell-bench-press', 'dumbbell-bench-press', 'machine-chest-press', 'plate-loaded-chest-press', 'dips', 'push-up', 'pec-deck', 'dumbbell-fly']) {
+      expect(stressOn(of(id), 'shoulder'), id).toBe('high');
+    }
+  });
+
+  it('puts a neutral-grip or floor press medium on the shoulder', () => {
+    for (const id of SHORT_RANGE) expect(stressOn(of(id), 'shoulder'), id).toBe('medium');
   });
 
   it('puts a wide grip overhead above a neutral or close one', () => {

@@ -6,7 +6,7 @@ import type { BodyRegion, Exercise, Joint, Muscle, RegionGoal } from '../types';
 import { fitWeek, muscleBudgets, SMALL, workedExercises } from './budget';
 import { applyFocus, daysLeftInWeek, focusHistoryDays, focusWeek, heldEnough, lastMainWork, maxWorkoutSets, PLANNED_SETS, trainsShortFocus, weekSets, type FocusHeld, type RegionSets } from './focus';
 import { expectedGapDays } from './frequency';
-import { goalsWithPauses, NO_LIMITS, unsuggested, type LimitState } from './limits';
+import { goalsWithPauses, NO_LIMITS, notOffered, unsuggested, type LimitState } from './limits';
 import { median } from './position';
 import { sometimesState, type SometimesPick } from './sometimes';
 import { USUAL_SETS_SESSIONS } from './suggest';
@@ -505,6 +505,7 @@ function typesPaused(
   avoid: ReadonlySet<string>,
   done: string[],
   causes: ReadonlyMap<string, StandInCause>,
+  noNew: ReadonlySet<string> = avoid,
 ): Map<string, Joint> {
   const found = new Map<string, Joint>();
   if (!paused.size) return found;
@@ -512,7 +513,7 @@ function typesPaused(
     const latest = workoutsOfType(usable, types, key, exercises).at(-1);
     if (!latest) continue;
     const ids = workedExercises(latest, exercises);
-    const covered = new Set(replaceAvoided(ids, exercises, avoid, done, causes).standIns.map((s) => s.instead));
+    const covered = new Set(replaceAvoided(ids, exercises, avoid, done, causes, new Set(), noNew).standIns.map((s) => s.instead));
     const setsOf = (id: string) => Math.max(1, latest.workSets[id] ?? 0);
     const total = ids.reduce((sum, id) => sum + setsOf(id), 0);
     const byJoint = new Map<Joint, number>();
@@ -595,7 +596,17 @@ export function pausedRotation(
   if (!usable.length || !limits.paused.size) return [];
   const types = dayTypes(usable, exercises);
   const { keys } = rotationOrder(usable, types);
-  const paused = typesPaused(usable, types, keys, exercises, limits.paused, unsuggested(avoided, limits), doneExercises(workouts, exercises), limitCauses(limits));
+  const paused = typesPaused(
+    usable,
+    types,
+    keys,
+    exercises,
+    limits.paused,
+    unsuggested(avoided, limits),
+    doneExercises(workouts, exercises),
+    limitCauses(limits),
+    notOffered(avoided, limits),
+  );
   return regularKeys(keys).flatMap((key) => {
     const joint = paused.get(key);
     return joint ? [{ key, joint, partners: partnerMuscles(workoutsOfType(usable, types, key, exercises), key, exercises) }] : [];
@@ -621,7 +632,9 @@ function planType(
   const { keys, dates } = rotationOrder(usable, types);
   const everDone = doneExercises(workouts, exercises);
   const causes = limitCauses(limits);
-  const paused = typesPaused(usable, types, keys, exercises, limits.paused, avoid, everDone, causes);
+  // What may stay in the plan but never comes in to replace or add: medium stress under a pause.
+  const noNew = new Set([...avoid, ...limits.unoffered]);
+  const paused = typesPaused(usable, types, keys, exercises, limits.paused, avoid, everDone, causes, noNew);
   const skip = new Set(paused.keys());
   const suggestedKey = pace ? overdueKey(keys, dates, pace, skip) : nextKey(keys, skip);
   const picked = pick.type && keys.includes(pick.type) ? pick.type : null;
@@ -640,12 +653,12 @@ function planType(
   // A combined day was cut short, so a full workout of the type makes the better base.
   const full = own.filter((w) => !w.combined);
   const latest = full.length ? full[full.length - 1] : own[own.length - 1];
-  const { exerciseIds: base, standIns } = replaceAvoided(latest.exerciseIds.filter((id) => exercises.has(id)), exercises, avoid, everDone, causes, maybe);
+  const { exerciseIds: base, standIns } = replaceAvoided(latest.exerciseIds.filter((id) => exercises.has(id)), exercises, avoid, everDone, causes, maybe, noNew);
   const limited = latest.exerciseIds.flatMap((id): LimitedOut[] => {
     const cause = causes.get(id);
     return cause && exercises.has(id) && !standIns.some((s) => s.instead === id) ? [{ exerciseId: id, ...cause }] : [];
   });
-  const { due, resting, lastDone } = pace ? sometimesState(workouts, exercises, sometimes, avoid, pace.today) : { due: [], resting: new Set<string>(), lastDone: new Map<string, string>() };
+  const { due, resting, lastDone } = pace ? sometimesState(workouts, exercises, sometimes, noNew, pace.today) : { due: [], resting: new Set<string>(), lastDone: new Map<string, string>() };
   const unplanned = new Set([...avoid, ...resting]);
   // The plan copies the last workout, so without this one done once would be there every time.
   const known = base.filter((id) => !resting.has(id) || id === variant);
@@ -729,7 +742,7 @@ function planType(
       size,
       min: MIN_EXERCISES,
       pool,
-      borrowable: borrowableExercises(usable, types, key, exercises).filter((id) => !unplanned.has(id)),
+      borrowable: borrowableExercises(usable, types, key, exercises).filter((id) => !unplanned.has(id) && !noNew.has(id)),
       enough: (id) => heldEnough(exercises.get(id)!, active, week),
       needed: (id) => trainsShortFocus(exercises.get(id)!, active, week),
     },
@@ -787,7 +800,7 @@ function planType(
       recent,
       older: everDone.filter((id) => !recent.includes(id)),
       usualPoints: median(scope.map((workout) => workoutPoints(workout, exercises))),
-      avoid: unplanned,
+      avoid: new Set([...unplanned, ...noNew]),
       maybe,
       due,
       lastDone,

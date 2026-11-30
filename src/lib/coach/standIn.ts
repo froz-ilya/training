@@ -1,4 +1,5 @@
 import { regionsOf } from '../catalog/regions';
+import { SINGLE_LIMB } from '../catalog/singleLimb';
 import type { Exercise, Joint } from '../types';
 import { stressRank } from './limits';
 
@@ -27,7 +28,9 @@ export interface StandInCause {
  * comes before anything new. Among those, the most shared main regions and then the latest. Among new
  * ones, the most shared, then other equipment, since it may be the equipment that's the trouble, then
  * equipment the user has used. When a limitation took the exercise out (`cause`), less stress on its
- * joint comes straight after the shared regions, both for what was done and for what's new.
+ * joint comes straight after the shared regions, both for what was done and for what's new. Its
+ * single-limb version (src/lib/catalog/singleLimb.ts), or the two-limb one it's the version of, never
+ * stands in: it's the same exercise on the same machine, with the same reason to leave it out.
  */
 export function findStandIn(
   avoided: Exercise,
@@ -38,7 +41,7 @@ export function findStandIn(
   cause?: StandInCause,
   maybe: ReadonlySet<string> = new Set(),
 ): StandIn | undefined {
-  const [first] = rankStandIns(avoided, exercises, avoid, taken, done, 'close', cause?.joint, maybe);
+  const [first] = rankStandIns(avoided, exercises, avoid, taken, done, 'close', cause?.joint, maybe, true);
   return first && { exerciseId: first.exercise.id, instead: avoided.id, fresh: first.fresh, ...cause };
 }
 
@@ -76,6 +79,7 @@ function rankStandIns(
   match: 'close' | 'region' | 'muscle',
   joint?: Joint,
   maybe: ReadonlySet<string> = new Set(),
+  notSiblings = false,
 ): { exercise: Exercise; fresh: boolean }[] {
   const { main } = regionsOf(avoided);
   const likeness = (exercise: Exercise) => regionsOf(exercise).main.filter((region) => main.includes(region)).length;
@@ -84,6 +88,7 @@ function rankStandIns(
   const unsure = (e: Exercise) => Number(maybe.has(e.id));
   const fits = (e: Exercise) =>
     e.id !== avoided.id &&
+    !(notSiblings && (SINGLE_LIMB[avoided.id] === e.id || SINGLE_LIMB[e.id] === avoided.id)) &&
     !avoid.has(e.id) &&
     !taken.has(e.id) &&
     e.muscle === avoided.muscle &&

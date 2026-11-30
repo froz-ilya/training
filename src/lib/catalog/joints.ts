@@ -39,15 +39,15 @@ const EXERCISES: [JointStress, string[]][] = [
   [{ shoulder: 'medium', elbow: 'medium', wrist: 'medium' }, ['chin-up']],
   [{ shoulder: 'low', elbow: 'medium' }, ['neutral-grip-pull-up']],
   [{ shoulder: 'low', elbow: 'low' }, ['inverted-row', 'trx-row']],
-  [{ shoulder: 'medium', elbow: 'low' }, ['lat-pulldown', 'machine-pulldown', 'selectorized-pulldown']],
+  [{ shoulder: 'medium', elbow: 'low' }, ['lat-pulldown', 'single-arm-pulldown', 'machine-pulldown', 'selectorized-pulldown']],
   [{ shoulder: 'low', elbow: 'low' }, ['close-grip-pulldown', 'neutral-grip-pulldown']],
   // Palms up loads the elbow and the wrist more than the shoulder.
   [{ shoulder: 'low', elbow: 'medium', wrist: 'medium' }, ['underhand-pulldown']],
   // Straight arms pull down from overhead.
   [{ shoulder: 'medium', elbow: 'low' }, ['straight-arm-pulldown']],
   // Elbows near the body and the chest or the seat holding the torso.
-  [{ shoulder: 'low', elbow: 'low' }, ['chest-supported-row', 'neutral-grip-cable-row', 'close-grip-cable-row', 'machine-row']],
-  [{ shoulder: 'low', elbow: 'low', lowerBack: 'low' }, ['seated-cable-row', 'dumbbell-row']],
+  [{ shoulder: 'low', elbow: 'low' }, ['chest-supported-row', 'neutral-grip-cable-row', 'close-grip-cable-row', 'machine-row', 'single-arm-machine-row']],
+  [{ shoulder: 'low', elbow: 'low', lowerBack: 'low' }, ['seated-cable-row', 'single-arm-cable-row', 'dumbbell-row']],
   // Elbows flared out to the side.
   [{ shoulder: 'medium', elbow: 'low' }, ['wide-cable-row', 'upper-back-row']],
   // Bent over with nothing under the chest, the lower back holds the torso up through the set.
@@ -71,8 +71,8 @@ const EXERCISES: [JointStress, string[]][] = [
   [{ knee: 'high', lowerBack: 'medium', hip: 'medium' }, ['leg-press', 'leg-press-narrow', 'plate-loaded-leg-press']],
   [{ knee: 'high', hip: 'medium' }, ['single-leg-press']],
   // The load sits at the shin, far from the knee.
-  [{ knee: 'high' }, ['leg-extension']],
-  [{ knee: 'medium' }, ['lying-leg-curl', 'seated-leg-curl']],
+  [{ knee: 'high' }, ['leg-extension', 'single-leg-extension']],
+  [{ knee: 'medium' }, ['lying-leg-curl', 'seated-leg-curl', 'single-leg-lying-curl', 'single-leg-seated-curl']],
   // One leg takes the load with the knee in front of the foot.
   [{ knee: 'high', hip: 'medium' }, ['bulgarian-split-squat', 'lunge', 'smith-lunge', 'pistol-squat']],
   [{ knee: 'medium', hip: 'low' }, ['step-up']],
@@ -94,12 +94,12 @@ const EXERCISES: [JointStress, string[]][] = [
 
   // Arms
   [{ elbow: 'medium', wrist: 'medium' }, ['barbell-curl']],
-  [{ elbow: 'medium' }, ['dumbbell-curl', 'hammer-curl', 'ez-bar-curl', 'machine-curl', 'cable-curl', 'concentration-curl']],
+  [{ elbow: 'medium' }, ['dumbbell-curl', 'hammer-curl', 'ez-bar-curl', 'machine-curl', 'cable-curl', 'single-arm-cable-curl', 'concentration-curl']],
   // The arm hangs behind the body, stretching the front of the shoulder.
   [{ elbow: 'medium', shoulder: 'medium' }, ['incline-dumbbell-curl']],
   // The bottom of the curl loads a fully straight elbow.
   [{ elbow: 'high' }, ['preacher-curl']],
-  [{ elbow: 'medium' }, ['rope-pushdown', 'cable-pushdown']],
+  [{ elbow: 'medium' }, ['rope-pushdown', 'cable-pushdown', 'single-arm-pushdown']],
   // Still a dip or a press for the shoulder, with the chest helping.
   [{ elbow: 'medium', shoulder: 'high' }, ['seated-dip-machine']],
   // The elbow bends fully under load; overhead, the shoulder is stretched as well.

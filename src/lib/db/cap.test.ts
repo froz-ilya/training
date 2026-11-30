@@ -120,7 +120,18 @@ describe('at the cap', () => {
   it('reads as atMax, not a plateau, with the ways forward in their order', async () => {
     const v = await view();
     expect(v.status.state).toBe('atMax');
-    expect(v.cap.options).toEqual(['repRange', 'moreSets']);
+    expect(v.cap.options).toEqual(['repRange', 'oneSide', 'moreSets']);
+    expect(v.cap.singleLimb).toBe('single-leg-press');
+  });
+
+  it('leaves out one leg at a time when its exercise is avoided or the gym lacks it', async () => {
+    await saveExerciseSettings('single-leg-press', { avoid: true });
+    expect((await view()).cap).toMatchObject({ options: ['repRange', 'moreSets'] });
+    expect((await view()).cap.singleLimb).toBeUndefined();
+    await saveExerciseSettings('single-leg-press', { avoid: false });
+    expect((await view()).cap.options).toContain('oneSide');
+    await db.gyms.update(GYM.id, { missing: ['single-leg-press'] });
+    expect((await view()).cap.options).toEqual(['repRange', 'moreSets']);
   });
 
   it('offers another machine with more weight, first when the goal is to progress', async () => {
@@ -130,9 +141,9 @@ describe('at the cap', () => {
     ]);
     const v = await view();
     expect(v.cap.room.map((c) => c.key)).toEqual(['roomy']);
-    expect(v.cap.options).toEqual(['repRange', 'otherMachine', 'moreSets']);
+    expect(v.cap.options).toEqual(['repRange', 'oneSide', 'otherMachine', 'moreSets']);
     await saveExerciseSettings(PRESS, { goal: 'progress' });
-    expect((await view()).cap.options).toEqual(['otherMachine', 'repRange', 'moreSets']);
+    expect((await view()).cap.options).toEqual(['otherMachine', 'repRange', 'oneSide', 'moreSets']);
   });
 
   it('raises the rep range from its top and takes it back', async () => {

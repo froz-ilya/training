@@ -87,22 +87,22 @@ const NEEDS: [GearId[], string[]][] = [
   [['decline-bench'], ['decline-crunch']],
   [['back-extension'], ['back-extension']],
 
-  [['cable'], ['cable-crossover', 'straight-arm-pulldown', 'cable-lateral-raise', 'face-pull', 'cable-curl', 'rope-pushdown', 'cable-pushdown', 'cable-crunch']],
-  [['lat-pulldown'], ['lat-pulldown', 'close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown']],
-  [['cable-row'], ['seated-cable-row', 'wide-cable-row', 'neutral-grip-cable-row', 'close-grip-cable-row']],
+  [['cable'], ['cable-crossover', 'straight-arm-pulldown', 'cable-lateral-raise', 'face-pull', 'cable-curl', 'single-arm-cable-curl', 'rope-pushdown', 'cable-pushdown', 'single-arm-pushdown', 'cable-crunch']],
+  [['lat-pulldown'], ['lat-pulldown', 'single-arm-pulldown', 'close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown']],
+  [['cable-row'], ['seated-cable-row', 'single-arm-cable-row', 'wide-cable-row', 'neutral-grip-cable-row', 'close-grip-cable-row']],
   [['smith'], ['smith-squat', 'smith-lunge', 'smith-calf-raise', 'smith-shoulder-press', 'smith-upright-row']],
 
   [['leg-press'], ['leg-press', 'leg-press-narrow', 'plate-loaded-leg-press', 'single-leg-press']],
   [['hack-squat'], ['hack-squat']],
-  [['leg-extension'], ['leg-extension']],
-  [['leg-curl'], ['lying-leg-curl', 'seated-leg-curl']],
+  [['leg-extension'], ['leg-extension', 'single-leg-extension']],
+  [['leg-curl'], ['lying-leg-curl', 'seated-leg-curl', 'single-leg-lying-curl', 'single-leg-seated-curl']],
   [['hip-machine'], ['hip-adductor', 'hip-abductor']],
   [['calf-machine'], ['standing-calf-raise', 'seated-calf-raise', 'single-leg-calf-raise']],
 
   [['chest-press'], ['machine-chest-press', 'plate-loaded-chest-press', 'plate-loaded-incline-press']],
   [['pec-deck'], ['pec-deck', 'reverse-pec-deck']],
   [['shoulder-machines'], ['machine-shoulder-press', 'machine-lateral-raise']],
-  [['back-machines'], ['machine-pulldown', 'selectorized-pulldown', 'chest-supported-row', 'upper-back-row', 'machine-row']],
+  [['back-machines'], ['machine-pulldown', 'selectorized-pulldown', 'chest-supported-row', 'upper-back-row', 'machine-row', 'single-arm-machine-row']],
   [['arm-machines'], ['machine-curl', 'seated-dip-machine']],
   [['ab-machine'], ['ab-machine', 'oblique-machine']],
 

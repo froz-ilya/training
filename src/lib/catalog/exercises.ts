@@ -142,6 +142,11 @@ export const CATALOG: Exercise[] = [
     helpers: ['biceps'],
     aliases: ['вертикальная тяга', 'вертикальный блок', 'вертикальный блок широким', 'вертикальный блок прямой хват', 'вертикальный блок прямым', 'вертикальный блок широкий', 'вертикальная тяга широким', 'вертикальная тяга обычным'],
   }),
+  ex('single-arm-pulldown', 'back', 'cable', ['Single-arm lat pulldown', 'Einarmiger Latzug', 'Тяга верхнего блока одной рукой'], {
+    ...COMPOUND,
+    helpers: ['biceps'],
+    aliases: ['вертикальный блок одной рукой', 'вертикальная тяга одной рукой', 'тяга верхнего блока одной', 'one-arm lat pulldown', 'one-arm pulldown'],
+  }),
   ex('close-grip-pulldown', 'back', 'cable', ['Close-grip pulldown', 'Enger Latzug', 'Тяга верхнего блока узким хватом'], {
     ...COMPOUND,
     helpers: ['biceps'],
@@ -175,6 +180,11 @@ export const CATALOG: Exercise[] = [
     helpers: ['biceps'],
     aliases: ['горизонтальный блок', 'горизонтальная тяга', 'горизонтальная тяга блока'],
   }),
+  ex('single-arm-cable-row', 'back', 'cable', ['Single-arm cable row', 'Einarmiges Rudern am Kabelzug', 'Горизонтальная тяга блока одной рукой'], {
+    ...COMPOUND,
+    helpers: ['biceps'],
+    aliases: ['тяга блока одной рукой', 'горизонтальный блок одной рукой', 'горизонтальная тяга одной рукой', 'тяга одной рукой в блоке', 'one-arm cable row', 'einarmiges kabelrudern'],
+  }),
   ex('chest-supported-row', 'back', 'machine', ['Chest-supported row', 'Rudern mit Brustauflage', 'Тяга блока с упором в грудь'], {
     ...COMPOUND,
     helpers: ['biceps'],
@@ -202,6 +212,11 @@ export const CATALOG: Exercise[] = [
     ...COMPOUND,
     helpers: ['biceps'],
     aliases: ['лоу роу хаммер', 'low row', 'горизонтальный хаммер', 'тяга горизонтального хаммера'],
+  }),
+  ex('single-arm-machine-row', 'back', 'machine', ['Single-arm machine row', 'Einarmiges Rudern an der Maschine', 'Тяга в хаммере одной рукой'], {
+    ...COMPOUND,
+    helpers: ['biceps'],
+    aliases: ['горизонтальный хаммер одной рукой', 'тяга хаммера одной рукой', 'one-arm machine row'],
   }),
   ex('barbell-row', 'back', 'barbell', ['Barbell row', 'Langhantelrudern', 'Тяга штанги в наклоне'], {
     ...COMPOUND,
@@ -294,10 +309,19 @@ export const CATALOG: Exercise[] = [
   ex('leg-extension', 'legs', 'machine', ['Leg extension', 'Beinstrecker', 'Разгибание ног сидя'], {
     aliases: ['разгибание ног'],
   }),
+  ex('single-leg-extension', 'legs', 'machine', ['Single-leg extension', 'Einbeiniger Beinstrecker', 'Разгибание одной ноги сидя'], {
+    aliases: ['разгибание ноги сидя одной ногой', 'разгибание одной ноги', 'разгибание ног одной ногой', 'разгибание ноги одной ногой', 'разгибание ног по одной', 'разгибание ног поочередно', 'one-leg extension', 'einbeiniges beinstrecken'],
+  }),
   ex('lying-leg-curl', 'legs', 'machine', ['Lying leg curl', 'Beinbeuger liegend', 'Сгибание ног лёжа'], {
     aliases: ['сгибание ног'],
   }),
+  ex('single-leg-lying-curl', 'legs', 'machine', ['Single-leg lying leg curl', 'Einbeiniger Beinbeuger liegend', 'Сгибание одной ноги лёжа'], {
+    aliases: ['сгибание ноги лежа одной ногой', 'сгибание ног лежа одной ногой', 'сгибание ног одной ногой', 'сгибание ноги одной ногой', 'сгибание ног лежа по одной', 'сгибание ног лежа поочередно', 'one-leg lying leg curl'],
+  }),
   ex('seated-leg-curl', 'legs', 'machine', ['Seated leg curl', 'Beinbeuger sitzend', 'Сгибание ног сидя']),
+  ex('single-leg-seated-curl', 'legs', 'machine', ['Single-leg seated leg curl', 'Einbeiniger Beinbeuger sitzend', 'Сгибание одной ноги сидя'], {
+    aliases: ['сгибание ноги сидя одной ногой', 'сгибание ног сидя одной ногой', 'сгибание ног сидя по одной', 'сгибание ног сидя поочередно', 'one-leg seated leg curl'],
+  }),
   ex('bulgarian-split-squat', 'legs', 'dumbbell', ['Bulgarian split squat', 'Bulgarische Kniebeuge', 'Болгарские выпады'], {
     load: 'body',
     compound: true,
@@ -425,6 +449,9 @@ export const CATALOG: Exercise[] = [
   ex('cable-curl', 'biceps', 'cable', ['Cable curl', 'Bizepscurls am Kabelzug', 'Сгибание рук в блоке'], {
     aliases: ['бицепс блок', 'бицепс в блоке', 'подъем на бицепс в кроссовере', 'cable biceps curl'],
   }),
+  ex('single-arm-cable-curl', 'biceps', 'cable', ['Single-arm cable curl', 'Einarmige Bizepscurls am Kabelzug', 'Сгибание одной руки в блоке'], {
+    aliases: ['сгибание руки в блоке одной рукой', 'бицепс в блоке одной рукой', 'бицепс блок одной рукой', 'бицепс одной рукой в кроссовере', 'one-arm cable curl'],
+  }),
   ex('concentration-curl', 'biceps', 'dumbbell', ['Concentration curl', 'Konzentrationscurls', 'Концентрированный подъём на бицепс']),
 
   // Triceps
@@ -433,6 +460,9 @@ export const CATALOG: Exercise[] = [
   }),
   ex('cable-pushdown', 'triceps', 'cable', ['Cable pushdown', 'Trizepsdrücken am Kabelzug', 'Разгибание в блоке на трицепс'], {
     aliases: ['разгибание планки на трицепс', 'разгибание в блоке', 'трицепс блок', 'разгибание палки на трицепс'],
+  }),
+  ex('single-arm-pushdown', 'triceps', 'cable', ['Single-arm cable pushdown', 'Einarmiges Trizepsdrücken am Kabelzug', 'Разгибание одной рукой в блоке на трицепс'], {
+    aliases: ['трицепс блок одной рукой', 'трицепс в блоке одной рукой', 'разгибание в блоке одной рукой', 'разгибание на трицепс одной рукой', 'разгибание одной рукой в блоке', 'one-arm pushdown', 'one-arm cable pushdown'],
   }),
   ex('seated-dip-machine', 'triceps', 'machine', ['Seated dip machine', 'Dip-Maschine', 'Отжимания в тренажёре'], {
     ...COMPOUND,

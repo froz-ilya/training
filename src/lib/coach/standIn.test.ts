@@ -102,6 +102,12 @@ describe('findStandIn', () => {
     expect(standInFor('leg-extension')).toBeUndefined();
   });
 
+  it('never takes the one-limb version of the same machine, nor the other way round', () => {
+    expect(standInFor('leg-extension', ['single-leg-extension'])).toBeUndefined();
+    expect(standInFor('single-leg-extension', ['leg-extension'])).toBeUndefined();
+    expect(standInFor('lying-leg-curl', ['single-leg-lying-curl', 'seated-leg-curl'])?.exerciseId).toBe('seated-leg-curl');
+  });
+
   it('survives history of exercises that are gone', () => {
     expect(standInFor('barbell-squat', ['gone', 'smith-squat'])?.exerciseId).toBe('smith-squat');
   });
@@ -141,6 +147,10 @@ describe('replaceAvoided', () => {
 describe('replacementOptions', () => {
   const optionsFor = (id: string, done: string[] = [], taken: Set<string> = NONE, avoid: Set<string> = NONE) =>
     replacementOptions(catalog.get(id)!, catalog, avoid, taken, done).map((o) => o.exercise.id);
+
+  it('still offers the one-limb version by hand', () => {
+    expect(optionsFor('leg-extension')).toContain('single-leg-extension');
+  });
 
   it('starts with the stand-in the plan would pick', () => {
     const done = ['barbell-squat', 'smith-squat'];

@@ -173,7 +173,8 @@ describe('ways forward at the cap', () => {
   });
 
   it('find a single-limb version only where the table names one in the catalogue', () => {
-    expect(singleLimbOf('leg-press')).toBeUndefined();
+    expect(singleLimbOf('leg-press')).toBe('single-leg-press');
+    expect(singleLimbOf('barbell-squat')).toBeUndefined();
     expect(singleLimbOf('leg-press', { 'leg-press': 'leg-extension' })).toBe('leg-extension');
     expect(singleLimbOf('leg-press', { 'leg-press': 'no-such-exercise' })).toBeUndefined();
   });

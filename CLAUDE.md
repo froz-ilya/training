@@ -177,6 +177,40 @@ migration that is tested.
   it never was, it's due: one a workout, on a day its muscle can join. It takes a same-muscle filler's
   place, or waits if that muscle has had its week, or goes on top, or takes another filler's place, with no
   limit on difficulty. Until then it rests: out of the plan, the pool and Focus, unless it leads its variant.
+- Limitations: the `limitations` table stores only the user's choices (joint, level, dates, exceptions
+  per exercise); src/lib/coach/limits.ts works out the rest. src/lib/catalog/joints.ts rates each
+  catalogue exercise's stress per joint: general starting values, never advice. A pause pauses high
+  stress on its joint and asks for care on medium; careful asks for care on both. Paused counts as
+  avoided, and its stand-in puts less stress on that joint first. Careful never adds weight; reps
+  climb to the top of the range at most. A paused exercise added by hand gets the same care. A region
+  with nothing left to train it is paused: its goal reads as ignore, and the body map shows it paused,
+  never short. The rotation skips a type when half or more of its latest workout's work sets are
+  paused with no stand-in, and it's never overdue. When a shoulder pause ends, overhead presses and
+  front-delt raises wait until the chest press has been done `SHOULDER_RETURN_SESSIONS` times with no
+  `pain` tag. `painHint()` offers a limitation after `pain` on a joint's medium or high exercises on 2
+  days within 28. Dismissing it (localStorage `limits.painHint`) keeps it away for 28 days.
+- Gyms and machines (src/lib/gyms.ts, src/lib/machines.ts): a workout's gym is its `gymId`, else the
+  gym with the latest `since` on or before its date, else the implicit gym. The current gym is
+  `settings.gymId`, else the latest. A set with no `machineId`, or one pointing at no row, is on the
+  primary machine of the gym its date falls in. Free weights share one primary machine across gyms.
+  Records, comparisons and suggestions are per machine, and a session on another machine is a
+  restart. Muscles, the rotation and goals stay per exercise. After a sharp lasting drop the app asks;
+  "Yes, another machine" (`moveToNewMachine()`) moves the sets from that date to a new machine,
+  deletes nothing, and `undoMachineMove()` puts them back.
+- Weight cap: `Machine.maxKg` (machines and cables, not timed work). Suggestions never go above it.
+  Holding or stalled at the cap reads as `atMax`, not a plateau, but falling still reads as falling.
+  `capOptions()` (src/lib/coach/plateau.ts) gives the ways forward in the same order for everyone: a
+  higher rep range up to `MAX_CAP_REPS`, one limb at a time, another machine with more weight (first
+  when the goal is progress), one more set. Only the options that apply are shown.
+- Gym equipment: gear ids (src/lib/catalog/gear.ts) are keys of the stored `Gym.gear`, so they never
+  change. `available()` (src/lib/coach/gym.ts) takes the first match: marked missing (`Gym.missing`)
+  is no, even over history, and doing the exercise there again clears the mark. Then done there is
+  yes, then the gear answers, and a gym with no answers reads as yes. Anything that suggests treats
+  no like avoided. Maybe is still suggested, after known ones, and marked "if available".
+- Single-limb versions (src/lib/catalog/singleLimb.ts) map a machine or cable exercise to its one-leg
+  or one-arm version, for the cap's one-limb option. They never stand in for each other
+  (`findStandIn()`), though the replace picker still offers them. Every name and alias of a one-limb
+  exercise says one limb, so a two-limb log name never lands on it.
 
 ## Interface language
 

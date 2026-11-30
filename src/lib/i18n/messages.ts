@@ -6,6 +6,7 @@ import * as gym from './messages/gym';
 import * as importing from './messages/import';
 import * as limits from './messages/limits';
 import * as notes from './messages/notes';
+import * as planner from './messages/planner';
 import * as progress from './messages/progress';
 import * as settings from './messages/settings';
 import * as shell from './messages/shell';
@@ -26,6 +27,7 @@ const en = {
   ...limits.en,
   ...gym.en,
   ...week.en,
+  ...planner.en,
 };
 
 export type Messages = typeof en;
@@ -44,6 +46,7 @@ const de: Record<MsgKey, string> = {
   ...limits.de,
   ...gym.de,
   ...week.de,
+  ...planner.de,
 };
 
 const ru: Record<MsgKey, string> = {
@@ -59,6 +62,7 @@ const ru: Record<MsgKey, string> = {
   ...limits.ru,
   ...gym.ru,
   ...week.ru,
+  ...planner.ru,
 };
 
 export const catalogs: Record<UiLang, Record<MsgKey, string>> = { en, de, ru };

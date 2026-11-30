@@ -459,7 +459,7 @@ function doneExercises(workouts: RotationWorkout[], exercises: Map<string, Exerc
 }
 
 /** What a workout cost, in difficulty points. */
-function workoutPoints(workout: RotationWorkout, exercises: Map<string, Exercise>): number {
+export function workoutPoints(workout: RotationWorkout, exercises: Map<string, Exercise>): number {
   return workedExercises(workout, exercises).reduce((total, id) => total + difficultyPoints(exercises.get(id)!), 0);
 }
 

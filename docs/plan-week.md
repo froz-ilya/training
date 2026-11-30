@@ -1136,8 +1136,9 @@ come with the planner (phase 5), which is the first to read them.
 - Сколько ходить (How often): with a range, options for each day count in it, e.g. (invented)
   "2 × 75 min: every muscle once", "3 × 55 min: back and legs twice (recommended)",
   "4 × 40 min: every big muscle twice". Each says what it covers, what stays short and how long its
-  workouts are, never past the longest workout the user set. With a pinned count ("3 a week") there
-  is one option: that many workouts, each as long as the goals need up to that longest workout.
+  workouts are, never past the longest workout the user set. With a pinned count ("3 a week") the
+  options are lengths at that count (e.g. 60 / 75 / 90 min), each with what it covers, up to the
+  length the goals need or the longest workout, whichever is shorter.
   When the goals need more, it says so plainly ("Your goals need 3 workouts of 95 min; your longest
   is 75") and offers more days, longer workouts or trimming a goal. The user picks; the app never
   trims a goal, adds a day or raises the limit by itself.
@@ -1177,25 +1178,48 @@ type PlanEdit =
 
 ### Inputs
 
-`planWeek(input): WeekPlan` in src/lib/coach/planner.ts (new), pure:
+`planWeek(input): PlannedWeek` in src/lib/coach/planner.ts (new), pure. The caller works out
+everything that needs the database; the planner only reads it:
 
-- `goals` (`settings.regionGoals`), active limitations, current gym and its availability.
-- History as `RotationWorkout[]` plus sessions per exercise (for known weights and sets).
-- `days` (`plan.days`, or `plan.pinned` when set), `maxMinutes` (`plan.maxMinutes`, 30–150),
-`locks` (`plan.locks`), `minutesPerSet` (the per-set median inside `maxWorkoutSets()`, exported as
-  `minutesPerSet()`; 3 with no timed workouts), `usualPoints` (median difficulty points of recent
+- `goals` (`settings.regionGoals`), `limits` (`limitState()`), `gear` (`gymGear()` at the current
+  gym), `avoid`, `sometimes` (marked, due and last done, from `sometimesState()`), `capped`
+  (exercises at their machine's cap with no other machine of theirs with room at this gym),
+  `lastSetDrop` (from `readSignals()`), `settings` (per exercise: `workSets`, `goal`).
+- History as `RotationWorkout[]` plus `sessions` per exercise (for known weights and sets).
+- `days` (`plan.days`, with `pinned` when set; a range of 0–0 is resolved from history by the
+  caller), `maxMinutes` (`plan.maxMinutes`, 30–150), `split`, `locks` (`plan.locks`),
+  `minutesPerSet` (`planMinutesPerSet()`: `minutesPerSet()` from focus.ts over workouts that look
+  timed for real, 15–180 min with at least 6 work sets; 3 with fewer than 5 of them; always within
+  2–4.5 min a set, since imported times are often missing or wrong), `usualPoints` (`usualPoints()`: median difficulty points of the last 12
   workouts; 12 with no history).
-- This week's done workouts (from Monday) and its `PlanWeek` row.
+- `week`: this week's done work by region (`weekSets()`). Its `PlanWeek` row comes with step 5.2.
 
 ### Step 1. Weekly sets per region
 
-For each region: `need = regionRange(region, goal).low`, `cap = .high`. A region with goal
-`'ignore'` or paused (phase 1) gets `need = 0`. Work already done this week counts by region
+For each region: `need = regionRange(region, goal).low`, `cap = .high` (`weeklyTargets()`). A
+Focus goal's low is already 1.5 × the usual low and a Maintain goal's a third of it, so Focus plans
+more and Maintain less. A region with goal `'ignore'` or paused gets `need = 0`. Paused here is
+phase 1's `regions` and also any region whose every exercise is kept out by a limitation (paused,
+waiting, or medium stress a pause doesn't offer), since the planner never brings those in. Work already done this week counts by region
 weight and comes off `need`. Example (invented): chest focus `low 12`, lats normal `8`,
 biceps maintain `2`. A slot's share of a region is `need / slots training it`, up to
 `SESSION_REGION_SETS.high`, and an exercise's sets come from it through `derivedSets()` (phase 3).
 
 ### Step 2. Split by slot count
+
+The table is the usual split for each count (`splitFor()`). The planner doesn't take it blindly: for
+each count it fills every candidate and keeps the best. Candidates are the usual split, the others
+in `fixedSplits()` (2: upper / lower; 3: full body ×3, push / pull / legs, upper / lower / full;
+4: push / pull / legs / full, dropped since full body would follow push across the week's end; 5: push / pull / legs / upper / lower; 6: upper / lower ×3) and the
+user's own split (`ownSplit()`): their regular rotation types of the last 8 weeks (done at least
+twice), in the order last done, repeated to fill the days, each a template of its groups with their
+chain partners. It's left out when they have more types than days, fewer than two, or two
+neighbouring days would lead on the same chain, the last and the first included from 4 slots. With 3 slots a `split` other than 'auto' is the only
+candidate. The best has the lowest cost: sets short weighted by goal (Focus 2, normal 1, Maintain
+0.5) plus `LIGHT_DAY_COST` (8) for each core day that isn't worth the trip, read as a limitation's
+light day is (`MIN_LIGHT_EXERCISES` exercises and `LIGHT_DAY_SHARE` of a usual workout's sets on
+what the day is for). On equal cost, the split most like the user's own types wins, then the usual
+one. So with chest and delts paused, a push day of two pushdowns doesn't win.
 
 | Slots | Split | Slot templates (regions each may train at weight 1) |
 |---|---|---|
@@ -1206,6 +1230,10 @@ biceps maintain `2`. A slot's share of a region is `need / slots training it`, u
 | 5 | Upper / lower / push / pull / legs | upper and lower as for 4; push: chest, front and side delts, triceps; pull: back, rear delts, biceps; legs: as lower |
 | 6 | Push / pull / legs ×2 | as for 3, each type twice, the second round leading on different main lifts where the user has done them |
 
+Main lifts per slot (`TEMPLATES` in planner.ts): full body leads on chest, lats and quads; upper on
+chest, lats and front delts; lower and legs on quads and hamstrings; push on chest and front delts;
+pull on lats and upper back. The lower back is trained in lower and legs slots only.
+
 Seven isn't offered: at most 6 slots, so the week keeps at least one rest day. `plan.days.max`,
 `plan.pinned` and `PlanWeek.slots` all stop at 6, and "more if needed" never goes past it. With 5 the
 order is upper, lower, push, pull, legs, so a group's main lifts sit at least two slots apart (chest A and C, back A and D, legs B and E).
@@ -1214,10 +1242,15 @@ order is upper, lower, push, pull, legs, so a group's main lifts sit at least tw
 templates follow the chains in phase 3. Push holds chest, front delts and triceps, and pull holds
 back, biceps and rear delts. Upper slots carry both chains, so they never sit next to a push or pull
 slot when the order allows. The slot just before a legs or lower slot gets no
-`lowerBack: 'high'` lift. In push / pull / legs (3, 5 and 6 slots) that's the pull slot, which picks
+`lowerBack: 'high'` lift (full-body slots don't count as legs here, or no full-body week could have one). In push / pull / legs (3, 5 and 6 slots) that's the pull slot, which picks
 a chest-supported row or a pulldown over a bent row. Legs can take shoulders as a partner (rule 5),
-and that pressing counts against the push chain's rest. The first `days.min` slots are core (with a
-pinned count, all of them); the rest up to the option's count are reserve.
+and that pressing counts against the push chain's rest. The `days.min` slots that matter most for
+the goals are core (with a pinned count, all of them): each slot scores the goal-weighted need of the
+regions it's for, each region shared by the slots that train it. The rest, up to the option's count,
+are reserve: they only top up. A reserve day must be worth the trip too: one that isn't is dropped
+and the week filled again without it, so its work goes into the other days within `maxMinutes`, and
+what doesn't fit is listed as `notPlaced`. That option then has fewer days, and a count that folds
+into a smaller one is shown once. "More days" counts every one of its days as core.
 
 ### Step 3. Fill (greedy, per option)
 
@@ -1227,27 +1260,34 @@ sets in one slot, a starting value from phase 3: past that, more in one session 
 `MAX_SPINE_LIFTS` high-lower-back lifts.
 
 1. **Main lifts.** For each slot, one compound per big region its template leads on (chest, back,
-   legs groups; delts in upper/push), in core slots first. Pick order for an exercise: done before
+   legs groups; delts in upper/push), in core slots first. A region with under a set still to plan
+   gets no lift of its own: front delts after the chest presses, say. The planner never brings in a
+   hard exercise the user has never done. Pick order for an exercise: done before
    (known weights), at this gym, `'yes'` before `'maybe'`; not avoided, not paused, not Sometimes
    resting; a different family member from the other slots' lift for the same region where the user
    has done one. Sets are counted in phase 3's order: `workSets`, then `usualWorkSets()`, then
    `derivedSets()`.
 2. **Deficits.** Repeat: take the region with the biggest remaining `need`, Focus regions first,
-   then normal, then maintain; within a tier the furthest short. Find the first slot, core before
-   reserve, that trains it, has room in sets, exercises, points and the region's per-slot cap, and
+   then normal, then maintain; within a tier the furthest short. Find a slot, core before reserve, then
+   one with nothing mainly for the region yet (so the work spreads over the week), then the one with
+   the fewest sets (so the workouts come out about as long as each other), that trains it, has room in sets, exercises, points and the region's per-slot cap, and
    respects recovery and pairing (below). Add an isolation exercise mainly for it, using the same
    pick order and light before medium, with `derivedSets()` sets. With 6 exercises already, add a set
    more on an exercise mainly for it instead. That's at most `MAX_WORK_SETS` work sets an exercise,
-   never on a hard exercise, and never where `'lastSetDrop'` holds or the region is high in its
-   range. Its sets come off `need` for every region they hit, by weight. Front-delt isolation is
+   never on a hard or careful exercise, and never where `'lastSetDrop'` holds or the region is high
+   in its range. Its sets come off `need` for every region they hit, by weight. Front-delt isolation is
    added only when chest pressing leaves a real shortfall (phase 3, rule 3).
-3. **Stop** when every `need` is met or nothing fits. What's left is the option's shortfall.
-4. **Sometimes.** A due Sometimes exercise (src/lib/coach/sometimes.ts) goes into one slot whose
-   template trains its muscle, in place of a same-muscle isolation, one a week.
+3. **Stop** when every `need` is met or nothing fits. What's left is the option's shortfall; under a
+   set (what helpers' half sets leave over) isn't short.
+4. **Sometimes.** A due Sometimes exercise (src/lib/coach/sometimes.ts) goes into the first slot whose
+   template trains its muscle, in place of a filler mainly for one of its regions, else the last
+   filler of its group, else on top when there's room; one a week.
 5. **Headroom.** For an exercise with goal `'progress'` at its machine's cap, the planner picks a
    machine or family sibling with headroom when the gym has one, ahead of the fixed cap order
-   (phase 2), so the exercise keeps getting heavier.
-6. **Edits** apply on top: a lock (`plan.locks`) is placed first and never moved; a removed one is left
+   (phase 2), so the exercise keeps getting heavier. Its single-limb version is the same machine
+   with the same cap, so it never takes its place.
+6. **Edits** apply on top: a lock (`plan.locks`) is placed first and never moved (5.1; a lock a
+   limitation, the gym or `avoid` now keeps out is listed in the slot's `held` with why); a removed one is left
    out of that slot for the week; a swap takes the item's place with the same sets; an add counts
    like a locked one. A choice that no longer fits (the exercise got paused) is shown with why.
 
@@ -1256,7 +1296,10 @@ isolation, with a helper's isolation after every compound it helps. A hard stand
 never comes straight after a hard squat or deadlift.
 
 Recovery and pairing: slots have no weekdays, so at plan time a chain's heavy work doesn't go in two
-neighbouring slots when the split allows (A and C, not A and B). That covers a region trained mainly
+neighbouring slots when the split allows (A and C, not A and B). The week repeats, so from 4 slots
+(fewer rest days than workouts, so some fall on consecutive days) the last slot is next to the first:
+push, pull, legs, push isn't an own split, and full body never sits next to push across the week's
+end (`neighbours()`, `WRAP_SLOTS`). That covers a region trained mainly
 and a region trained as a helper alike, so back in A and biceps isolation in B moves the curls to
 A or C. At workout time, when the slot comes up, a region whose last main work (`lastMainWork()` in
 src/lib/coach/focus.ts) or heavy helper work (`chainLoad()`, at least `HEAVY_HELPER_SETS`) was under
@@ -1266,8 +1309,8 @@ why (`'recovering'`, `'spineAfter'`).
 
 ### Step 4. Options and labels
 
-For each count `n` from `days.min` to `days.max` (plus `max + 1` and `max + 2` when `more`, never
-past 6), or for `n = plan.pinned` alone when the count is pinned:
+For each count `n` from `days.min` to `days.max` (plus `max + 1` when `more` and no count in the
+range meets the goals, never past 6), or for `n = plan.pinned` alone when the count is pinned:
 
 - Fill once with no time limit to get `minutesNeeded(n)` = the biggest slot's sets ×
   `minutesPerSet`, rounded up to 5. When it's within `maxMinutes`, that fill is the option and its
@@ -1276,15 +1319,21 @@ past 6), or for `n = plan.pinned` alone when the count is pinned:
   the option's shortfall.
 - Times each big group (chest, back, legs) is trained at weight 1, and the shortfall per region.
 - Label, from the results only: "every muscle once" when each region with a need is trained once;
-  "{groups} twice" for big groups trained twice; "{regions} stay short" for any shortfall. Message
-  keys in week.ts, list joined with `Intl.ListFormat` through `locale()`.
+  "{groups} twice" for big groups trained twice (calves, abs and the other any-day regions don't
+  make a group); "{regions} stay short" for any shortfall. Message keys in planner.ts, list joined
+  with `Intl.ListFormat` through `locale()`.
+- With a pinned count the options are lengths at that count: `LENGTH_OPTIONS` (3) of them,
+  `LENGTH_STEP` (15) minutes apart, ending at the length the goals need, or `maxMinutes` when they
+  need more (e.g. 60 / 75 / 90). Each has its region coverage.
 - Recommended: the fewest slots with no shortfall within `maxMinutes`; if none, the one with the
-  smallest shortfall; ties to fewer slots. Every option shows its length, `min(minutesNeeded,
-  maxMinutes)`, and `minutesNeeded` when that's more. A pinned count has nothing to recommend.
+  smallest shortfall; ties to fewer slots. With a pinned count: the shortest length with no
+  shortfall, else the least short. Every option shows its length, `min(minutesNeeded,
+  maxMinutes)`, and `minutesNeeded` when that's more.
 - Doesn't fit: no option (or, pinned, the one option) meets the goals within the days and
   `maxMinutes`. It shows "needs N × M min" and up to three actions, offered only when they help:
   "More days" (raises `days.max`, or `pinned`, by the fewest days that fit, never past 6),
-  "Longer workouts" (raises `plan.maxMinutes` to `minutesNeeded` rounded up to 15, never past 150;
+  "Longer workouts" (raises `plan.maxMinutes` to `minutesNeeded` rounded up to 15, never past 150,
+  offered only when that length meets the goals: one slot's per-region cap can't be lengthened away;
   the same lever as "Longer workouts" anywhere else) and "Trim goals" (opens the goals with the
   short regions first). Nothing changes until the user picks. When even 6 days of 150 min leave a
   shortfall, only "Trim goals" is offered, with the regions that stay short.
@@ -1302,7 +1351,10 @@ past 6), or for `n = plan.pinned` alone when the count is pinned:
 
 ### Reasons
 
-Each item has `reason: { code, params }`, turned into text by coach.ts keys:
+Each item has `reason: { code, ...params }`, turned into text by `planner.reason.*` keys in
+src/lib/i18n/messages/planner.ts. Step 5.1 gives `mainLift`, `focus`, `short`, `topUp`, `headroom`
+(`instead`), `sometimes` and `locked`; `careful` and `maybe` are flags on the item, the set source is
+`setSource`, and a set more is `extraSets` with `extraFor`. The rest come with 5.2:
 `'mainLift' { region }`, `'short' { region, sets }` ("back is 4 sets short this week"),
 `'focus' { region }`, `'topUp' { region }` (reserve), `'standIn' { instead, joint? }`,
 `'careful' { joint }`, `'maybe'` ("if available"), `'headroom' { machine }`, `'sometimes' { last }`,

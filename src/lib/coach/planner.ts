@@ -1,0 +1,1025 @@
+import { difficultyOf, difficultyPoints, type Difficulty } from '../catalog/difficulty';
+import { siblings } from '../catalog/families';
+import { ANY_DAY_REGIONS, CHAINS, groupOf, ROTATION_GROUPS, type MuscleGroup } from '../catalog/groups';
+import { BODY_REGIONS, MUSCLE_OF, regionsOf, weightOf } from '../catalog/regions';
+import { SINGLE_LIMB } from '../catalog/singleLimb';
+import type { BodyRegion, Exercise, ExerciseSettings, Joint, PlanLock, PlanSplit } from '../types';
+import { regionRange } from './balance';
+import { daysBetween } from '../dates';
+import { minutesPerSet, type RegionGoals, type RegionSets } from './focus';
+import type { GymGear } from './gym';
+import { notOffered, type LimitState } from './limits';
+import { LIGHT_DAY_SHARE, MIN_LIGHT_EXERCISES, rotationKeys, typeGroups, workoutPoints, type RotationWorkout } from './next';
+import { HEAVY_HELPER_SETS, isSpineLift, MAX_SPINE_LIFTS, orderForDay, PAIRED_REGIONS } from './pairing';
+import { MAX_WORK_SETS } from './plateau';
+import { median } from './position';
+import type { Session } from './strength';
+import { derivedSets, MIN_EXERCISE_SETS, rangePlace, SESSION_REGION_SETS, setCount, type SetSource } from './volume';
+
+/**
+ * The planner (docs/plan-week.md, phase 5): a week of workouts built from the user's goals, the time
+ * they have and what they can do, in pure functions. Nothing here is stored: the same inputs always
+ * give the same week, so changing a rule needs no migration. It reuses the rules the rest of the coach
+ * goes by (ranges, set counts, pairing, limitations, the gym) rather than having its own.
+ *
+ * It never changes a goal, a day count or the longest workout by itself: when the goals don't fit, it
+ * says what's short and what would help, and the user picks.
+ */
+
+/** At most this many workouts a week: one day is always a rest day. Same as PLAN_MAX_DAYS. */
+export const MAX_SLOTS = 6;
+/** Exercises in one workout, at most. */
+export const MAX_SLOT_EXERCISES = 6;
+/** A workout may be this many difficulty points harder than the user's usual one, as with Focus. */
+export const POINTS_ROOM = 1;
+/**
+ * The fixed splits worth trying for a slot count, the usual one (`splitFor()`) first. With 3 slots a
+ * `split` other than 'auto' is the only one.
+ */
+export function fixedSplits(slots: number, split: PlanSplit, workouts: RotationWorkout[] = [], exercises: ReadonlyMap<string, Exercise> = new Map()): FixedKind[][] {
+  const n = Math.max(1, Math.min(MAX_SLOTS, Math.round(slots)));
+  const usual = splitFor(n, split, workouts, exercises);
+  if (n === 3 && split !== 'auto') return [usual];
+  const more: Record<number, FixedKind[][]> = {
+    1: [],
+    2: [['upper', 'lower']],
+    3: [['full', 'full', 'full'], ['push', 'pull', 'legs'], ['upper', 'lower', 'full']],
+    4: [['push', 'pull', 'legs', 'full']],
+    5: [['push', 'pull', 'legs', 'upper', 'lower']],
+    6: [['upper', 'lower', 'upper', 'lower', 'upper', 'lower']],
+  };
+  // From WRAP_SLOTS days, none that would lead on a chain two days running across the week's end.
+  const all = [usual, ...more[n].filter((kinds) => n < WRAP_SLOTS || chainsApart(kinds.map(fixedTemplate)))];
+  return all.filter((kinds, i) => all.findIndex((other) => other.join() === kinds.join()) === i);
+}
+
+/** Regions a rotation group trains at weight 1 on its own day, with the partners of its chain. */
+const GROUP_REGIONS: Partial<Record<MuscleGroup, readonly BodyRegion[]>> = {
+  chest: ['chest', 'frontDelts', 'triceps'],
+  back: ['lats', 'upperBack', 'biceps', 'rearDelts'],
+  legs: ['quads', 'hamstrings', 'glutes', 'calves', 'lowerBack'],
+  shoulders: ['frontDelts', 'sideDelts', 'rearDelts'],
+  arms: ['biceps', 'triceps', 'forearms'],
+  core: ['abs'],
+};
+const GROUP_LEADS: Partial<Record<MuscleGroup, readonly BodyRegion[]>> = {
+  chest: ['chest'],
+  back: ['lats', 'upperBack'],
+  legs: ['quads', 'hamstrings'],
+  shoulders: ['frontDelts'],
+};
+/** How far back the user's own types are read for a split. */
+export const OWN_SPLIT_DAYS = 56;
+
+/** A rotation type as a slot template. */
+export function ownTemplate(groups: MuscleGroup[]): SlotTemplate {
+  const regions = new Set<BodyRegion>([...groups.flatMap((g) => GROUP_REGIONS[g] ?? []), ...ANY]);
+  const leadGroups = groups.some((g) => ROTATION_GROUPS.includes(g)) ? groups.filter((g) => ROTATION_GROUPS.includes(g)) : groups;
+  return { kind: 'own', groups, regions: [...regions], leads: leadGroups.flatMap((g) => GROUP_LEADS[g] ?? []) };
+}
+
+/** The chains a template's main lifts load. */
+const leadChains = (template: SlotTemplate) => new Set(template.leads.flatMap((region) => (CHAINS.push.includes(region) ? ['push'] : CHAINS.pull.includes(region) ? ['pull'] : [])));
+
+/**
+ * From this many workouts a week the week has fewer rest days than workouts, so some must fall on
+ * consecutive days, Sunday's and next Monday's among them: the last slot is then next to the first,
+ * as the week repeats. With fewer, every workout can have a rest day after it, the last one included.
+ */
+export const WRAP_SLOTS = 4;
+
+/** The slots next to `at` in a week of `n`: before and after, across the week's end from WRAP_SLOTS. */
+export function neighbours(n: number, at: number): number[] {
+  const wrap = n >= WRAP_SLOTS;
+  const before = at > 0 ? at - 1 : wrap ? n - 1 : -1;
+  const after = at < n - 1 ? at + 1 : wrap ? 0 : -1;
+  return [...new Set([before, after])].filter((i) => i >= 0 && i !== at);
+}
+
+/** No two neighbouring slots lead on the same chain, across the week's end too (`neighbours()`). */
+function chainsApart(templates: SlotTemplate[]): boolean {
+  return templates.every((template, at) => {
+    const mine = leadChains(template);
+    return neighbours(templates.length, at).every((i) => ![...leadChains(templates[i])].some((chain) => mine.has(chain)));
+  });
+}
+
+/**
+ * The user's own split for `slots` days: their regular rotation types (done at least twice in the last
+ * OWN_SPLIT_DAYS), in the order they last did them, repeated to fill the days. None when they have
+ * more types than days, fewer than two, or when two neighbouring days would lead on the same chain,
+ * the week's last and next week's first included from WRAP_SLOTS days.
+ */
+export function ownSplit(slots: number, workouts: RotationWorkout[], exercises: ReadonlyMap<string, Exercise>, today: string): SlotTemplate[] | undefined {
+  const recent = workouts.filter((w) => daysBetween(w.date, today) < OWN_SPLIT_DAYS && daysBetween(w.date, today) >= 0);
+  const keys = rotationKeys(recent, exercises as Map<string, Exercise>);
+  const seen = new Map<string, number>();
+  const last = new Map<string, number>();
+  keys.forEach((key, i) => {
+    if (!key) return;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+    last.set(key, i);
+  });
+  const types = [...seen].filter(([, n]) => n >= 2).map(([key]) => key).sort((a, b) => last.get(a)! - last.get(b)!);
+  if (types.length < 2 || types.length > slots) return undefined;
+  const split = Array.from({ length: slots }, (_, i) => ownTemplate(typeGroups(types[i % types.length])));
+  return chainsApart(split) ? split : undefined;
+}
+
+const fixedTemplate = (kind: FixedKind): SlotTemplate => ({ kind, ...TEMPLATES[kind] });
+
+/** The usual workout's difficulty points with no history: four or five exercises of medium effort. */
+export const DEFAULT_USUAL_POINTS = 12;
+/** Recent workouts the usual difficulty comes from. */
+export const USUAL_POINTS_WORKOUTS = 12;
+/** A workout's length is shown rounded up to this many minutes. */
+export const MINUTES_ROUND = 5;
+/** The longest-workout setting moves in these steps, and its bounds (PLAN_MINUTES). */
+export const LENGTH_STEP = 15;
+export const MIN_LENGTH = 30;
+export const MAX_LENGTH = 150;
+/** With a pinned count, this many lengths are offered, a step apart, ending at the longest needed. */
+export const LENGTH_OPTIONS = 3;
+/** Shortfall under this many sets is rounding, not short. */
+export const SHORT_MIN = 1;
+
+/** A fixed template, or `'own'`: one of the user's own rotation types, read from their history. */
+export type SlotKind = 'full' | 'upper' | 'lower' | 'push' | 'pull' | 'legs' | 'own';
+type FixedKind = Exclude<SlotKind, 'own'>;
+
+/** What a slot may train at weight 1, and the regions its main lifts lead on. */
+export interface SlotTemplate {
+  kind: SlotKind;
+  /** For `'own'`: the type's groups, as the rotation names them. */
+  groups?: MuscleGroup[];
+  regions: readonly BodyRegion[];
+  leads: readonly BodyRegion[];
+}
+
+const ANY = ANY_DAY_REGIONS;
+const UPPER: readonly BodyRegion[] = ['chest', 'frontDelts', 'sideDelts', 'rearDelts', 'upperBack', 'lats', 'biceps', 'triceps', 'forearms', 'abs'];
+const LOWER: readonly BodyRegion[] = ['quads', 'hamstrings', 'glutes', 'calves', 'lowerBack', 'abs', ...ANY];
+
+/**
+ * What each kind of slot may train at weight 1, and the regions its main lifts lead on, one compound
+ * each. Regions that can join any day (ANY_DAY_REGIONS) are in every slot. Legs take shoulders as a
+ * partner: there's no overlap, and pairing still keeps that pressing off a push day's neighbour.
+ */
+export const TEMPLATES: Readonly<Record<FixedKind, { regions: readonly BodyRegion[]; leads: readonly BodyRegion[] }>> = {
+  full: { regions: BODY_REGIONS, leads: ['chest', 'lats', 'quads'] },
+  upper: { regions: UPPER, leads: ['chest', 'lats', 'frontDelts'] },
+  lower: { regions: LOWER, leads: ['quads', 'hamstrings'] },
+  push: { regions: ['chest', 'frontDelts', 'triceps', ...ANY], leads: ['chest', 'frontDelts'] },
+  pull: { regions: ['lats', 'upperBack', 'biceps', ...ANY], leads: ['lats', 'upperBack'] },
+  legs: { regions: [...LOWER, 'frontDelts'], leads: ['quads', 'hamstrings'] },
+};
+
+/** Slot letters: A, B, C… */
+export const slotLetter = (index: number) => String.fromCharCode(65 + index);
+
+/**
+ * The split for a slot count. 3 slots follow `split`; 'auto' is push / pull / legs when the user's
+ * rotation already has chest, back and legs days apart, else full body. Never more than MAX_SLOTS.
+ */
+export function splitFor(slots: number, split: PlanSplit, workouts: RotationWorkout[] = [], exercises: ReadonlyMap<string, Exercise> = new Map()): FixedKind[] {
+  const n = Math.max(1, Math.min(MAX_SLOTS, Math.round(slots)));
+  if (n === 1) return ['full'];
+  if (n === 2) return ['full', 'full'];
+  if (n === 3) return threeSplit(split, workouts, exercises) === 'pushPullLegs' ? ['push', 'pull', 'legs'] : ['full', 'full', 'full'];
+  if (n === 4) return ['upper', 'lower', 'upper', 'lower'];
+  if (n === 5) return ['upper', 'lower', 'push', 'pull', 'legs'];
+  return ['push', 'pull', 'legs', 'push', 'pull', 'legs'];
+}
+
+function threeSplit(split: PlanSplit, workouts: RotationWorkout[], exercises: ReadonlyMap<string, Exercise>): Exclude<PlanSplit, 'auto'> {
+  if (split !== 'auto') return split;
+  const keys = rotationKeys(workouts, exercises as Map<string, Exercise>).filter(Boolean);
+  const alone = new Set(
+    keys.flatMap((key) => {
+      const big = typeGroups(key).filter((group) => ROTATION_GROUPS.includes(group));
+      return big.length === 1 ? big : [];
+    }),
+  );
+  return ROTATION_GROUPS.every((group) => alone.has(group)) ? 'pushPullLegs' : 'fullBody';
+}
+
+/** The usual workout's difficulty points: the median of the recent ones, DEFAULT_USUAL_POINTS with none. */
+export function usualPoints(workouts: RotationWorkout[], exercises: Map<string, Exercise>): number {
+  const recent = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id))).slice(-USUAL_POINTS_WORKOUTS);
+  return recent.length ? median(recent.map((w) => workoutPoints(w, exercises))) : DEFAULT_USUAL_POINTS;
+}
+
+/** A usual workout's work sets with no history: four or five exercises of three sets. */
+export const DEFAULT_DAY_SETS = 15;
+
+/** A usual workout's work sets: the median of the recent ones. */
+export function usualDaySets(workouts: RotationWorkout[], exercises: ReadonlyMap<string, Exercise>): number {
+  const recent = workouts.filter((w) => w.exerciseIds.some((id) => exercises.has(id))).slice(-USUAL_POINTS_WORKOUTS);
+  const sets = recent.map((w) => Object.values(w.workSets).reduce((sum, n) => sum + n, 0)).filter((n) => n > 0);
+  return sets.length ? median(sets) : DEFAULT_DAY_SETS;
+}
+
+/**
+ * Minutes a work set takes, rest and warm-ups included, as the planner sizes a workout. Imported
+ * workouts often have no times or wrong ones, so only workouts that look timed for real count: from
+ * PLAN_TIMED_MINUTES.min to .max long with at least PLAN_TIMED_SETS work sets. With fewer than
+ * PLAN_TIMED_WORKOUTS of them it's the default, and it's always kept within PLAN_SET_MINUTES.
+ */
+export const PLAN_SET_MINUTES = { low: 2, high: 4.5, fallback: 3 } as const;
+export const PLAN_TIMED_MINUTES = { min: 15, max: 180 } as const;
+export const PLAN_TIMED_SETS = 6;
+export const PLAN_TIMED_WORKOUTS = 5;
+
+export function planMinutesPerSet(workouts: RotationWorkout[]): number {
+  const timed = workouts.filter((w) => {
+    const sets = Object.values(w.workSets).reduce((sum, n) => sum + n, 0);
+    return w.minutes !== undefined && w.minutes >= PLAN_TIMED_MINUTES.min && w.minutes <= PLAN_TIMED_MINUTES.max && sets >= PLAN_TIMED_SETS;
+  });
+  if (timed.length < PLAN_TIMED_WORKOUTS) return PLAN_SET_MINUTES.fallback;
+  return Math.min(PLAN_SET_MINUTES.high, Math.max(PLAN_SET_MINUTES.low, minutesPerSet(timed)));
+}
+
+// ---------- Input and output ----------
+
+export interface PlannerInput {
+  today: string;
+  /** The catalogue and the user's own exercises, in catalogue order: ties go by it. */
+  exercises: ReadonlyMap<string, Exercise>;
+  /** Finished workouts, oldest first. */
+  workouts: RotationWorkout[];
+  /** Sessions per exercise at the gym the user trains at now, oldest first: known weights and sets. */
+  sessions?: ReadonlyMap<string, Session[]>;
+  settings?: ReadonlyMap<string, Pick<ExerciseSettings, 'workSets' | 'goal'>>;
+  goals: RegionGoals;
+  /** The limitations' effect today (limits.ts, `limitState()`). */
+  limits: LimitState;
+  /** The gym the user trains at now (gym.ts, `gymGear()`). */
+  gear: GymGear;
+  /** Avoided exercises. */
+  avoid: ReadonlySet<string>;
+  /** Exercises marked Sometimes, and which of them are due (sometimes.ts). The rest rest. */
+  sometimes?: { marked: ReadonlySet<string>; due: string[]; lastDone: ReadonlyMap<string, string> };
+  /** At their machine's cap with no other machine of theirs with room at this gym. */
+  capped?: ReadonlySet<string>;
+  /** The last set drops off (volume.ts, `readSignals()`): no set more on these. */
+  lastSetDrop?: ReadonlySet<string>;
+  /** Work already done this week, by region weight (focus.ts, `weekSets()`). */
+  week?: RegionSets;
+  /** Days a week: a range (`more`: one more when the goals don't fit), or a pinned count. */
+  days: { min: number; max: number; more: boolean; pinned?: number };
+  /** The longest a workout may be. */
+  maxMinutes: number;
+  split: PlanSplit;
+  locks?: PlanLock[];
+  /** `planMinutesPerSet()`. */
+  minutesPerSet: number;
+  /** `usualPoints()`. */
+  usualPoints: number;
+}
+
+/** Why an item is in the plan, as a message key in planner.ts and its params. */
+export type PlanReason =
+  | { code: 'mainLift'; region: BodyRegion }
+  | { code: 'focus'; region: BodyRegion }
+  | { code: 'short'; region: BodyRegion; sets: number }
+  | { code: 'topUp'; region: BodyRegion }
+  | { code: 'headroom'; instead: string }
+  | { code: 'sometimes'; last?: string }
+  | { code: 'locked' };
+
+export interface PlanItem {
+  exerciseId: string;
+  sets: number;
+  /** Where the count came from: the user's own, their usual, or worked out from the week. */
+  setSource: SetSource;
+  /** Of `sets`, those added as a set more for a short region, and the region. */
+  extraSets?: number;
+  extraFor?: BodyRegion;
+  /** A main lift: the slot is built around it. */
+  main: boolean;
+  reason: PlanReason;
+  /** A limitation asks for care on this joint: it stays, with no increase. */
+  careful?: Joint;
+  /** The gym may not have it. */
+  maybe?: true;
+}
+
+/** Why a locked exercise is left out this week. */
+export type HeldWhy = 'paused' | 'waiting' | 'missing' | 'avoided' | 'unknown';
+
+export interface PlanSlot {
+  letter: string;
+  kind: SlotKind;
+  /** For one of the user's own types: its groups. */
+  groups?: MuscleGroup[];
+  /** Too little of its own work to be worth the trip (MIN_LIGHT_EXERCISES, LIGHT_DAY_SHARE). */
+  light?: true;
+  /** Within the user's least days; the rest are reserve. */
+  core: boolean;
+  items: PlanItem[];
+  sets: number;
+  minutes: number;
+  points: number;
+  /** Locked exercises that don't fit now, and why. */
+  held: { exerciseId: string; why: HeldWhy }[];
+}
+
+export interface RegionCover {
+  region: BodyRegion;
+  /** Sets the week asks for (Step 1). */
+  need: number;
+  /** Weighted sets the plan gives it. */
+  planned: number;
+  /** Slots that train it at weight 1. */
+  slots: number;
+}
+
+export type LabelPart = { code: 'onceEach' } | { code: 'twice'; groups: MuscleGroup[] } | { code: 'short'; regions: BodyRegion[] };
+
+export interface PlanOption {
+  slots: number;
+  /** Each workout's length: what the plan needs, never past the longest the user set. */
+  minutes: number;
+  /** What the goals need with no time limit; more than `minutes` when they don't fit. */
+  minutesNeeded: number;
+  plan: PlanSlot[];
+  cover: RegionCover[];
+  /** Sets short per region, biggest first. Empty when the goals fit. */
+  short: { region: BodyRegion; sets: number }[];
+  label: LabelPart[];
+  /** Work from a reserve day too light to go for that the other days had no room for. */
+  notPlaced?: { exerciseId: string; sets: number }[];
+}
+
+export interface DoesntFit {
+  /** What the goals need: `slots` workouts of `minutes`. */
+  needs: { slots: number; minutes: number };
+  /** The fewest days that fit, when some count up to MAX_SLOTS does. */
+  moreDays?: number;
+  /** The longest workout that fits, rounded up to LENGTH_STEP, when one up to MAX_LENGTH does. */
+  longer?: number;
+  /** Regions to trim, the furthest short first: always offered. */
+  trim: BodyRegion[];
+}
+
+export interface RegionTarget {
+  region: BodyRegion;
+  /** Weekly sets still to plan: the range's low for the goal, less this week's work. */
+  need: number;
+  /** The range's high: past it, no set more. */
+  cap: number;
+}
+
+export interface PlannedWeek {
+  targets: RegionTarget[];
+  /** Regions a limitation leaves nothing to train: no need, never short. */
+  paused: BodyRegion[];
+  /** A pinned count: options are lengths. Otherwise one per day count. */
+  pinned: boolean;
+  options: PlanOption[];
+  /** Index into `options`. */
+  recommended: number;
+  doesntFit?: DoesntFit;
+}
+
+// ---------- Step 1. Weekly sets per region ----------
+
+/**
+ * For each region, the sets to plan this week: the low of its range for its goal (balance.ts), none
+ * for an ignored or paused region, less the week's work so far by region weight.
+ */
+export function weeklyTargets(goals: RegionGoals, paused: ReadonlySet<BodyRegion>, week: RegionSets = new Map()): RegionTarget[] {
+  return BODY_REGIONS.map((region) => {
+    const goal = goals[region];
+    const { low, high } = regionRange(region, goal);
+    const none = goal === 'ignore' || paused.has(region);
+    return { region, need: none ? 0 : Math.max(0, low - (week.get(region) ?? 0)), cap: high };
+  });
+}
+
+// ---------- Step 3. Fill ----------
+
+interface Context {
+  input: PlannerInput;
+  candidates: Exercise[];
+  order: Map<string, number>;
+  done: Set<string>;
+  lastDone: Map<string, string>;
+  excluded: Set<string>;
+  marked: Set<string>;
+  targets: Map<BodyRegion, RegionTarget>;
+  paused: Set<BodyRegion>;
+  /** A usual workout's work sets, for light days. */
+  daySets: number;
+  /** The big groups of the user's own rotation types, as `signature()` writes them. */
+  ownTypes: Set<string>;
+  splits: Map<number, { templates: SlotTemplate[]; unlike: number }[]>;
+}
+
+interface WorkSlot extends PlanSlot {
+  template: SlotTemplate;
+  regionSets: Map<BodyRegion, number>;
+  spine: number;
+  maxSets: number;
+}
+
+const tierOf = (goal: string | undefined) => (goal === 'focus' ? 0 : goal === 'maintain' ? 2 : 1);
+const DIFFICULTY_ORDER: Record<Difficulty, number> = { light: 0, medium: 1, hard: 2 };
+
+function context(input: PlannerInput): Context {
+  const { exercises, workouts, limits, gear, avoid } = input;
+  const order = new Map([...exercises.keys()].map((id, i) => [id, i]));
+  const lastDone = new Map<string, string>();
+  for (const w of workouts) for (const [id, n] of Object.entries(w.workSets)) if (n > 0 && exercises.has(id)) lastDone.set(id, w.date);
+  for (const [id, sessions] of input.sessions ?? []) {
+    const last = sessions.at(-1)?.date;
+    if (last && (lastDone.get(id) ?? '') < last) lastDone.set(id, last);
+  }
+  const done = new Set(lastDone.keys());
+  const marked = new Set(input.sometimes?.marked ?? []);
+  // Never planned: avoided, paused, waiting, medium stress a pause doesn't offer, and what the gym lacks.
+  const excluded = new Set([...notOffered(avoid, limits), ...gear.no]);
+  const singleLimb = new Set(Object.values(SINGLE_LIMB));
+  const candidates = [...exercises.values()].filter((e) => regionsOf(e).main.length && (!singleLimb.has(e.id) || done.has(e.id)));
+  // A region with exercises for it, every one of them kept out by a limitation, is paused for the week.
+  const limited = new Set([...notOffered(new Set(), limits)]);
+  const paused = new Set(limits.regions);
+  for (const region of BODY_REGIONS) {
+    const forIt = candidates.filter((e) => regionsOf(e).main.includes(region));
+    if (forIt.length && forIt.every((e) => limited.has(e.id))) paused.add(region);
+  }
+  const targets = new Map(weeklyTargets(input.goals, paused, input.week).map((t) => [t.region, t]));
+  const recent = workouts.filter((w) => daysBetween(w.date, input.today) >= 0 && daysBetween(w.date, input.today) < OWN_SPLIT_DAYS);
+  const ownTypes = new Set(rotationKeys(recent, exercises as Map<string, Exercise>).filter(Boolean).map((key) => typeGroups(key).filter((g) => ROTATION_GROUPS.includes(g)).sort((a, b) => ROTATION_GROUPS.indexOf(a) - ROTATION_GROUPS.indexOf(b)).join('+')));
+  return { input, candidates, order, done, lastDone, excluded, marked, targets, paused, daySets: usualDaySets(workouts, exercises), ownTypes, splits: new Map() };
+}
+
+function newSlot(template: SlotTemplate, index: number, core: boolean, maxSets: number): WorkSlot {
+  return { letter: slotLetter(index), kind: template.kind, ...(template.groups && { groups: template.groups }), template, core, items: [], sets: 0, minutes: 0, points: 0, held: [], regionSets: new Map(), spine: 0, maxSets };
+}
+
+const allows = (slot: WorkSlot, region: BodyRegion) => slot.template.regions.includes(region);
+const regionSetsOf = (slot: WorkSlot, region: BodyRegion) => slot.regionSets.get(region) ?? 0;
+
+/** The chain a region pairs in, when pairing watches it. */
+function chainOf(region: BodyRegion): readonly BodyRegion[] | undefined {
+  if (!PAIRED_REGIONS.includes(region)) return undefined;
+  return CHAINS.push.includes(region) ? CHAINS.push : CHAINS.pull.includes(region) ? CHAINS.pull : undefined;
+}
+
+const heavyChain = (slot: WorkSlot | undefined, chain: readonly BodyRegion[]) =>
+  !!slot && chain.some((region) => PAIRED_REGIONS.includes(region) && regionSetsOf(slot, region) >= HEAVY_HELPER_SETS);
+
+/**
+ * Pairing at plan time: work for a chain goes where that chain already works hard (same day), or in a
+ * slot whose neighbours don't work it hard. Slots have no weekdays, so neighbours are the slots before
+ * and after, across the week's end too (`neighbours()`).
+ */
+function pairingAllows(slots: WorkSlot[], at: number, exercise: Exercise): boolean {
+  const work = regionsOf(exercise);
+  const near = neighbours(slots.length, at);
+  for (const region of BODY_REGIONS) {
+    if (!weightOf(work, region)) continue;
+    const chain = chainOf(region);
+    if (!chain || heavyChain(slots[at], chain)) continue;
+    if (near.some((i) => heavyChain(slots[i], chain))) return false;
+  }
+  return true;
+}
+
+/** A lift loading the lower back hard: at most MAX_SPINE_LIFTS a slot, none the slot before legs. */
+function spineAllows(slots: WorkSlot[], at: number, exercise: Exercise): boolean {
+  if (!isSpineLift(exercise)) return true;
+  const after = at + 1 < slots.length ? at + 1 : slots.length >= WRAP_SLOTS ? 0 : -1;
+  const next = after !== at ? slots[after]?.template : undefined;
+  const legsNext = !!next && next.kind !== 'full' && next.leads.includes('quads');
+  return slots[at].spine < MAX_SPINE_LIFTS && !legsNext;
+}
+
+/** The most sets of `exercise` the slot has room for: sets, and each region's per-slot cap. */
+function roomFor(slot: WorkSlot, exercise: Exercise): number {
+  let room = slot.maxSets - slot.sets;
+  const work = regionsOf(exercise);
+  for (const region of BODY_REGIONS) {
+    const weight = weightOf(work, region);
+    if (weight) room = Math.min(room, Math.floor((SESSION_REGION_SETS.high - regionSetsOf(slot, region)) / weight + 1e-9));
+  }
+  return Math.max(0, room);
+}
+
+const pointsAllow = (ctx: Context, slot: WorkSlot, exercise: Exercise) => slot.points + difficultyPoints(exercise) <= ctx.input.usualPoints + POINTS_ROOM;
+
+function addSets(slot: WorkSlot, exercise: Exercise, sets: number, remaining: Map<BodyRegion, number>): void {
+  const work = regionsOf(exercise);
+  slot.sets += sets;
+  for (const region of BODY_REGIONS) {
+    const weight = weightOf(work, region);
+    if (!weight) continue;
+    slot.regionSets.set(region, regionSetsOf(slot, region) + sets * weight);
+    remaining.set(region, (remaining.get(region) ?? 0) - sets * weight);
+  }
+}
+
+function place(ctx: Context, slot: WorkSlot, exercise: Exercise, item: Omit<PlanItem, 'exerciseId' | 'careful' | 'maybe'>, remaining: Map<BodyRegion, number>): void {
+  const careful = ctx.input.limits.careful.get(exercise.id);
+  slot.items.push({ exerciseId: exercise.id, ...item, ...(careful && { careful }), ...(ctx.input.gear.maybe.has(exercise.id) && { maybe: true as const }) });
+  slot.points += difficultyPoints(exercise);
+  if (isSpineLift(exercise)) slot.spine++;
+  addSets(slot, exercise, item.sets, remaining);
+}
+
+/** Pick order: done before, at the gym for sure before maybe, then by `then`, then catalogue order. */
+function ranked(ctx: Context, list: Exercise[], then: (a: Exercise, b: Exercise) => number): Exercise[] {
+  const { done, input, order } = ctx;
+  return [...list].sort(
+    (a, b) =>
+      Number(done.has(b.id)) - Number(done.has(a.id)) ||
+      Number(input.gear.maybe.has(a.id)) - Number(input.gear.maybe.has(b.id)) ||
+      then(a, b) ||
+      order.get(a.id)! - order.get(b.id)!,
+  );
+}
+
+const byRecent = (ctx: Context) => (a: Exercise, b: Exercise) => (ctx.lastDone.get(b.id) ?? '').localeCompare(ctx.lastDone.get(a.id) ?? '');
+const byDifficulty = (a: Exercise, b: Exercise) => DIFFICULTY_ORDER[difficultyOf(a)] - DIFFICULTY_ORDER[difficultyOf(b)];
+
+/**
+ * Usable for the plan: not kept out, not Sometimes (that has its own step), and not a hard exercise
+ * the user has never done: the planner doesn't bring in a heavy new lift by itself.
+ */
+const usable = (ctx: Context, exercise: Exercise) =>
+  !ctx.excluded.has(exercise.id) && !ctx.marked.has(exercise.id) && (ctx.done.has(exercise.id) || difficultyOf(exercise) !== 'hard');
+
+/**
+ * For an exercise with goal 'progress' at its machine's cap: a family sibling, or else another
+ * exercise for the same region and of the same kind, that has room, when the gym has one.
+ */
+function headroom(ctx: Context, exercise: Exercise, pool: Exercise[]): Exercise | undefined {
+  const capped = ctx.input.capped;
+  if (!capped?.has(exercise.id) || ctx.input.settings?.get(exercise.id)?.goal === 'maintain') return undefined;
+  const family = siblings(exercise.id);
+  const main = regionsOf(exercise).main[0];
+  // The single-limb version is the same machine, with the same cap: never in its place (standIn.ts).
+  const sameMachine = (e: Exercise) => SINGLE_LIMB[exercise.id] === e.id || SINGLE_LIMB[e.id] === exercise.id;
+  const fits = pool.filter((e) => e.id !== exercise.id && !capped.has(e.id) && !sameMachine(e) && (family.includes(e.id) || (e.compound === exercise.compound && regionsOf(e).main.includes(main))));
+  return [...fits].sort((a, b) => Number(family.includes(b.id)) - Number(family.includes(a.id)))[0];
+}
+
+function setsFor(ctx: Context, exercise: Exercise, derived: number): { sets: number; source: SetSource } {
+  return setCount(ctx.input.settings?.get(exercise.id), ctx.input.sessions?.get(exercise.id) ?? [], derived);
+}
+
+/** Slots in an option that may train `region` at weight 1. */
+const slotsTraining = (slots: WorkSlot[], region: BodyRegion) => Math.max(1, slots.filter((slot) => allows(slot, region)).length);
+
+/** Tries the ranked `pool` in `slot`; places the first that fits and returns it. */
+function tryPlace(
+  ctx: Context,
+  slots: WorkSlot[],
+  at: number,
+  pool: Exercise[],
+  derived: number,
+  remaining: Map<BodyRegion, number>,
+  reason: (exercise: Exercise) => PlanReason,
+  main: boolean,
+): Exercise | undefined {
+  const slot = slots[at];
+  if (slot.items.length >= MAX_SLOT_EXERCISES) return undefined;
+  for (const first of pool) {
+    const alt = headroom(ctx, first, pool);
+    const exercise = alt ?? first;
+    if (slot.items.some((item) => item.exerciseId === exercise.id)) continue;
+    if (!pointsAllow(ctx, slot, exercise) || !spineAllows(slots, at, exercise) || (!main && !pairingAllows(slots, at, exercise))) continue;
+    const count = setsFor(ctx, exercise, derived);
+    const sets = Math.min(count.sets, roomFor(slot, exercise));
+    if (sets < Math.min(MIN_EXERCISE_SETS, count.sets)) continue;
+    place(ctx, slot, exercise, { sets, setSource: count.source, main, reason: alt ? { code: 'headroom', instead: first.id } : reason(exercise) }, remaining);
+    return exercise;
+  }
+  return undefined;
+}
+
+/** Locks first: placed in their slot and never moved. One that doesn't fit now is held, with why. */
+function placeLocks(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  const { limits, gear, avoid, exercises } = ctx.input;
+  for (const lock of ctx.input.locks ?? []) {
+    const slot = slots.find((s) => s.letter === lock.slot);
+    if (!slot || slot.items.some((item) => item.exerciseId === lock.exerciseId)) continue;
+    const exercise = exercises.get(lock.exerciseId);
+    const why: HeldWhy | undefined = !exercise
+      ? 'unknown'
+      : limits.paused.has(lock.exerciseId) || limits.unoffered.has(lock.exerciseId)
+        ? 'paused'
+        : limits.waiting.has(lock.exerciseId)
+          ? 'waiting'
+          : gear.no.has(lock.exerciseId)
+            ? 'missing'
+            : avoid.has(lock.exerciseId)
+              ? 'avoided'
+              : undefined;
+    if (why || !exercise || slot.items.length >= MAX_SLOT_EXERCISES) {
+      slot.held.push({ exerciseId: lock.exerciseId, why: why ?? 'unknown' });
+      continue;
+    }
+    const region = regionsOf(exercise).main[0];
+    const derived = region ? derivedSets(ctx.targets.get(region)!.need, slotsTraining(slots, region), 1) : MIN_EXERCISE_SETS;
+    const count = setsFor(ctx, exercise, derived);
+    place(ctx, slot, exercise, { sets: count.sets, setSource: count.source, main: exercise.compound, reason: { code: 'locked' } }, remaining);
+  }
+}
+
+/** 1. Main lifts: one compound per region each slot leads on, core slots first. */
+function placeMainLifts(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  const used = new Map<BodyRegion, Set<string>>();
+  const order = [...slots.keys()].sort((a, b) => Number(slots[b].core) - Number(slots[a].core) || a - b);
+  for (const at of order) {
+    for (const region of slots[at].template.leads) {
+      // Nothing left to do for it, front delts after chest pressing say: no lift of its own.
+      if ((remaining.get(region) ?? 0) + 1e-9 < SHORT_MIN) continue;
+      if (slots[at].items.some((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region))) continue;
+      const pool = ranked(
+        ctx,
+        ctx.candidates.filter((e) => e.compound && usable(ctx, e) && regionsOf(e).main.includes(region)),
+        (a, b) => (ctx.done.has(a.id) ? byRecent(ctx)(a, b) : byDifficulty(a, b)),
+      );
+      // Another slot's lift for the region goes later, when the user has done something else for it.
+      const taken = used.get(region) ?? new Set();
+      const fresh = pool.filter((e) => !taken.has(e.id) && ctx.done.has(e.id));
+      const list = [...fresh, ...pool.filter((e) => !fresh.includes(e))];
+      const derived = derivedSets(ctx.targets.get(region)!.need, slotsTraining(slots, region), 1);
+      const placed = tryPlace(ctx, slots, at, list, derived, remaining, () => ({ code: 'mainLift', region }), true);
+      if (placed) used.set(region, taken.add(placed.id));
+    }
+  }
+}
+
+/** The region to fill next: Focus first, then normal, then Maintain; within a tier the furthest short. */
+function nextRegion(ctx: Context, remaining: Map<BodyRegion, number>, given: Set<BodyRegion>): BodyRegion | undefined {
+  const open = BODY_REGIONS.filter((region) => !given.has(region) && ctx.targets.get(region)!.need > 0 && (remaining.get(region) ?? 0) + 1e-9 >= SHORT_MIN);
+  const frontLast = (region: BodyRegion) => Number(region === 'frontDelts');
+  return open.sort(
+    (a, b) =>
+      tierOf(ctx.input.goals[a]) - tierOf(ctx.input.goals[b]) ||
+      frontLast(a) - frontLast(b) ||
+      remaining.get(b)! - remaining.get(a)! ||
+      BODY_REGIONS.indexOf(a) - BODY_REGIONS.indexOf(b),
+  )[0];
+}
+
+/** Weighted sets planned for a region across the week. */
+const plannedFor = (slots: WorkSlot[], region: BodyRegion) => slots.reduce((sum, slot) => sum + regionSetsOf(slot, region), 0);
+
+/** A set more on an exercise mainly for `region`, when the slot has six already. */
+function setMore(ctx: Context, slots: WorkSlot[], at: number, region: BodyRegion, remaining: Map<BodyRegion, number>): boolean {
+  const slot = slots[at];
+  const target = ctx.targets.get(region)!;
+  const range = regionRange(region, ctx.input.goals[region]);
+  if (rangePlace(plannedFor(slots, region) + (ctx.input.week?.get(region) ?? 0), range) === 'high') return false;
+  for (const item of slot.items) {
+    const exercise = ctx.input.exercises.get(item.exerciseId)!;
+    if (!regionsOf(exercise).main.includes(region) || item.sets >= MAX_WORK_SETS || difficultyOf(exercise) === 'hard') continue;
+    if (ctx.input.lastSetDrop?.has(exercise.id) || ctx.input.limits.careful.has(exercise.id) || roomFor(slot, exercise) < 1) continue;
+    if (target.need <= 0) continue;
+    item.sets++;
+    item.extraSets = (item.extraSets ?? 0) + 1;
+    item.extraFor = region;
+    addSets(slot, exercise, 1, remaining);
+    return true;
+  }
+  return false;
+}
+
+/** 2. Deficits: an isolation exercise for the region furthest short, in the first slot it fits. */
+function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  const given = new Set<BodyRegion>();
+  for (;;) {
+    const region = nextRegion(ctx, remaining, given);
+    if (!region) return;
+    const pool = ranked(
+      ctx,
+      ctx.candidates.filter((e) => usable(ctx, e) && regionsOf(e).main.includes(region)),
+      (a, b) => byDifficulty(a, b) || byRecent(ctx)(a, b),
+    );
+    const short = Math.floor(remaining.get(region)! + 1e-9);
+    const goal = ctx.input.goals[region];
+    let placed = false;
+    // Core slots first, the lightest first, so the week's workouts come out about as long as each other.
+    // A slot with something for it already comes after the rest, so the work spreads over the week.
+    const hasOwn = (at: number) => slots[at].items.some((item) => !item.main && regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region));
+    const order = [...slots.keys()].sort(
+      (a, b) => Number(slots[b].core) - Number(slots[a].core) || Number(hasOwn(a)) - Number(hasOwn(b)) || slots[a].sets - slots[b].sets || a - b,
+    );
+    for (const at of order) {
+      if (placed) break;
+      if (!allows(slots[at], region) || regionSetsOf(slots[at], region) + 1 > SESSION_REGION_SETS.high) continue;
+      const helperWork = 0;
+      const sharing = 1 + slots[at].items.filter((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region)).length;
+      const derived = derivedSets(remaining.get(region)!, 1, sharing, helperWork);
+      const reason = (): PlanReason =>
+        !slots[at].core ? { code: 'topUp', region } : goal === 'focus' ? { code: 'focus', region } : { code: 'short', region, sets: short };
+      placed =
+        !!tryPlace(ctx, slots, at, pool.filter((e) => !slots[at].items.some((item) => item.exerciseId === e.id)), derived, remaining, reason, false) ||
+        (slots[at].items.length >= MAX_SLOT_EXERCISES && setMore(ctx, slots, at, region, remaining));
+    }
+    if (!placed) given.add(region);
+  }
+}
+
+/** 4. Sometimes: one due exercise a week, in a slot that trains its muscle, in place of a filler for it, or on top. */
+function placeSometimes(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  const due = ctx.input.sometimes?.due ?? [];
+  for (const id of due) {
+    const exercise = ctx.input.exercises.get(id);
+    if (!exercise || ctx.excluded.has(id)) continue;
+    const main = regionsOf(exercise).main;
+    for (let at = 0; at < slots.length; at++) {
+      const slot = slots[at];
+      if (!main.some((region) => allows(slot, region)) || slot.items.some((item) => item.exerciseId === id)) continue;
+      if (!spineAllows(slots, at, exercise)) continue;
+      // A filler for the same region, else the last one for the same group (glutes and legs, say).
+      const fillers = slot.items.map((item, i) => ({ item, i, other: ctx.input.exercises.get(item.exerciseId)! })).filter(({ item }) => !item.main && item.reason.code !== 'locked');
+      const sameRegion = fillers.find(({ other }) => regionsOf(other).main.some((region) => main.includes(region)));
+      const sameGroup = fillers.filter(({ other }) => groupOf(other.muscle) === groupOf(exercise.muscle)).at(-1);
+      const replace = (sameRegion ?? sameGroup)?.i ?? -1;
+      const reason: PlanReason = { code: 'sometimes', ...(ctx.input.sometimes!.lastDone.get(id) && { last: ctx.input.sometimes!.lastDone.get(id) }) };
+      if (replace >= 0) {
+        const [out] = slot.items.splice(replace, 1);
+        const outExercise = ctx.input.exercises.get(out.exerciseId)!;
+        slot.points -= difficultyPoints(outExercise);
+        addSets(slot, outExercise, -out.sets, remaining);
+        const count = setsFor(ctx, exercise, out.sets);
+        place(ctx, slot, exercise, { sets: Math.min(count.sets, Math.max(1, roomFor(slot, exercise))), setSource: count.source, main: false, reason }, remaining);
+        return;
+      }
+      if (slot.items.length < MAX_SLOT_EXERCISES && roomFor(slot, exercise) >= MIN_EXERCISE_SETS) {
+        const region = main[0];
+        const count = setsFor(ctx, exercise, derivedSets(Math.max(0, remaining.get(region) ?? 0), 1, 1));
+        place(ctx, slot, exercise, { sets: Math.min(count.sets, roomFor(slot, exercise)), setSource: count.source, main: false, reason }, remaining);
+        return;
+      }
+    }
+  }
+}
+
+/** Order in a slot: main lifts as the template leads, then compounds, then isolation; then pairing's rule 4. */
+function orderSlot(ctx: Context, slot: WorkSlot): void {
+  const exercises = ctx.input.exercises;
+  const rank = (item: PlanItem) => {
+    const exercise = exercises.get(item.exerciseId)!;
+    if (item.main) {
+      const lead = slot.template.leads.findIndex((region) => regionsOf(exercise).main.includes(region));
+      return lead < 0 ? 0 : lead;
+    }
+    return exercise.compound ? 10 : 20;
+  };
+  const sorted = slot.items.map((item, i) => ({ item, i })).sort((a, b) => rank(a.item) - rank(b.item) || a.i - b.i);
+  const ids = orderForDay(
+    sorted.map(({ item }) => item.exerciseId),
+    exercises,
+  );
+  const byId = new Map(slot.items.map((item) => [item.exerciseId, item]));
+  slot.items = ids.map((id) => byId.get(id)!);
+}
+
+interface Fill {
+  slots: PlanSlot[];
+  remaining: Map<BodyRegion, number>;
+}
+
+/** What a goal weighs when choosing core days and splits: Focus most, Maintain least. */
+const GOAL_WEIGHT = (goal: string | undefined) => (goal === 'focus' ? 2 : goal === 'maintain' ? 0.5 : 1);
+/** Regions a slot is for: its template's, less what joins any day (all of the big ones for full body). */
+const ownRegions = (template: SlotTemplate) => template.regions.filter((region) => !ANY_DAY_REGIONS.includes(region));
+
+/**
+ * How much a slot matters for the goals: the goal-weighted need of the regions it's for, each shared
+ * by the slots that train it. The most important ones are core; the rest are reserve.
+ */
+function importance(ctx: Context, templates: SlotTemplate[], at: number): number {
+  return ownRegions(templates[at]).reduce((sum, region) => {
+    const sharing = templates.filter((t) => ownRegions(t).includes(region)).length;
+    return sum + (GOAL_WEIGHT(ctx.input.goals[region]) * ctx.targets.get(region)!.need) / sharing;
+  }, 0);
+}
+
+/** One fill of `templates`, each slot within `maxSets` work sets. The `core` most important slots are core. */
+function fillWeek(ctx: Context, templates: SlotTemplate[], core: number, maxSets: number): Fill {
+  const rank = [...templates.keys()].sort((a, b) => importance(ctx, templates, b) - importance(ctx, templates, a) || a - b);
+  const isCore = new Set(rank.slice(0, core));
+  const slots = templates.map((template, i) => newSlot(template, i, isCore.has(i), maxSets));
+  const remaining = new Map([...ctx.targets.values()].map((t) => [t.region, t.need]));
+  placeLocks(ctx, slots, remaining);
+  placeMainLifts(ctx, slots, remaining);
+  fillDeficits(ctx, slots, remaining);
+  placeSometimes(ctx, slots, remaining);
+  for (const slot of slots) {
+    orderSlot(ctx, slot);
+    slot.minutes = roundUp(slot.sets * ctx.input.minutesPerSet, MINUTES_ROUND);
+    if (isLight(ctx, slot)) slot.light = true;
+  }
+  return { slots: slots.map(({ regionSets: _, spine: __, maxSets: ___, template: ____, ...slot }) => slot), remaining };
+}
+
+/**
+ * Not worth the trip, as a limitation's light day reads it (next.ts): fewer than MIN_LIGHT_EXERCISES
+ * exercises for what the slot is for, or under LIGHT_DAY_SHARE of a usual workout's sets on them.
+ */
+function isLight(ctx: Context, slot: WorkSlot): boolean {
+  const own = ownRegions(slot.template);
+  const mine = slot.items.filter((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.some((region) => own.includes(region)));
+  const sets = mine.reduce((sum, item) => sum + item.sets, 0);
+  return mine.length < MIN_LIGHT_EXERCISES || sets < LIGHT_DAY_SHARE * Math.min(ctx.daySets, slot.maxSets);
+}
+
+const roundUp = (n: number, step: number) => Math.ceil(n / step - 1e-9) * step;
+
+// ---------- Step 4. Options ----------
+
+function shortOf(ctx: Context, remaining: Map<BodyRegion, number>): PlanOption['short'] {
+  return BODY_REGIONS.flatMap((region) => {
+    // Under a set is what helpers' half sets leave over, not short.
+    const sets = Math.floor((remaining.get(region) ?? 0) + 1e-9);
+    return ctx.targets.get(region)!.need > 0 && sets >= SHORT_MIN ? [{ region, sets }] : [];
+  }).sort((a, b) => b.sets - a.sets || BODY_REGIONS.indexOf(a.region) - BODY_REGIONS.indexOf(b.region));
+}
+
+const BIG_GROUPS: readonly MuscleGroup[] = ROTATION_GROUPS;
+
+function optionOf(ctx: Context, fill: Fill, minutesNeeded: number): PlanOption {
+  const exercises = ctx.input.exercises;
+  const mains = (slot: PlanSlot) => new Set(slot.items.flatMap((item) => regionsOf(exercises.get(item.exerciseId)!).main));
+  const slotMains = fill.slots.map(mains);
+  const cover: RegionCover[] = BODY_REGIONS.map((region) => {
+    const need = ctx.targets.get(region)!.need;
+    return { region, need, planned: Math.round((need - (fill.remaining.get(region) ?? 0)) * 100) / 100, slots: slotMains.filter((set) => set.has(region)).length };
+  });
+  const short = shortOf(ctx, fill.remaining);
+  // Calves join any day: they don't make a legs day.
+  const big = (region: BodyRegion) => !ANY_DAY_REGIONS.includes(region);
+  const twice = BIG_GROUPS.filter((group) => slotMains.filter((set) => [...set].some((region) => big(region) && groupOf(MUSCLE_OF[region]) === group)).length >= 2);
+  const label: LabelPart[] = [];
+  if (twice.length) label.push({ code: 'twice', groups: [...twice] });
+  else if (cover.some((c) => c.need) && cover.every((c) => !c.need || c.slots >= 1)) label.push({ code: 'onceEach' });
+  if (short.length) label.push({ code: 'short', regions: short.map((s) => s.region) });
+  const longest = Math.max(0, ...fill.slots.map((slot) => slot.minutes));
+  return { slots: fill.slots.length, minutes: longest, minutesNeeded, plan: fill.slots, cover, short, label };
+}
+
+const shortTotal = (option: PlanOption) => option.short.reduce((sum, s) => sum + s.sets, 0);
+const maxSetsIn = (minutes: number, perSet: number) => Math.max(1, Math.floor(minutes / perSet + 1e-9));
+
+/** A light day costs a split as much as this many sets short. */
+export const LIGHT_DAY_COST = 8;
+
+/** The big groups a template's main lifts are for, as a rotation type would name them. */
+function signature(template: SlotTemplate): string {
+  return ROTATION_GROUPS.filter((group) => template.leads.some((region) => groupOf(MUSCLE_OF[region]) === group)).join('+');
+}
+
+/** The splits to try for `n` slots, each with how unlike the user's own types it is. */
+function candidates(ctx: Context, n: number): { templates: SlotTemplate[]; unlike: number }[] {
+  const cached = ctx.splits.get(n);
+  if (cached) return cached;
+  const { split, workouts, exercises, today } = ctx.input;
+  const own = split === 'auto' || n !== 3 ? ownSplit(n, workouts, exercises, today) : undefined;
+  const list = [...(own ? [own] : []), ...fixedSplits(n, split, workouts, exercises).map((kinds) => kinds.map(fixedTemplate))];
+  const result = list.map((templates) => ({ templates, unlike: templates.filter((t) => !ctx.ownTypes.has(signature(t))).length }));
+  ctx.splits.set(n, result);
+  return result;
+}
+
+/** The fill with no time limit, and how long its longest workout is. */
+function needed(ctx: Context, templates: SlotTemplate[], core: number): { fill: Fill; minutes: number } {
+  const fill = fillWeek(ctx, templates, core, Infinity);
+  const sets = Math.max(0, ...fill.slots.map((slot) => slot.sets));
+  return { fill, minutes: roundUp(sets * ctx.input.minutesPerSet, MINUTES_ROUND) };
+}
+
+/**
+ * `templates` as long as the goals need, up to `limit` minutes. A reserve day that isn't worth the
+ * trip isn't a day: the week is filled again without it, so its work goes into the other days where
+ * it fits, and what doesn't is `notPlaced`. The option then has fewer days.
+ */
+function optionWith(ctx: Context, templates: SlotTemplate[], core: number, limit: number): PlanOption {
+  let list = templates;
+  let option = fillOption(ctx, list, core, limit);
+  const dropped: PlanItem[] = [];
+  for (;;) {
+    const light = new Set(option.plan.flatMap((slot, i) => (slot.light && !slot.core ? [i] : [])));
+    if (!light.size || light.size >= list.length) break;
+    dropped.push(...option.plan.filter((_, i) => light.has(i)).flatMap((slot) => slot.items));
+    list = list.filter((_, i) => !light.has(i));
+    option = fillOption(ctx, list, Math.min(core, list.length), limit);
+  }
+  const planned = new Set(option.plan.flatMap((slot) => slot.items.map((item) => item.exerciseId)));
+  const notPlaced = dropped.filter((item) => !planned.has(item.exerciseId)).map(({ exerciseId, sets }) => ({ exerciseId, sets }));
+  return notPlaced.length ? { ...option, notPlaced } : option;
+}
+
+function fillOption(ctx: Context, templates: SlotTemplate[], core: number, limit: number): PlanOption {
+  const free = needed(ctx, templates, core);
+  if (free.minutes <= limit) return optionOf(ctx, free.fill, free.minutes);
+  return optionOf(ctx, fillWeek(ctx, templates, core, maxSetsIn(limit, ctx.input.minutesPerSet)), free.minutes);
+}
+
+/** What an option costs the goals: goal-weighted sets short, and LIGHT_DAY_COST a light day. */
+function cost(ctx: Context, option: PlanOption): number {
+  const short = option.short.reduce((sum, s) => sum + s.sets * GOAL_WEIGHT(ctx.input.goals[s.region]), 0);
+  // A reserve day only tops up what's short, so it may be light; a core day must be worth the trip.
+  return short + LIGHT_DAY_COST * option.plan.filter((slot) => slot.light && slot.core).length;
+}
+
+/**
+ * `n` workouts up to `limit` minutes, in the split that serves the goals best: the least cost, then
+ * the most like the user's own types, then the usual split. Returns the templates too, so a pinned
+ * count's shorter lengths keep the same split.
+ */
+function bestOption(ctx: Context, n: number, core: number, limit: number): { option: PlanOption; templates: SlotTemplate[] } {
+  let best: { option: PlanOption; templates: SlotTemplate[]; cost: number; unlike: number } | undefined;
+  for (const { templates, unlike } of candidates(ctx, n)) {
+    const option = optionWith(ctx, templates, core, limit);
+    const c = Math.round(cost(ctx, option) * 100) / 100;
+    if (!best || c < best.cost || (c === best.cost && unlike < best.unlike)) best = { option, templates, cost: c, unlike };
+  }
+  return best!;
+}
+
+const optionFor = (ctx: Context, n: number, core: number, limit: number) => bestOption(ctx, n, core, limit).option;
+
+/** The day counts a range offers. */
+function counts(days: PlannerInput['days']): number[] {
+  const min = Math.max(1, Math.min(MAX_SLOTS, days.min || days.max || 1));
+  const max = Math.max(min, Math.min(MAX_SLOTS, days.max || min));
+  return Array.from({ length: max - min + 1 }, (_, i) => min + i);
+}
+
+/**
+ * The week's options. A range gives one per day count, and with `more` one count past it when none
+ * in the range meets the goals. A pinned count gives lengths at that count, LENGTH_STEP apart, up to
+ * the longest the goals need within `maxMinutes`. Each option lengthens its workouts up to
+ * `maxMinutes` before leaving a goal short. Recommended: the fewest days (or shortest workouts) with
+ * nothing short, else the least short, ties to fewer days (or shorter). When nothing fits, `doesntFit`
+ * says what the goals need and what would help; nothing changes until the user picks.
+ */
+export function planWeek(input: PlannerInput): PlannedWeek {
+  const ctx = context(input);
+  const maxMinutes = Math.max(MIN_LENGTH, Math.min(MAX_LENGTH, input.maxMinutes));
+  const pinned = input.days.pinned !== undefined ? Math.max(1, Math.min(MAX_SLOTS, Math.round(input.days.pinned))) : undefined;
+  const options: PlanOption[] = [];
+  let tried: number;
+  if (pinned !== undefined) {
+    tried = pinned;
+    const chosen = bestOption(ctx, pinned, pinned, maxMinutes);
+    const free = needed(ctx, chosen.templates, pinned);
+    const top = free.minutes <= maxMinutes ? free.minutes : maxMinutes;
+    const topStep = Math.max(MIN_LENGTH, roundUp(top, LENGTH_STEP));
+    const lengths = Array.from({ length: LENGTH_OPTIONS - 1 }, (_, i) => topStep - (LENGTH_OPTIONS - 1 - i) * LENGTH_STEP).filter((m) => m >= MIN_LENGTH && m < top);
+    for (const length of lengths) options.push(optionWith(ctx, chosen.templates, pinned, length));
+    options.push(chosen.option);
+  } else {
+    const range = counts(input.days);
+    const core = range[0];
+    // A count whose extra day was too light to go for comes back with fewer days: shown once.
+    const add = (option: PlanOption) => {
+      if (!options.some((o) => o.slots === option.slots)) options.push(option);
+    };
+    for (const n of range) add(optionFor(ctx, n, core, maxMinutes));
+    tried = range[range.length - 1];
+    if (input.days.more && !options.some((o) => !o.short.length) && tried < MAX_SLOTS) {
+      tried++;
+      add(optionFor(ctx, tried, core, maxMinutes));
+    }
+    // A count that folded into a smaller one not in the range comes in its place by day count.
+    options.sort((a, b) => a.slots - b.slots);
+  }
+  const fits = options.findIndex((o) => !o.short.length);
+  const recommended =
+    fits >= 0 ? fits : options.reduce((best, o, i) => (shortTotal(o) < shortTotal(options[best]) ? i : best), 0);
+  const result: PlannedWeek = {
+    targets: [...ctx.targets.values()],
+    paused: BODY_REGIONS.filter((region) => ctx.paused.has(region)),
+    pinned: pinned !== undefined,
+    options,
+    recommended,
+  };
+  if (fits < 0) result.doesntFit = doesntFit(ctx, options[options.length - 1], tried, maxMinutes, options[recommended]);
+  return result;
+}
+
+/** What the goals need, and the levers that would make them fit: more days, longer workouts, trimming. */
+function doesntFit(ctx: Context, last: PlanOption, tried: number, maxMinutes: number, best: PlanOption): DoesntFit {
+  const core = best.plan.filter((slot) => slot.core).length || tried;
+  const fit: DoesntFit = { needs: { slots: tried, minutes: last.minutesNeeded }, trim: best.short.map((s) => s.region) };
+  for (let n = tried + 1; n <= MAX_SLOTS; n++) {
+    // Every one of the `n` days counted on, so none folds away as a light reserve.
+    const option = optionFor(ctx, n, n, maxMinutes);
+    // Allowing `n` days fits, even when a light extra day folds away and fewer are used.
+    if (!option.short.length) {
+      fit.moreDays = n;
+      break;
+    }
+  }
+  const longer = roundUp(last.minutesNeeded, LENGTH_STEP);
+  if (longer > maxMinutes && longer <= MAX_LENGTH && !optionFor(ctx, tried, core, longer).short.length) fit.longer = longer;
+  return fit;
+}

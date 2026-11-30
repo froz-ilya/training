@@ -1,0 +1,589 @@
+import { describe, expect, it } from 'vitest';
+import { difficultyOf, difficultyPoints } from '../catalog/difficulty';
+import { CATALOG } from '../catalog/exercises';
+import { stressOn } from '../catalog/joints';
+import { BODY_REGIONS, regionsOf, weightOf } from '../catalog/regions';
+import { catalogs } from '../i18n/messages';
+import { PLAN_MAX_DAYS, PLAN_MINUTES } from '../settings.svelte';
+import type { BodyRegion, Exercise, Limitation } from '../types';
+import { minutesPerSet } from './focus';
+import { NO_GEAR } from './gym';
+import { limitState, NO_LIMITS } from './limits';
+import type { RotationWorkout } from './next';
+import { isSpineLift, MAX_SPINE_LIFTS } from './pairing';
+import {
+  DEFAULT_USUAL_POINTS,
+  fixedSplits,
+  ownSplit,
+  PLAN_SET_MINUTES,
+  planMinutesPerSet,
+  LENGTH_STEP,
+  MAX_LENGTH,
+  MAX_SLOT_EXERCISES,
+  MAX_SLOTS,
+  MIN_LENGTH,
+  neighbours,
+  planWeek,
+  POINTS_ROOM,
+  splitFor,
+  TEMPLATES,
+  usualPoints,
+  weeklyTargets,
+  type PlanItem,
+  type PlannedWeek,
+  type PlannerInput,
+  type PlanOption,
+  type PlanSlot,
+} from './planner';
+import type { Session } from './strength';
+import { MAX_EXERCISE_SETS, MIN_EXERCISE_SETS, SESSION_REGION_SETS } from './volume';
+
+/** All data here is invented. */
+const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
+const get = (id: string) => exercises.get(id)!;
+/** A Monday. */
+const TODAY = '2026-03-23';
+
+const PUSH = ['barbell-bench-press', 'incline-dumbbell-press', 'cable-pushdown', 'lateral-raise'];
+const PULL = ['lat-pulldown', 'seated-cable-row', 'dumbbell-curl', 'face-pull'];
+const LEGS = ['barbell-squat', 'leg-press', 'lying-leg-curl', 'standing-calf-raise'];
+const DATES = ['2026-03-02', '2026-03-04', '2026-03-06', '2026-03-09', '2026-03-11', '2026-03-13', '2026-03-16', '2026-03-18', '2026-03-20'];
+
+function history(days: string[][], sets = 3, dates = DATES): { workouts: RotationWorkout[]; sessions: Map<string, Session[]> } {
+  const workouts: RotationWorkout[] = dates.map((date, i) => {
+    const ids = days[i % days.length];
+    return { id: `w${i}`, date, exerciseIds: ids, workSets: Object.fromEntries(ids.map((id) => [id, sets])), minutes: 50 };
+  });
+  const sessions = new Map<string, Session[]>();
+  for (const w of workouts) {
+    for (const [position, id] of w.exerciseIds.entries()) {
+      const session: Session = { workoutId: w.id, date: w.date, position: position + 1, sets: Array.from({ length: w.workSets[id] }, () => ({ kind: 'work' as const, weightKg: 40, reps: 10 })) };
+      sessions.set(id, [...(sessions.get(id) ?? []), session]);
+    }
+  }
+  return { workouts, sessions };
+}
+
+const PPL = history([PUSH, PULL, LEGS]);
+
+function input(over: Partial<PlannerInput> = {}): PlannerInput {
+  return {
+    today: TODAY,
+    exercises,
+    workouts: PPL.workouts,
+    sessions: PPL.sessions,
+    goals: {},
+    limits: NO_LIMITS,
+    gear: NO_GEAR,
+    avoid: new Set(),
+    days: { min: 3, max: 3, more: false },
+    maxMinutes: 90,
+    split: 'auto',
+    minutesPerSet: 3,
+    usualPoints: 10,
+    ...over,
+  };
+}
+
+const items = (option: PlanOption): PlanItem[] => option.plan.flatMap((slot) => slot.items);
+const ids = (option: PlanOption) => items(option).map((item) => item.exerciseId);
+const allItems = (week: PlannedWeek) => week.options.flatMap(items);
+const kinds = (option: PlanOption) => option.plan.map((slot) => slot.kind);
+const mainFor = (item: PlanItem, region: BodyRegion) => regionsOf(get(item.exerciseId)).main.includes(region);
+/** A fixed template of `kind`, or one of the user's own types that leads on `group`. */
+const isDay = (slot: PlanSlot, kind: 'push' | 'pull' | 'legs') =>
+  slot.kind === kind || (kind === 'legs' && slot.kind === 'lower') || (slot.kind === 'own' && !!slot.groups?.includes(({ push: 'chest', pull: 'back', legs: 'legs' } as const)[kind]));
+const dayOf = (option: PlanOption, kind: 'push' | 'pull' | 'legs') => option.plan.find((slot) => isDay(slot, kind))!;
+
+describe('weekly targets', () => {
+  it('ignored and paused regions need nothing; Focus asks more, Maintain less', () => {
+    const targets = new Map(weeklyTargets({ chest: 'focus', lats: 'maintain', biceps: 'ignore' }, new Set<BodyRegion>(['frontDelts'])).map((t) => [t.region, t]));
+    expect(targets.get('biceps')!.need).toBe(0);
+    expect(targets.get('frontDelts')!.need).toBe(0);
+    expect(targets.get('chest')!.need).toBe(12);
+    expect(targets.get('lats')!.need).toBe(3);
+    expect(targets.get('quads')!.need).toBe(8);
+  });
+
+  it('work done this week comes off the need, by region weight', () => {
+    const week = new Map<BodyRegion, number>([['chest', 5], ['triceps', 2.5]]);
+    const targets = new Map(weeklyTargets({}, new Set(), week).map((t) => [t.region, t.need]));
+    expect(targets.get('chest')).toBe(3);
+    expect(targets.get('triceps')).toBe(3.5);
+    expect(weeklyTargets({}, new Set(), new Map([['chest', 30]])).find((t) => t.region === 'chest')!.need).toBe(0);
+  });
+});
+
+describe('splits', () => {
+  it('has a split for 1 to 6 slots and never 7', () => {
+    expect(splitFor(1, 'auto')).toEqual(['full']);
+    expect(splitFor(2, 'auto')).toEqual(['full', 'full']);
+    expect(splitFor(3, 'fullBody')).toEqual(['full', 'full', 'full']);
+    expect(splitFor(3, 'pushPullLegs')).toEqual(['push', 'pull', 'legs']);
+    expect(splitFor(4, 'auto')).toEqual(['upper', 'lower', 'upper', 'lower']);
+    expect(splitFor(5, 'auto')).toEqual(['upper', 'lower', 'push', 'pull', 'legs']);
+    expect(splitFor(6, 'auto')).toEqual(['push', 'pull', 'legs', 'push', 'pull', 'legs']);
+    expect(splitFor(7, 'auto')).toHaveLength(6);
+    expect(MAX_SLOTS).toBe(PLAN_MAX_DAYS);
+    expect(MAX_LENGTH).toBe(PLAN_MINUTES.max);
+    expect(MIN_LENGTH).toBe(PLAN_MINUTES.min);
+  });
+
+  it("'auto' with 3 is push / pull / legs when the rotation has those days, else full body", () => {
+    expect(splitFor(3, 'auto', PPL.workouts, exercises)).toEqual(['push', 'pull', 'legs']);
+    const mixed = history([[...PUSH.slice(0, 2), ...PULL.slice(0, 2), LEGS[0]]]);
+    expect(splitFor(3, 'auto', mixed.workouts, exercises)).toEqual(['full', 'full', 'full']);
+    expect(splitFor(3, 'auto')).toEqual(['full', 'full', 'full']);
+  });
+
+  it('legs can take shoulders as a partner; push and pull keep to their chains', () => {
+    expect(TEMPLATES.legs.regions).toEqual(expect.arrayContaining(['frontDelts', 'sideDelts', 'rearDelts']));
+    expect(TEMPLATES.push.regions).not.toContain('biceps');
+    expect(TEMPLATES.pull.regions).not.toContain('triceps');
+    const week = planWeek(input({ goals: { sideDelts: 'focus', rearDelts: 'focus' } }));
+    const legs = dayOf(week.options[0], 'legs');
+    expect(legs.items.some((item) => get(item.exerciseId).muscle === 'shoulders')).toBe(true);
+  });
+
+  it('each count in a range gets a split of its own length, every day with work', () => {
+    const week = planWeek(input({ days: { min: 1, max: 6, more: false }, goals: { chest: 'focus', lats: 'focus', quads: 'focus' } }));
+    const counts = week.options.map((o) => o.slots);
+    expect(counts[0]).toBe(1);
+    expect([...counts].sort((a, b) => a - b)).toEqual(counts);
+    expect(new Set(counts).size).toBe(counts.length);
+    expect(Math.max(...counts)).toBeLessThanOrEqual(6);
+    for (const option of week.options) {
+      expect(option.plan.map((slot) => slot.letter)).toEqual(['A', 'B', 'C', 'D', 'E', 'F'].slice(0, option.slots));
+      for (const slot of option.plan) expect(slot.items.length).toBeGreaterThan(0);
+    }
+    const none = planWeek(input({ workouts: [], sessions: new Map(), days: { min: 1, max: 6, more: false } }));
+    // With no history there are no own types: one of the fixed splits for the count.
+    for (const option of none.options) expect(fixedSplits(option.slots, 'auto').map((k) => k.join())).toContain(kinds(option).join());
+  });
+
+  it("follows the user's own rotation types when they serve the goals as well", () => {
+    const option = planWeek(input()).options[0];
+    expect(option.plan.map((slot) => slot.kind)).toEqual(['own', 'own', 'own']);
+    expect(option.plan.map((slot) => slot.groups)).toEqual([['chest'], ['back'], ['legs']]);
+    const own = ownSplit(3, PPL.workouts, exercises, TODAY)!;
+    expect(own.map((t) => t.leads)).toEqual([['chest'], ['lats', 'upperBack'], ['quads', 'hamstrings']]);
+    expect(ownSplit(2, PPL.workouts, exercises, TODAY)).toBeUndefined();
+    expect(ownSplit(6, PPL.workouts, exercises, TODAY)!.map((t) => t.groups)).toEqual([['chest'], ['back'], ['legs'], ['chest'], ['back'], ['legs']]);
+  });
+
+  it('the week wraps from four days: the last slot is next to the first', () => {
+    expect(neighbours(3, 2)).toEqual([1]);
+    expect(neighbours(4, 3)).toEqual([2, 0]);
+    expect(neighbours(4, 0)).toEqual([3, 1]);
+    expect(neighbours(2, 0)).toEqual([1]);
+    expect(neighbours(1, 0)).toEqual([]);
+    // Push, pull, legs, push: the last push day runs into next week's first.
+    expect(ownSplit(4, PPL.workouts, exercises, TODAY)).toBeUndefined();
+    // Full body next to push across the week's end is no candidate either.
+    for (const kinds of fixedSplits(4, 'auto')) expect(kinds.includes('full') && kinds.includes('push')).toBe(false);
+    // Shoulder pressing on a legs day never runs into a push or upper day, next week's first included.
+    for (const pinned of [4, 5, 6]) {
+      const week = planWeek(input({ workouts: [], sessions: new Map(), days: { min: 0, max: 0, more: false, pinned }, maxMinutes: 150, goals: { frontDelts: 'focus', triceps: 'focus' } }));
+      for (const option of week.options) {
+        option.plan.forEach((slot, at) => {
+          if (slot.kind !== 'legs') return;
+          const pushNear = neighbours(option.plan.length, at).some((i) => ['push', 'upper', 'full'].includes(option.plan[i].kind));
+          if (pushNear) expect(slot.items.filter((item) => !item.main && weightOf(regionsOf(get(item.exerciseId)), 'frontDelts') > 0)).toEqual([]);
+        });
+      }
+    }
+  });
+
+  it('never two neighbouring days on the same chain from the own types', () => {
+    const two = history([PUSH, [...PUSH.slice(0, 2), 'dumbbell-shoulder-press'], LEGS]);
+    const own = ownSplit(3, two.workouts, exercises, TODAY);
+    if (own) for (let i = 1; i < own.length; i++) expect(own[i].leads.includes('chest') && own[i - 1].leads.includes('chest')).toBe(false);
+  });
+
+  it('picks a split with no light core day when a limitation empties one', () => {
+    const work = PPL.workouts.flatMap((w) => w.exerciseIds.map((exerciseId) => ({ workoutId: w.id, date: w.date, exerciseId })));
+    const limits = limitState([{ id: 'l', joint: 'shoulder', level: 'pause', from: '2026-03-17' }], exercises, TODAY, work);
+    const week = planWeek(input({ limits, days: { min: 2, max: 3, more: false }, maxMinutes: 120 }));
+    for (const option of week.options) {
+      expect(option.plan.filter((slot) => slot.light && slot.core)).toEqual([]);
+      expect(option.plan.filter((slot) => isDay(slot, 'push'))).toEqual([]);
+    }
+  });
+
+  it('a reserve day too light to go for is no day: its work moves to the others, and the count shows once', () => {
+    const work = PPL.workouts.flatMap((w) => w.exerciseIds.map((exerciseId) => ({ workoutId: w.id, date: w.date, exerciseId })));
+    const limits = limitState([{ id: 'l', joint: 'shoulder', level: 'pause', from: '2026-03-17' }], exercises, TODAY, work);
+    for (const maxMinutes of [45, 120]) {
+      const week = planWeek(input({ limits, days: { min: 2, max: 4, more: true }, maxMinutes }));
+      const counts = week.options.map((o) => o.slots);
+      expect(new Set(counts).size).toBe(counts.length);
+      for (const option of week.options) {
+        expect(option.plan.filter((slot) => slot.light)).toEqual([]);
+        const planned = new Set(ids(option));
+        for (const item of option.notPlaced ?? []) expect(planned.has(item.exerciseId)).toBe(false);
+      }
+    }
+    // Two pushdowns on a day of their own are folded into the other days.
+    const three = planWeek(input({ limits, days: { min: 2, max: 3, more: false }, maxMinutes: 120 }));
+    expect(three.options.every((o) => o.plan.every((slot) => slot.items.length >= 3))).toBe(true);
+  });
+
+  it('core days are the ones that matter most for the goals; the rest are reserve', () => {
+    const week = planWeek(input({ days: { min: 2, max: 3, more: false }, goals: { glutes: 'focus', quads: 'focus' } }));
+    const three = week.options.find((o) => o.slots === 3)!;
+    expect(three.plan.filter((slot) => slot.core)).toHaveLength(2);
+    expect(dayOf(three, 'legs').core).toBe(true);
+    expect(three.plan.find((slot) => !slot.core)!.items.every((item) => item.reason.code !== 'focus')).toBe(true);
+    const pinned = planWeek(input({ days: { min: 0, max: 0, more: false, pinned: 3 } }));
+    for (const option of pinned.options) expect(option.plan.every((slot) => slot.core)).toBe(true);
+  });
+
+  it("'more' adds one count only when the range doesn't fit, and never a 7th", () => {
+    const fits = planWeek(input({ workouts: [], sessions: new Map(), days: { min: 3, max: 4, more: true }, maxMinutes: 120 }));
+    expect(fits.options.some((o) => !o.short.length)).toBe(true);
+    expect(Math.max(...fits.options.map((o) => o.slots))).toBeLessThanOrEqual(4);
+    const tight = planWeek(input({ days: { min: 2, max: 2, more: true }, maxMinutes: 30 }));
+    expect(tight.options[0].short.length).toBeGreaterThan(0);
+    expect(tight.options.map((o) => o.slots)).toEqual([2, 3]);
+    const six = planWeek(input({ days: { min: 5, max: 6, more: true }, goals: Object.fromEntries(BODY_REGIONS.map((r) => [r, 'focus'])), maxMinutes: 30 }));
+    expect(Math.max(...six.options.map((o) => o.slots))).toBe(6);
+  });
+});
+
+describe('options', () => {
+  it('a range gives one option per count; the recommended one is the fewest days with nothing short', () => {
+    const week = planWeek(input({ days: { min: 2, max: 4, more: false }, maxMinutes: 75 }));
+    expect(week.pinned).toBe(false);
+    expect(week.options.map((o) => o.slots)).toEqual([2, 3, 4]);
+    const first = week.options.findIndex((o) => !o.short.length);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(week.recommended).toBe(first);
+    expect(week.doesntFit).toBeUndefined();
+  });
+
+  it('every option stays within the longest workout and shows what it needs', () => {
+    const week = planWeek(input({ days: { min: 1, max: 4, more: false }, maxMinutes: 45 }));
+    for (const option of week.options) {
+      expect(option.minutes).toBeLessThanOrEqual(45);
+      for (const slot of option.plan) expect(slot.sets * 3).toBeLessThanOrEqual(45);
+      if (option.short.length) expect(option.minutesNeeded).toBeGreaterThanOrEqual(option.minutes);
+    }
+  });
+
+  it('lengthens workouts up to the longest before leaving a goal short', () => {
+    const short = planWeek(input({ days: { min: 2, max: 2, more: false }, maxMinutes: 30 })).options[0];
+    const long = planWeek(input({ days: { min: 2, max: 2, more: false }, maxMinutes: 120 })).options[0];
+    expect(long.minutes).toBeGreaterThan(short.minutes);
+    expect(long.minutes).toBe(long.minutesNeeded);
+    expect(long.short.reduce((s, x) => s + x.sets, 0)).toBeLessThan(short.short.reduce((s, x) => s + x.sets, 0));
+  });
+
+  it('labels follow the fill', () => {
+    const week = planWeek(input({ days: { min: 1, max: 4, more: false }, maxMinutes: 120 }));
+    for (const option of week.options) {
+      const twice = option.label.find((p) => p.code === 'twice');
+      const short = option.label.find((p) => p.code === 'short');
+      expect(short ? short.regions : []).toEqual(option.short.map((s) => s.region));
+      if (option.slots === 1) expect(twice).toBeUndefined();
+      if (option.slots === 4) expect(twice && twice.groups).toEqual(['chest', 'back', 'legs']);
+      if (!twice && !short) expect(option.label).toEqual([{ code: 'onceEach' }]);
+    }
+    const one = week.options[0];
+    expect(one.label.some((p) => p.code === 'onceEach' || p.code === 'short')).toBe(true);
+  });
+
+  it('nothing to plan is no "every muscle once"; options run by day count', () => {
+    const none = planWeek(input({ goals: Object.fromEntries(BODY_REGIONS.map((r) => [r, 'ignore'])) }));
+    for (const option of none.options) expect(option.label).toEqual([]);
+    const week = planWeek(input({ days: { min: 1, max: 6, more: true }, goals: { chest: 'focus' } }));
+    const counts = week.options.map((o) => o.slots);
+    expect([...counts].sort((a, b) => a - b)).toEqual(counts);
+  });
+
+  it('cover says what each region needs, gets and in how many slots', () => {
+    const option = planWeek(input()).options[0];
+    const chest = option.cover.find((c) => c.region === 'chest')!;
+    expect(chest.need).toBe(8);
+    expect(chest.planned).toBeGreaterThanOrEqual(8);
+    expect(chest.slots).toBe(1);
+  });
+
+  it('a pinned count offers lengths at that count, each with its coverage, up to the longest', () => {
+    const week = planWeek(input({ days: { min: 2, max: 4, more: true, pinned: 3 }, maxMinutes: 90, goals: { chest: 'focus' } }));
+    expect(week.pinned).toBe(true);
+    expect(week.options.every((o) => o.slots === 3)).toBe(true);
+    expect(week.options.length).toBeGreaterThan(1);
+    const minutes = week.options.map((o) => o.minutes);
+    expect([...minutes].sort((a, b) => a - b)).toEqual(minutes);
+    expect(Math.max(...minutes)).toBeLessThanOrEqual(90);
+    for (const option of week.options) expect(option.cover).toHaveLength(BODY_REGIONS.length);
+    for (let i = 1; i < week.options.length - 1; i++) expect(week.options[i].minutes - week.options[i - 1].minutes).toBeLessThanOrEqual(LENGTH_STEP);
+  });
+
+  it('a pinned count recommends the shortest length that fits', () => {
+    const week = planWeek(input({ days: { min: 0, max: 0, more: false, pinned: 4 }, maxMinutes: 120 }));
+    const fit = week.options.findIndex((o) => !o.short.length);
+    expect(fit).toBeGreaterThanOrEqual(0);
+    expect(week.recommended).toBe(fit);
+  });
+});
+
+describe("goals that don't fit", () => {
+  const focusAll = { chest: 'focus', lats: 'focus', upperBack: 'focus', quads: 'focus', hamstrings: 'focus', glutes: 'focus', sideDelts: 'focus', biceps: 'focus', triceps: 'focus' } as const;
+
+  it('says what the goals need and offers the levers that help; nothing changes by itself', () => {
+    const base = input({ days: { min: 2, max: 2, more: false }, maxMinutes: 45, goals: { ...focusAll } });
+    const before = structuredClone({ goals: base.goals, days: base.days, maxMinutes: base.maxMinutes });
+    const week = planWeek(base);
+    const fit = week.doesntFit!;
+    expect(fit).toBeDefined();
+    expect(fit.needs.slots).toBe(2);
+    expect(fit.needs.minutes).toBeGreaterThan(45);
+    expect(fit.trim.length).toBeGreaterThan(0);
+    expect(fit.trim).toEqual(week.options[week.recommended].short.map((s) => s.region));
+    if (fit.moreDays !== undefined) {
+      expect(fit.moreDays).toBeGreaterThan(2);
+      expect(fit.moreDays).toBeLessThanOrEqual(MAX_SLOTS);
+      expect(planWeek({ ...base, days: { min: 2, max: fit.moreDays, more: false } }).options.at(-1)!.short).toEqual([]);
+    }
+    if (fit.longer !== undefined) {
+      expect(fit.longer % LENGTH_STEP).toBe(0);
+      expect(fit.longer).toBeLessThanOrEqual(MAX_LENGTH);
+      expect(planWeek({ ...base, maxMinutes: fit.longer }).options[0].short).toEqual([]);
+    }
+    expect(fit.moreDays !== undefined || fit.longer !== undefined).toBe(true);
+    expect({ goals: base.goals, days: base.days, maxMinutes: base.maxMinutes }).toEqual(before);
+  });
+
+  it('offers more days when longer workouts alone cannot fit what one slot may hold', () => {
+    // Chest on Focus needs 12, one push slot holds 8: only another day helps.
+    const week = planWeek(input({ split: 'pushPullLegs', days: { min: 3, max: 3, more: false }, maxMinutes: 150, goals: { chest: 'focus' } }));
+    expect(week.doesntFit?.moreDays).toBe(4);
+    expect(week.doesntFit?.longer).toBeUndefined();
+  });
+
+  it('when even 6 days of 150 min leave a shortfall, only trimming is offered', () => {
+    const week = planWeek(input({ days: { min: 6, max: 6, more: true }, maxMinutes: 150, usualPoints: 2, goals: { ...focusAll } }));
+    expect(week.options.map((o) => o.slots)).toEqual([6]);
+    expect(week.doesntFit).toEqual({ needs: expect.any(Object), trim: expect.arrayContaining(['chest']) });
+  });
+
+  it('a pinned count that does not fit offers more days', () => {
+    const week = planWeek(input({ days: { min: 0, max: 0, more: false, pinned: 1 }, maxMinutes: 60, goals: { ...focusAll } }));
+    expect(week.doesntFit?.needs.slots).toBe(1);
+    expect(week.doesntFit?.moreDays).toBeGreaterThan(1);
+  });
+});
+
+describe('fill', () => {
+  const big = planWeek(input({ days: { min: 1, max: 6, more: false }, maxMinutes: 75, goals: { chest: 'focus', quads: 'focus', biceps: 'maintain' } }));
+
+  it('keeps each slot within its limits: sets, exercises, points and the per-region cap', () => {
+    for (const option of big.options) {
+      for (const slot of option.plan) {
+        expect(slot.sets * 3).toBeLessThanOrEqual(75);
+        expect(slot.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
+        expect(slot.points).toBe(slot.items.reduce((sum, item) => sum + difficultyPoints(get(item.exerciseId)), 0));
+        expect(slot.points).toBeLessThanOrEqual(10 + POINTS_ROOM);
+        expect(slot.sets).toBe(slot.items.reduce((sum, item) => sum + item.sets, 0));
+        for (const region of BODY_REGIONS) {
+          const sets = slot.items.reduce((sum, item) => sum + item.sets * weightOf(regionsOf(get(item.exerciseId)), region), 0);
+          expect(sets).toBeLessThanOrEqual(SESSION_REGION_SETS.high);
+        }
+      }
+    }
+  });
+
+  it('every item has a reason, and a reason the interface can say', () => {
+    for (const item of allItems(big)) {
+      expect(item.reason.code).toBeTruthy();
+      const key = item.reason.code === 'short' ? 'planner.reason.short.other' : item.reason.code === 'sometimes' ? 'planner.reason.sometimes' : `planner.reason.${item.reason.code}`;
+      expect(catalogs.en[key as keyof typeof catalogs.en]).toBeTruthy();
+    }
+    for (const code of ['own', 'usual', 'derived']) expect(catalogs.ru[`planner.sets.${code}` as keyof typeof catalogs.ru]).toBeTruthy();
+  });
+
+  it('main lifts lead each slot, compounds before isolation', () => {
+    for (const option of big.options) {
+      for (const slot of option.plan) {
+        if (slot.items.some((item) => item.main)) expect(slot.items[0].main).toBe(true);
+        const firstIsolation = slot.items.findIndex((item) => !get(item.exerciseId).compound);
+        const lastMain = slot.items.map((item) => item.main).lastIndexOf(true);
+        if (firstIsolation >= 0 && lastMain >= 0) expect(lastMain).toBeLessThan(firstIsolation);
+      }
+    }
+  });
+
+  it('prefers what the user has done, with their usual sets; the user’s own count wins', () => {
+    const option = planWeek(input({ split: 'pushPullLegs' })).options[0];
+    const push = dayOf(option, 'push');
+    expect(push.items[0]).toMatchObject({ exerciseId: 'barbell-bench-press', sets: 3, setSource: 'usual', main: true, reason: { code: 'mainLift', region: 'chest' } });
+    const own = planWeek(input({ split: 'pushPullLegs', settings: new Map([['barbell-bench-press', { workSets: 4 }]]) }));
+    expect(dayOf(own.options[0], 'push').items[0]).toMatchObject({ exerciseId: 'barbell-bench-press', sets: 4, setSource: 'own' });
+  });
+
+  it('something new gets sets worked out from the week, 2 to 4', () => {
+    const week = planWeek(input({ workouts: [], sessions: new Map(), split: 'fullBody' }));
+    for (const item of allItems(week)) {
+      expect(item.setSource).toBe('derived');
+      expect(item.sets - (item.extraSets ?? 0)).toBeGreaterThanOrEqual(MIN_EXERCISE_SETS);
+      expect(item.sets - (item.extraSets ?? 0)).toBeLessThanOrEqual(MAX_EXERCISE_SETS);
+    }
+  });
+
+  it('never brings in a hard exercise the user has never done', () => {
+    const week = planWeek(input({ workouts: [], sessions: new Map(), days: { min: 1, max: 6, more: false } }));
+    expect(allItems(week).filter((item) => difficultyOf(get(item.exerciseId)) === 'hard')).toEqual([]);
+  });
+
+  it('a set more never goes past MAX_WORK_SETS, on a hard exercise or where the last set drops off', () => {
+    const drop = new Set(['lateral-raise', 'lying-leg-curl']);
+    const week = planWeek(input({ days: { min: 1, max: 2, more: false }, maxMinutes: 150, lastSetDrop: drop, goals: { sideDelts: 'focus', hamstrings: 'focus' } }));
+    for (const item of allItems(week)) {
+      if (!item.extraSets) continue;
+      expect(item.sets).toBeLessThanOrEqual(5);
+      expect(difficultyOf(get(item.exerciseId))).not.toBe('hard');
+      expect(drop.has(item.exerciseId)).toBe(false);
+    }
+  });
+
+  it('at most one lift loading the lower back hard a slot, and none the slot before legs', () => {
+    const spine = history([['deadlift', 'barbell-row', 'barbell-squat', 'romanian-deadlift'], PUSH]);
+    const week = planWeek(input({ ...spine, days: { min: 1, max: 6, more: false }, maxMinutes: 150, goals: { lowerBack: 'focus', hamstrings: 'focus' } }));
+    for (const option of week.options) {
+      option.plan.forEach((slot, i) => {
+        const lifts = slot.items.filter((item) => isSpineLift(get(item.exerciseId)));
+        expect(lifts.length).toBeLessThanOrEqual(MAX_SPINE_LIFTS);
+        const next = option.plan[i + 1 < option.plan.length ? i + 1 : option.plan.length >= 4 ? 0 : -1]?.kind;
+        if (next === 'legs' || next === 'lower') expect(lifts).toEqual([]);
+      });
+    }
+  });
+
+  it('keeps a chain off a slot whose neighbour works it hard: no curls on the push day next to pull', () => {
+    const week = planWeek(input({ days: { min: 5, max: 6, more: false }, maxMinutes: 150, goals: { biceps: 'focus', triceps: 'focus' } }));
+    for (const option of week.options) {
+      for (const slot of option.plan) {
+        if (slot.kind === 'push') expect(slot.items.filter((item) => mainFor(item, 'biceps'))).toEqual([]);
+        if (slot.kind === 'pull' || slot.kind === 'lower' || slot.kind === 'legs') expect(slot.items.filter((item) => mainFor(item, 'triceps'))).toEqual([]);
+      }
+    }
+  });
+
+  it('triceps go after the bench press, and front-delt work comes only for a real shortfall', () => {
+    const option = planWeek(input({ split: 'pushPullLegs' })).options[0];
+    const push = dayOf(option, 'push').items.map((item) => item.exerciseId);
+    expect(push.indexOf('cable-pushdown')).toBeGreaterThan(push.indexOf('barbell-bench-press'));
+    expect(ids(option).filter((id) => regionsOf(get(id)).main.includes('frontDelts'))).toEqual([]);
+  });
+
+  it('is the same every time for the same inputs', () => {
+    const a = planWeek(input({ days: { min: 1, max: 6, more: true }, goals: { chest: 'focus' } }));
+    const b = planWeek(input({ days: { min: 1, max: 6, more: true }, goals: { chest: 'focus' } }));
+    expect(b).toEqual(a);
+  });
+});
+
+describe('what may be planned', () => {
+  const shoulder = (exercises?: Limitation['exercises']): Limitation => ({ id: 'l1', joint: 'shoulder', level: 'pause', from: '2026-03-17', ...(exercises && { exercises }) });
+  const work = PPL.workouts.flatMap((w) => w.exerciseIds.map((exerciseId) => ({ workoutId: w.id, date: w.date, exerciseId })));
+
+  it('a shoulder pause plans no chest presses unless allowed, and still plans triceps', () => {
+    const limits = limitState([shoulder()], exercises, TODAY, work);
+    const week = planWeek(input({ limits, days: { min: 2, max: 4, more: false } }));
+    for (const item of allItems(week)) {
+      expect(limits.paused.has(item.exerciseId)).toBe(false);
+      expect(limits.unoffered.has(item.exerciseId)).toBe(false);
+      expect(get(item.exerciseId).muscle === 'chest' && get(item.exerciseId).compound).toBe(false);
+    }
+    expect(week.paused).toContain('chest');
+    expect(week.targets.find((t) => t.region === 'chest')!.need).toBe(0);
+    expect(week.options.flatMap((o) => o.short.map((s) => s.region))).not.toContain('chest');
+    expect(allItems(week).some((item) => item.exerciseId === 'cable-pushdown')).toBe(true);
+  });
+
+  it('a press the user allowed or keeps careful comes back, careful ones marked', () => {
+    const limits = limitState([shoulder({ 'dumbbell-floor-press': 'careful' })], exercises, TODAY, work);
+    const week = planWeek(input({ limits }));
+    const press = allItems(week).find((item) => item.exerciseId === 'dumbbell-floor-press');
+    expect(press).toMatchObject({ careful: 'shoulder' });
+    expect(week.paused).not.toContain('chest');
+    for (const item of allItems(week)) if (stressOn(get(item.exerciseId), 'shoulder') === 'high') expect(item.exerciseId).toBe('never');
+  });
+
+  it('never plans what the gym lacks or the user avoids; maybe is marked and comes after yes', () => {
+    const gear = { no: new Set(['lat-pulldown', 'leg-press']), maybe: new Set(['seated-cable-row']) };
+    const week = planWeek(input({ gear, avoid: new Set(['face-pull']), days: { min: 1, max: 6, more: false } }));
+    const planned = new Set(allItems(week).map((item) => item.exerciseId));
+    for (const id of ['lat-pulldown', 'leg-press', 'face-pull']) expect(planned.has(id)).toBe(false);
+    for (const item of allItems(week)) if (item.exerciseId === 'seated-cable-row') expect(item.maybe).toBe(true);
+  });
+
+  it('a machine at its cap gives way to a sibling with room when the goal is progress', () => {
+    const both = history([PUSH, ['lat-pulldown', 'close-grip-pulldown', 'seated-cable-row', 'dumbbell-curl'], LEGS]);
+    const capped = new Set(['lat-pulldown']);
+    const option = planWeek(input({ ...both, capped, split: 'pushPullLegs' })).options[0];
+    const pull = dayOf(option, 'pull');
+    expect(pull.items.map((item) => item.exerciseId)).not.toContain('lat-pulldown');
+    expect(pull.items.find((item) => item.exerciseId === 'close-grip-pulldown')?.reason).toEqual({ code: 'headroom', instead: 'lat-pulldown' });
+    const holding = planWeek(input({ ...both, capped, settings: new Map([['lat-pulldown', { goal: 'maintain' }]]) })).options[0];
+    expect(ids(holding)).toContain('lat-pulldown');
+  });
+
+  it('the single-limb version of a capped machine never takes its place: same machine, same cap', () => {
+    const legs = history([PUSH, PULL, ['barbell-squat', 'leg-press', 'lying-leg-curl', 'single-leg-lying-curl']]);
+    const capped = new Set(['lying-leg-curl']);
+    const week = planWeek(input({ ...legs, capped, goals: { hamstrings: 'focus' }, days: { min: 2, max: 4, more: false } }));
+    const headroom = allItems(week).filter((item) => item.reason.code === 'headroom');
+    expect(headroom.length).toBeGreaterThan(0);
+    for (const item of headroom) expect(item.exerciseId).not.toBe('single-leg-lying-curl');
+  });
+
+  it('a due Sometimes exercise comes once a week; a resting one stays out', () => {
+    const sometimes = { marked: new Set(['hip-thrust', 'leg-extension']), due: ['hip-thrust'], lastDone: new Map([['hip-thrust', '2026-02-01']]) };
+    const week = planWeek(input({ sometimes, days: { min: 3, max: 4, more: false } }));
+    for (const option of week.options) {
+      const hip = items(option).filter((item) => item.exerciseId === 'hip-thrust');
+      expect(hip).toHaveLength(1);
+      expect(hip[0].reason).toEqual({ code: 'sometimes', last: '2026-02-01' });
+      expect(ids(option)).not.toContain('leg-extension');
+    }
+  });
+
+  it('a lock goes in its slot first; one a limitation pauses is held with why', () => {
+    const locks = [{ slot: 'B', exerciseId: 'hammer-curl' }, { slot: 'A', exerciseId: 'overhead-press' }];
+    const limits = limitState([shoulder()], exercises, TODAY, work);
+    const option = planWeek(input({ locks, limits })).options[0];
+    const b = option.plan.find((slot: PlanSlot) => slot.letter === 'B')!;
+    expect(b.items.find((item) => item.exerciseId === 'hammer-curl')?.reason).toEqual({ code: 'locked' });
+    const a = option.plan.find((slot: PlanSlot) => slot.letter === 'A')!;
+    expect(a.held).toEqual([{ exerciseId: 'overhead-press', why: 'paused' }]);
+    expect(ids(option)).not.toContain('overhead-press');
+  });
+});
+
+describe('inputs from history', () => {
+  it('usual points are the median of recent workouts, with a default for none', () => {
+    expect(usualPoints([], exercises)).toBe(DEFAULT_USUAL_POINTS);
+    const points = PUSH.reduce((sum, id) => sum + difficultyPoints(get(id)), 0);
+    expect(usualPoints(history([PUSH]).workouts, exercises)).toBe(points);
+  });
+
+  it('the planner reads minutes a set only from workouts that look timed, within a sane band', () => {
+    const timed = (minutes: number, sets = 12): RotationWorkout => ({ id: `t${minutes}-${sets}`, date: '2026-03-02', exerciseIds: ['leg-press'], workSets: { 'leg-press': sets }, minutes });
+    expect(planMinutesPerSet([])).toBe(PLAN_SET_MINUTES.fallback);
+    // Too few timed workouts: the default.
+    expect(planMinutesPerSet([timed(36), timed(36)])).toBe(PLAN_SET_MINUTES.fallback);
+    expect(planMinutesPerSet(Array.from({ length: 5 }, () => timed(36)))).toBe(3);
+    // Left open, cut short, or too few sets to say: not read.
+    expect(planMinutesPerSet([...Array.from({ length: 5 }, () => timed(36)), timed(400), timed(10), timed(170, 2)])).toBe(3);
+    // Kept within the band either way.
+    expect(planMinutesPerSet(Array.from({ length: 5 }, () => timed(170, 12)))).toBe(PLAN_SET_MINUTES.high);
+    expect(planMinutesPerSet(Array.from({ length: 5 }, () => timed(15, 12)))).toBe(PLAN_SET_MINUTES.low);
+  });
+
+  it('minutes a set come from timed workouts, 3 with none', () => {
+    expect(minutesPerSet([])).toBe(3);
+    expect(minutesPerSet(PPL.workouts)).toBe(50 / 12);
+  });
+});

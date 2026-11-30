@@ -268,9 +268,19 @@ function focusRoom({ budget, given }: FocusWeek): number {
  * and then there's no limit.
  */
 export function maxWorkoutSets(recent: RotationWorkout[], ofType: RotationWorkout[]): number | undefined {
-  const timed = (workout: RotationWorkout) => workout.minutes !== undefined && workout.minutes > 0 && workout.minutes <= LEFT_OPEN_MINUTES;
   const typeMinutes = ofType.filter(timed).slice(-TYPE_WORKOUTS).map((workout) => workout.minutes!);
   if (!typeMinutes.length) return undefined;
+  return Math.floor((median(typeMinutes) + EXTRA_MINUTES) / minutesPerSet(recent));
+}
+
+const timed = (workout: RotationWorkout) => workout.minutes !== undefined && workout.minutes > 0 && workout.minutes <= LEFT_OPEN_MINUTES;
+
+/**
+ * The minutes a work set takes this user, rest included: the median over their recent timed workouts,
+ * leaving out any left open. DEFAULT_MINUTES_PER_SET with none. Focus's length limit and the planner
+ * (src/lib/coach/planner.ts) both read it, so both modes size a workout alike.
+ */
+export function minutesPerSet(recent: RotationWorkout[]): number {
   const perSet = recent
     .filter(timed)
     .slice(-TIMED_WORKOUTS)
@@ -278,8 +288,7 @@ export function maxWorkoutSets(recent: RotationWorkout[], ofType: RotationWorkou
       const sets = Object.values(workout.workSets).reduce((sum, n) => sum + n, 0);
       return sets > 0 ? [workout.minutes! / sets] : [];
     });
-  const minutes = perSet.length ? median(perSet) : DEFAULT_MINUTES_PER_SET;
-  return Math.floor((median(typeMinutes) + EXTRA_MINUTES) / minutes);
+  return perSet.length ? median(perSet) : DEFAULT_MINUTES_PER_SET;
 }
 
 export interface FocusPlan {

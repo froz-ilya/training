@@ -1,8 +1,9 @@
 import { daysBetween } from '../dates';
-import type { Exercise, StallAction, StallRecord } from '../types';
+import type { Exercise, ExerciseGoal, StallAction, StallRecord } from '../types';
 import { beatsAcrossSets } from './compare';
 import { bestWork, IMPROVEMENT, tiesBest, type ExerciseStatus } from './status';
 import type { RepRange, StrengthPoint } from './strength';
+import { MAX_CAP_REPS } from './suggest';
 
 /** No new best after this many sessions or weeks: the choice didn't help. */
 const OUTCOME_SESSIONS = 8;
@@ -11,6 +12,10 @@ const OUTCOME_WEEKS = 10;
 const INFREQUENT_DAYS = 12;
 /** Within this share of the rotation's own gap, an exercise can't really be done more often. */
 const ROTATION_LIMIT = 1.25;
+/** "One more set" stops here: past it more sets mostly add fatigue. A starting value. */
+export const MAX_WORK_SETS = 5;
+/** How far "Higher rep range" moves the top of the range at a machine's cap. */
+const CAP_RANGE_STEP = 8;
 /** A chosen lighter week lasts this long. */
 export const LIGHTER_WEEK_DAYS = 7;
 
@@ -96,4 +101,40 @@ export function lighterWeekActive(records: StallRecord[], today: string): boolea
 
 export function needsOptions(status: ExerciseStatus): boolean {
   return status.state === 'stalled' && !status.maybeMachineChange;
+}
+
+/** What decides the ways forward at a machine's cap. */
+export interface CapContext {
+  /** The rep range in use now. */
+  range: RepRange;
+  /** Work sets the suggestion plans now: the user's own count, else the usual one. */
+  sets: number;
+  /** The single-limb version of the exercise, when the catalogue has one. */
+  singleLimb?: string;
+  /** Another machine of the exercise at this gym has more weight. */
+  roomElsewhere: boolean;
+  goal?: ExerciseGoal;
+}
+
+/**
+ * The ways forward at a machine's cap, the first one the suggestion. The order is the same for
+ * everyone: more reps (a higher range, up to MAX_CAP_REPS), then one leg or arm at a time, then
+ * another machine with more weight, then one more set. Only the ones that apply are listed. An
+ * exercise whose goal is to progress puts a machine with more weight first, so it keeps getting heavier.
+ */
+export function capOptions({ range, sets, singleLimb, roomElsewhere, goal }: CapContext): StallAction[] {
+  const order: StallAction[] = [];
+  if (range.high < MAX_CAP_REPS) order.push('repRange');
+  if (singleLimb) order.push('oneSide');
+  if (roomElsewhere) {
+    if (goal === 'progress') order.unshift('otherMachine');
+    else order.push('otherMachine');
+  }
+  if (sets < MAX_WORK_SETS) order.push('moreSets');
+  return order;
+}
+
+/** The higher range at a cap: from the top of the current one, at most MAX_CAP_REPS. 8–12 → 12–20. */
+export function capRange(current: RepRange): RepRange {
+  return { low: current.high, high: Math.min(current.high + CAP_RANGE_STEP, MAX_CAP_REPS) };
 }

@@ -2,7 +2,7 @@
   import Icon from '../Icon.svelte';
   import { chooseStallAction, undoStallAction, unsuggestedIds, type ExerciseView } from '../../lib/coach/data';
   import { atRotationLimit, plateauOptions, similarExercises } from '../../lib/coach/plateau';
-  import { actionLabel, actionText, rotationLimitText } from '../../lib/coach/text';
+  import { actionLabel, actionText, rotationLimitText, type PlainAction } from '../../lib/coach/text';
   import { fmtDate } from '../../lib/dates';
   import { allExercises, nameOf } from '../../lib/exercises.svelte';
   import { t } from '../../lib/i18n.svelte';
@@ -35,7 +35,7 @@
       >
         <span class="body">
           <span class="title">{actionLabel(action)}</span>
-          <span class="sub">{action === 'frequency' && limited ? rotationLimitText(view.perWeek) : actionText(action)}</span>
+          <span class="sub">{action === 'frequency' && limited ? rotationLimitText(view.perWeek) : actionText(action as PlainAction)}</span>
           {#if record?.helped}
             <span class="sub tag">{t('coach.options.helped')}</span>
           {:else if record}

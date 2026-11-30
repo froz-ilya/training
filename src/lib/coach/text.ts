@@ -1,5 +1,6 @@
 import { fmtDate, toISODate } from '../dates';
 import { fmtNumber, t, tn } from '../i18n.svelte';
+import type { MachineChoice } from '../machines';
 import type { Exercise, Limitation, Load, Muscle, StallAction } from '../types';
 import { limitationPreview } from './limits';
 import type { ExerciseState, ExerciseStatus } from './status';
@@ -121,6 +122,11 @@ function mainReason(s: Suggestion): string {
       return date ? t('coach.reason.earlier.dated', { date }) : t('coach.reason.earlier');
     case 'earlierWork':
       return earlierWorkReason(s.params.muscle!, !timed && target < reps, date);
+    case 'atMax': {
+      const max = fmtKg(s.params.maxKg ?? weightKg);
+      // Already at the top of the range: the ways forward on the exercise page take it from here.
+      return target > reps ? t('coach.reason.atMax', { max, target }) : t('coach.reason.atMaxTop', { max });
+    }
   }
 }
 
@@ -135,8 +141,16 @@ export function actionLabel(action: StallAction): string {
   return t(`coach.action.${action}`);
 }
 
-export function actionText(action: StallAction): string {
+/** Options whose text needs numbers or names get it where they're shown. */
+export type PlainAction = Exclude<StallAction, 'moreSets' | 'fewerSets' | 'otherMachine'>;
+
+export function actionText(action: PlainAction): string {
   return t(`coach.action.${action}.text`);
+}
+
+/** A machine's name: the user's own, else "Machine N". */
+export function machineName(choice: Pick<MachineChoice, 'row' | 'number'>): string {
+  return choice.row?.name || t('gym.machine.n', { n: choice.number });
 }
 
 /** Why "train it more often" sits low: the rotation leaves little room for it. */

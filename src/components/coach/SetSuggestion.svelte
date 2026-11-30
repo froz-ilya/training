@@ -1,5 +1,6 @@
 <script lang="ts">
   import { liveQuery } from 'dexie';
+  import CapSheet from './CapSheet.svelte';
   import { loadExerciseView, type ExerciseView } from '../../lib/coach/data';
   import type { Suggestion } from '../../lib/coach/suggest';
   import { reasonText } from '../../lib/coach/text';
@@ -10,6 +11,8 @@
    * The weight and reps for today on one line, and why on a second that opens on tap. `position`
    * is the exercise's place in today's workout, `machine` the machine it's on (by default the one
    * last used here). Shows nothing with no history to go on, so a new machine gets no guess.
+   * While it asks for more weight than the machine has done, it offers "No more weight on this
+   * machine", which sets the machine's cap.
    */
   let {
     exerciseId,
@@ -20,6 +23,7 @@
 
   let view = $state<ExerciseView | null>(null);
   let expanded = $state(false);
+  let capOpen = $state(false);
 
   $effect(() => {
     const id = exerciseId;
@@ -38,6 +42,7 @@
   const load = $derived(view?.exercise.load ?? 'weight');
   /** The level sits on the sets, not on the suggestion. */
   const level = $derived(suggestion?.sets.find((s) => s.kind === 'work')?.level);
+  const offer = $derived(view?.cap.offer);
 </script>
 
 {#if suggestion}
@@ -51,6 +56,10 @@
     <button class="reason muted small" class:expanded={open} aria-expanded={open} onclick={() => (expanded = !expanded)}>
       {reasonText(suggestion)}
     </button>
+    {#if view && offer !== undefined}
+      <button type="button" class="cap" onclick={() => (capOpen = true)}>{t('gym.cap.offer')}</button>
+      <CapSheet bind:open={capOpen} exerciseId={view.exercise.id} machine={view.machine} value={offer} date={view.sessions.at(-1)?.date} />
+    {/if}
   </div>
 {/if}
 
@@ -105,5 +114,20 @@
   }
   .reason.expanded {
     white-space: normal;
+  }
+  /* A link-like action under the reason; the full row is the tap target. */
+  .cap {
+    align-self: flex-start;
+    min-height: 44px;
+    margin-bottom: -8px;
+    padding: 8px 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
   }
 </style>

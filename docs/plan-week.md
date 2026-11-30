@@ -403,16 +403,28 @@ comparisons inside a machine's history (they stay per exercise).
 
 ### Weight cap
 
-- Offer: when the suggestion's top weight is above the heaviest weight done on this machine, the
-  logger card and the exercise page show "No more weight on this machine". Its sheet (Потолок
-  тренажёра) sets `maxKg` to that heaviest weight, or a number the user types, and
-  creates a row for the primary machine if it has none. Removing the cap is on the exercise page.
-- `suggestSets()`: never plans a weight over `maxKg`. When it would, the reason is the new
-  `'atMax'`, which plans more reps at `maxKg` up to the top of the range.
-- `exerciseStatus()` (src/lib/coach/status.ts): when the latest lead set is at `maxKg`, the state
-  is the new `'atMax'`. Progress there is compared by reps at `maxKg` (more reps at the cap is a
-  gain). `needsOptions()` (src/lib/coach/plateau.ts) is false for it; `statusLists()` puts it under
-  "steady".
+- Offer: when the suggestion's top weight is above the heaviest weight done on this machine and
+  the machine has no cap, the suggestion (src/components/coach/SetSuggestion.svelte, so the logger
+  card and the exercise page) shows "No more weight on this machine". Only a machine can hold a
+  cap (`canCap()`, src/lib/machines.ts): a free weight's shared primary and timed exercises can't.
+  Its sheet (Потолок тренажёра, src/components/coach/CapSheet.svelte) sets `maxKg` to that
+  heaviest weight, or a number the user types, with Undo on the toast. `saveMachineMax()`
+  (src/lib/db/repo.ts) creates a row for the primary machine if it has none, and the implicit
+  gym's row first (`gymFor()`, from a day of the machine's history); no set moves. The exercise
+  page's settings have a "Machine max" field to change it, and emptying it removes the cap.
+  Everything else is worked out in `ExerciseView.cap` (src/lib/coach/data.ts).
+- `suggestSets()`: never plans a weight over `maxKg`. Where the rules asked for more and the cap is
+  at or below the last weight, the reason is the new `'atMax'`, which plans a rep more at `maxKg`
+  up to the top of the range (the same reps when already there). A cap between the last weight and
+  the next step is an `'up'` to the cap. At the cap no reps are planned past `MAX_CAP_REPS`
+  (src/lib/coach/suggest.ts) unless the user's own `repHigh` goes higher. `workSets`, when set,
+  is the number of work sets planned.
+- `exerciseStatus()` (src/lib/coach/status.ts): when the latest lead set is at `maxKg`
+  (`atMax` option), a state that would be `'stalled'`, or `'holding'` for a goal other than
+  maintain, is the new `'atMax'`, unless the trend is falling (`isFalling()`): fewer reps at the
+  same weight is a real decline, so it reads as it would without a cap. More reps at the cap raise
+  the estimate, so they still read as `'progressing'`. `needsOptions()` (src/lib/coach/plateau.ts) is false for it; `statusLists()`
+  puts it under "steady".
 - Cap options, `capOptions(view)`, chosen by the user and recorded in `stallRecords` like plateau
   options, outcome checked the same way. Their order is fixed for everyone: higher rep range (only
   up to `MAX_CAP_REPS`), then one leg or arm, then another machine, then one more set. The first
@@ -424,14 +436,21 @@ comparisons inside a machine's history (they stay per exercise).
     20 reps a set gets long and tiring for little extra, so the option isn't offered once the range
     already reaches it, and nothing plans reps past it at the cap. This is not `alternateRange()`,
     which stays for plateaus.
-  - **One leg or arm** (`'oneSide'`): replace with a single-limb exercise of its family (phase 3);
-    shown only when one exists.
-  - **Another machine** (`'otherMachine'`): a machine of the same exercise without a cap or with a
-    higher one, or a family sibling that only changes the numbers (phase 3), plate-loaded first.
-  - **One more set** (`'moreSets'`): `exerciseSettings.workSets = usual + 1`; the suggestion plans
-    that many work sets. It isn't offered when the exercise's main region is already high in its
-    weekly range (`HIGH_IN_RANGE`, phase 3), or when the exercise is at `MAX_WORK_SETS`.
-- Goal `'progress'` in Plan mode: the planner prefers a machine with headroom (phase 5).
+  - **One leg or arm** (`'oneSide'`): the single-limb version from `SINGLE_LIMB`
+    (src/lib/catalog/singleLimb.ts), which step 2.5 fills; shown only when the catalogue has it and
+    it isn't avoided. Choosing it records the choice and links to that exercise.
+  - **Another machine** (`'otherMachine'`): a machine of the same exercise at the same gym without
+    a cap or with a higher one (`machinesWithRoom()`, src/lib/machines.ts). A family sibling that
+    only changes the numbers (phase 3), plate-loaded first, joins it then.
+  - **One more set** (`'moreSets'`): `exerciseSettings.workSets = planned + 1` (planned =
+    `workSets`, else the usual count); the suggestion plans that many work sets. It isn't offered
+    at `MAX_WORK_SETS` (src/lib/coach/plateau.ts). Step 3.3 adds the `HIGH_IN_RANGE` rule.
+  - `'fewerSets'` writes `workSets = planned − 1` (at least 1); it has its label and undo now, and
+    joins the plateau options in phase 3. Undo of either puts `before.workSets` back, or clears it.
+  - Choices waiting for their outcome stay listed (src/components/coach/CapOptions.svelte), so one
+    that took itself out of the list (a range now at 20) can still be undone.
+- Goal `'progress'`: `capOptions()` puts another machine with room first, ahead of the fixed order.
+  In Plan mode the planner also prefers a machine with headroom (phase 5).
 
 ### Screens and text
 

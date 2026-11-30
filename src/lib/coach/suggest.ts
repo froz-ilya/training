@@ -45,7 +45,8 @@ export type ReasonCode =
   | 'careful'
   | 'laterInWorkout'
   | 'earlierInWorkout'
-  | 'earlierWork';
+  | 'earlierWork'
+  | 'atMax';
 
 export interface Suggestion {
   weightKg: number;
@@ -75,6 +76,8 @@ export interface Suggestion {
     fewerSets?: boolean;
     /** The joint a limitation asks to be careful with, for the 'careful' reason. */
     joint?: Joint;
+    /** The machine's heaviest weight, for the 'atMax' reason. */
+    maxKg?: number;
   };
 }
 
@@ -98,6 +101,8 @@ export interface SuggestOptions {
   body?: number;
   /** A limitation asks for care with this joint: no more weight, and reps no higher than the range. */
   careful?: Joint;
+  /** The heaviest weight the machine has: nothing is planned above it. */
+  maxKg?: number;
 }
 
 interface BreakTier {
@@ -147,6 +152,11 @@ const FATIGUE_HOLD = 0.02;
 /** And before the target gives up a rep: about two reps' worth in a set of 10, of which it takes one. */
 const FATIGUE_DROP = 0.05;
 const DEFAULT_WORK_SETS = 3;
+/**
+ * At a machine's cap, reps climb no further than this unless the user's own range goes higher: past
+ * about 20 reps a set gets long and tiring for little extra. A starting value.
+ */
+export const MAX_CAP_REPS = 20;
 /** Sessions the usual number of work sets comes from. */
 export const USUAL_SETS_SESSIONS = 6;
 
@@ -293,7 +303,7 @@ function timedSuggestion(last: Session, top: SessionSet, reason: ReasonCode, par
  * nothing to go on, and a guessed weight for someone's first session wouldn't be safe.
  */
 export function suggestSets(exercise: Exercise, history: Session[], options: SuggestOptions): Suggestion | null {
-  const { today, setting, status, lighterWeek, position, priorWork, positionCost = DEFAULT_POSITION_COST, expectedGapDays = 0, keptUntil, body, careful } = options;
+  const { today, setting, status, lighterWeek, position, priorWork, positionCost = DEFAULT_POSITION_COST, expectedGapDays = 0, keptUntil, body, careful, maxKg } = options;
   // An off day says nothing about the next session, so it's never the starting point.
   const counted = countedSessions(history, exercise.load, bodyKg(body));
   const last = baseSession(counted, position);
@@ -419,11 +429,30 @@ export function suggestSets(exercise: Exercise, history: Session[], options: Sug
     reason = 'careful';
   }
 
-  const usual = usualWorkSets(history);
+  // A machine's cap: never more weight than it has. Where the rules asked for more, the same weight
+  // with a rep more, up to the top of the range, and never past MAX_CAP_REPS unless the user set it.
+  let cap: { maxKg?: number } = {};
+  if (maxKg !== undefined && maxKg > 0) {
+    const topReps = setting?.repHigh !== undefined ? high : Math.min(high, MAX_CAP_REPS);
+    if (weightKg > maxKg) {
+      if (asksForMore(reason) && maxKg <= top.weightKg) {
+        reps = Math.max(1, Math.min(Math.floor(top.reps) + 1, Math.max(topReps, Math.floor(top.reps))));
+        repDrop = 0;
+        reason = 'atMax';
+        cap = { maxKg };
+      }
+      weightKg = maxKg;
+    } else if (weightKg === maxKg && reps > topReps && reps > top.reps) {
+      reps = Math.max(Math.floor(top.reps), topReps);
+    }
+  }
+
+  // The user's own count wins over habit.
+  const usual = setting?.workSets ?? usualWorkSets(history);
   const work = workPlan(last, top, weightKg, reps, step, repDrop, fewerSets ? Math.max(1, usual - 1) : usual);
   const warm = warmUps(last, weightKg, top.weightKg, step, exercise.compound, top.level);
   const muscle = reason === 'earlierWork' ? { muscle: priorWork?.muscle } : {};
   const climbing = reason === 'climbBack' && before ? { before: { weightKg: before.weightKg, reps: before.reps } } : {};
   const joint = reason === 'careful' ? { joint: careful } : {};
-  return { weightKg, reps, sets: [...warm, ...work], reason, params: { ...params, target: reps, ...muscle, ...climbing, ...joint, fewerSets: work.length < usual } };
+  return { weightKg, reps, sets: [...warm, ...work], reason, params: { ...params, target: reps, ...muscle, ...climbing, ...joint, ...cap, fewerSets: work.length < usual } };
 }

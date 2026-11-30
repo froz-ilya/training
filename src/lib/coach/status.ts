@@ -4,7 +4,8 @@ import { beatsAcrossSets } from './compare';
 import { adjustPoints, median } from './position';
 import { typicalGap, type StrengthPoint } from './strength';
 
-export type ExerciseState = 'new' | 'progressing' | 'holding' | 'stalled' | 'dropping' | 'returning';
+/** `atMax`: at the machine's heaviest weight, so no new best by weight is possible. Not a plateau. */
+export type ExerciseState = 'new' | 'progressing' | 'holding' | 'stalled' | 'dropping' | 'returning' | 'atMax';
 
 export interface ExerciseStatus {
   state: ExerciseState;
@@ -122,6 +123,12 @@ export interface StatusOptions {
   expectedGapDays?: number;
   /** The latest machine or gym change, when there's history before it. */
   restartedOn?: string;
+  /**
+   * The latest lead set was at the machine's cap. Holding or stalled there reads as `atMax`: more
+   * reps at the cap still raise the estimate, so they still count as progress. A falling trend
+   * doesn't: fewer reps at the same weight is a real decline, not the cap.
+   */
+  atMax?: boolean;
 }
 
 /**
@@ -150,7 +157,7 @@ export function isFalling(values: number[]): boolean {
 const MIN_POINTS = 3;
 
 export function exerciseStatus(rawPoints: StrengthPoint[], options: StatusOptions): ExerciseStatus {
-  const { today, goal, ignoreFall, positionCost, expectedGapDays = 0, restartedOn } = options;
+  const { today, goal, ignoreFall, positionCost, expectedGapDays = 0, restartedOn, atMax } = options;
   const adjusted = positionCost || rawPoints.some((p) => p.priorSets) ? adjustPoints(rawPoints, positionCost ?? 0) : rawPoints;
   const allPoints = countedPoints(adjusted);
   const fall = ignoreFall ? -1 : findFall(allPoints);
@@ -176,7 +183,11 @@ export function exerciseStatus(rawPoints: StrengthPoint[], options: StatusOption
   const daysSinceLast = daysBetween(rawPoints[rawPoints.length - 1].date, today);
   const base = { best: best.value, bestDate: best.date, sessionsSinceBest, weeksSinceBest, daysSinceLast, maybeMachineChange, ...fallen, ...restarted };
 
-  const after = (state: ExerciseState): ExerciseStatus => ({ state, ...base });
+  // A maintain goal asks for nothing more, so holding at the cap is just holding. Falling at the cap
+  // is no cap: the same weight is getting fewer reps, so it reads as it would on any machine.
+  let falling = false;
+  const capped = (state: ExerciseState) => atMax && !falling && (state === 'stalled' || (state === 'holding' && goal !== 'maintain'));
+  const after = (state: ExerciseState): ExerciseStatus => ({ state: capped(state) ? 'atMax' : state, ...base });
   const usualGap = Math.max(typicalGap(points.map((p) => p.date)), expectedGapDays);
   const breakDays = Math.max(RETURN_DAYS, RETURN_GAPS * usualGap);
   if (daysSinceLast >= breakDays) return after('returning');
@@ -194,7 +205,8 @@ export function exerciseStatus(rawPoints: StrengthPoint[], options: StatusOption
   const drawn = new Map(adjusted.map((p, i) => [p, rawPoints[i].value]));
   const trend = points.filter((p) => daysBetween(p.date, last.date) <= TREND_DAYS).map((p) => drawn.get(p) ?? p.value);
   const rising = isRising(trend);
-  if (!rising && sessionsSinceBest >= 3 && recent < best.value * DROP_RATIO && isFalling(trend)) {
+  falling = isFalling(trend);
+  if (!rising && sessionsSinceBest >= 3 && recent < best.value * DROP_RATIO && falling) {
     return after(goal === 'maintain' ? 'holding' : 'dropping');
   }
   if (!rising && sessionsSinceBest >= STALL_SESSIONS && weeksSinceBest >= STALL_WEEKS) {

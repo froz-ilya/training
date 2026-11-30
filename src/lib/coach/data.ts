@@ -5,7 +5,8 @@ import { daysBetween, toISODate } from '../dates';
 import { effectiveHistory, lastPerformance, loadMachineIndex } from '../db/repo';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
-import { currentGym, defaultMachine, isPrimaryKey, machineIndex, machineOf, type MachineIndex, type MachineSummary } from '../machines';
+import { canCap, capOf, currentGym, defaultMachine, isPrimaryKey, machineIndex, machineOf, machinesWithRoom, type MachineChoice, type MachineIndex, type MachineSummary } from '../machines';
+import { singleLimbOf } from '../catalog/singleLimb';
 import { settings } from '../settings.svelte';
 import { hasPain, isOffDay } from '../notes/tags';
 import { groupEntries } from '../workout/entries';
@@ -19,14 +20,14 @@ import type { FocusHeld } from './focus';
 import { expectedGapDays, weekProgress, weeklyFrequency, type WeekProgress } from './frequency';
 import { activeOn, limitEffect, limitState, NO_LIMITS, painHint, unsuggested, type LimitEffect, type LimitState } from './limits';
 import { pausedRotation, planNextType, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
-import { alternateRange, lighterWeekActive, resolveOutcomes } from './plateau';
+import { alternateRange, capOptions, capRange, lighterWeekActive, MAX_WORK_SETS, resolveOutcomes } from './plateau';
 import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
 import { adjustPoints, entryRanks, learnPositionCost } from './position';
 import { getSameMachine } from './sameMachine';
 import { replacementOptions } from './standIn';
 import { exerciseStatus, type ExerciseStatus } from './status';
-import { atLatestLevel, bodyKg, comparableBefore, isMeasured, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
-import { BREAK_MIN_DAYS, suggestSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
+import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
+import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, type CalendarDay, type NewBest, type WeekVolume } from './summary';
 
 /** Everything the coach knows about one exercise. */
@@ -51,6 +52,27 @@ export interface ExerciseView {
   /** Workouts a week, and the days the rotation takes at that pace. */
   perWeek: number;
   expectedGapDays: number;
+  /** The machine's weight cap, all of it worked out from `machines.maxKg` (src/lib/machines.ts). */
+  cap: CapView;
+}
+
+/** A machine's heaviest weight and what follows from it. */
+export interface CapView {
+  /** The machine can hold a cap: not a free weight's shared history, not a timed exercise. */
+  possible: boolean;
+  /** The heaviest weight the machine has, when the user said. */
+  maxKg?: number;
+  /**
+   * With no cap yet, while the suggestion asks for more than the heaviest weight done on this
+   * machine: that weight, which "No more weight on this machine" offers as the cap.
+   */
+  offer?: number;
+  /** The ways forward at the cap, the first one the suggestion (`capOptions()`); empty when not at it. */
+  options: StallAction[];
+  /** Other machines of the exercise at this gym with more weight. */
+  room: MachineChoice[];
+  /** The single-limb version of the exercise, when the catalogue has one. */
+  singleLimb?: string;
 }
 
 /** What the coach knows about the user's training as a whole. */
@@ -186,8 +208,11 @@ function buildView(
   const { positionCost, perWeek, expectedGapDays } = training;
   // History on another machine before the latest change still makes this a restart, not a start.
   const restartedOn = restartDate(allSessions, baselines);
-  const status = exerciseStatus(points, { today, goal: setting?.goal, ignoreFall, positionCost, expectedGapDays, restartedOn });
   const latest = compared[compared.length - 1];
+  const maxKg = capOf(machine, exercise, stored.index);
+  const lead = latest && leadSet(latest);
+  const atMax = maxKg !== undefined && !!lead && lead.weightKg >= maxKg;
+  const status = exerciseStatus(points, { today, goal: setting?.goal, ignoreFall, positionCost, expectedGapDays, restartedOn, atMax });
   const keptUntil = latest && keptTrainingUntil(exercise, others.work, latest.date, today, others.exercises);
   const limit = limitEffect(exercise, activeOn(stored.limitations, today));
   const suggestion = suggestSets(exercise, compared, {
@@ -203,8 +228,47 @@ function buildView(
     body,
     // Paused but added by hand is the user's call, and it gets the same care as a careful one.
     careful: limit?.joint,
+    maxKg,
   });
-  return { exercise, machine, sessions, allSessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays };
+  const cap = capView(exercise, machine, sessions, compared, setting, status, suggestion, stored);
+  return { exercise, machine, sessions, allSessions, compared, points, setting, baselines, records, status, suggestion, limit, perWeek, expectedGapDays, cap };
+}
+
+/** The heaviest work set done on a machine, by weight. */
+function heaviestOn(sessions: Session[]): number {
+  return Math.max(0, ...sessions.flatMap((s) => doneWork(s).map((set) => set.weightKg)));
+}
+
+/** The work sets planned now: the user's own count, else the usual one. */
+const plannedSets = (setting: ExerciseSettings | undefined, sessions: Session[]) => setting?.workSets ?? usualWorkSets(sessions);
+
+function capView(
+  exercise: Exercise,
+  machine: string,
+  sessions: Session[],
+  compared: Session[],
+  setting: ExerciseSettings | undefined,
+  status: ExerciseStatus,
+  suggestion: Suggestion | null,
+  stored: Stored,
+): CapView {
+  const possible = canCap(machine, exercise);
+  const maxKg = capOf(machine, exercise, stored.index);
+  if (!possible) return { possible, options: [], room: [] };
+  if (maxKg === undefined) {
+    const heaviest = heaviestOn(sessions);
+    const offer = suggestion && heaviest > 0 && suggestion.weightKg > heaviest ? { offer: heaviest } : {};
+    return { possible, ...offer, options: [], room: [] };
+  }
+  const room = machinesWithRoom(machine, exercise, maxKg, stored.index);
+  const avoided = avoidedIds(stored.settings);
+  const sibling = singleLimbOf(exercise.id);
+  const singleLimb = sibling && !avoided.has(sibling) ? sibling : undefined;
+  const options =
+    status.state === 'atMax'
+      ? capOptions({ range: repRange(exercise, setting, compared), sets: plannedSets(setting, compared), singleLimb, roomElsewhere: room.length > 0, goal: setting?.goal })
+      : [];
+  return { possible, maxKg, options, room, ...(singleLimb && { singleLimb }) };
 }
 
 async function readStored(): Promise<Stored> {
@@ -872,21 +936,29 @@ export async function chooseStallAction(view: ExerciseView, action: StallAction)
   const date = toISODate();
   // A second tap the same day isn't a second attempt.
   if (view.records.some((r) => r.action === action && r.date === date)) return;
-  const { repLow, repHigh, goal } = view.setting ?? {};
-  await db.stallRecords.add({ id: newId(), exerciseId: view.exercise.id, action, date, before: { repLow, repHigh, goal } });
-  if (action === 'maintain') await saveExerciseSettings(view.exercise.id, { goal: 'maintain' });
+  const { repLow, repHigh, goal, workSets } = view.setting ?? {};
+  await db.stallRecords.add({ id: newId(), exerciseId: view.exercise.id, action, date, before: { repLow, repHigh, goal, workSets } });
+  const id = view.exercise.id;
+  if (action === 'maintain') await saveExerciseSettings(id, { goal: 'maintain' });
   if (action === 'repRange') {
-    const { low, high } = alternateRange(repRange(view.exercise, view.setting, view.compared));
-    await saveExerciseSettings(view.exercise.id, { repLow: low, repHigh: high });
+    // At a machine's cap the range only goes up: the weight can't.
+    const current = repRange(view.exercise, view.setting, view.compared);
+    const { low, high } = view.status.state === 'atMax' ? capRange(current) : alternateRange(current);
+    await saveExerciseSettings(id, { repLow: low, repHigh: high });
   }
+  const sets = plannedSets(view.setting, view.compared);
+  if (action === 'moreSets') await saveExerciseSettings(id, { workSets: Math.min(sets + 1, MAX_WORK_SETS) });
+  if (action === 'fewerSets') await saveExerciseSettings(id, { workSets: Math.max(1, sets - 1) });
 }
 
 /** Takes a plateau choice back with what it changed. An older record doesn't say, so that goes back to the default. */
 export async function undoStallAction(view: ExerciseView, record: StallRecord): Promise<void> {
   await db.stallRecords.delete(record.id);
-  const { repLow, repHigh, goal } = record.before ?? {};
+  const { repLow, repHigh, goal, workSets } = record.before ?? {};
   if (record.action === 'maintain') await saveExerciseSettings(view.exercise.id, { goal });
   if (record.action === 'repRange') await saveExerciseSettings(view.exercise.id, { repLow, repHigh });
+  // With no count before, the field goes: the usual count is back.
+  if (record.action === 'moreSets' || record.action === 'fewerSets') await saveExerciseSettings(view.exercise.id, { workSets });
 }
 
 /** Fills in the outcome of past plateau choices. Runs when the progress pages open. */

@@ -135,7 +135,7 @@ export function statusLists<T extends StatusView>(views: T[], today: string): St
         .sort((a, b) => b.status.weeksSinceBest - a.status.weeksSinceBest),
     },
     { heading: 'going', items: active.filter(is('progressing')).sort(latestFirst) },
-    { heading: 'steady', items: active.filter(is('holding', 'returning')).sort(latestFirst) },
+    { heading: 'steady', items: active.filter(is('holding', 'returning', 'atMax')).sort(latestFirst) },
     { heading: 'getting', items: active.filter(is('new')).sort(latestFirst) },
     { heading: 'older', items: older.sort(latestFirst) },
   ];

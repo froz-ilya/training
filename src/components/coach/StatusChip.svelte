@@ -14,6 +14,7 @@
     stalled: 'minus',
     dropping: 'chevron',
     returning: 'refresh',
+    atMax: 'target',
   };
 </script>
 

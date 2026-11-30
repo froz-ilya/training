@@ -236,6 +236,7 @@ export interface Machine {
   name?: string;
   /** Sets with no machineId at this gym belong to this one. At most one per gym and exercise. */
   primary?: true;
+  /** The heaviest weight the machine has, as the user said: suggestions never go above it. */
   maxKg?: number;
   setting?: string;
   createdAt: number;
@@ -249,7 +250,20 @@ export interface Baseline {
   note?: string;
 }
 
-export type StallAction = 'repRange' | 'frequency' | 'lighterWeek' | 'swap' | 'maintain';
+/**
+ * A plateau or cap option. Stored, so a value never changes meaning. Code reading records ignores an
+ * action it doesn't know, so an older build keeps a newer one's records.
+ */
+export type StallAction =
+  | 'repRange'
+  | 'frequency'
+  | 'lighterWeek'
+  | 'swap'
+  | 'maintain'
+  | 'moreSets'
+  | 'fewerSets'
+  | 'oneSide'
+  | 'otherMachine';
 
 /** What a user tried for a plateau; `helped` is filled in once the outcome is known. */
 export interface StallRecord {
@@ -259,5 +273,5 @@ export interface StallRecord {
   date: string;
   helped?: boolean;
   /** What the choice replaced, so it can be undone. Older records don't have it. */
-  before?: Pick<ExerciseSettings, 'repLow' | 'repHigh' | 'goal'>;
+  before?: Pick<ExerciseSettings, 'repLow' | 'repHigh' | 'goal' | 'workSets'>;
 }

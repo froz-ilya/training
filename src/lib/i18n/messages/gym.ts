@@ -22,6 +22,14 @@ export const en = {
   'gym.gym.since': 'Gym from {date}',
   'gym.gym.earlier': 'Before your first gym',
   'gym.gym.all': 'Any gym',
+  'gym.cap.offer': 'No more weight on this machine',
+  'gym.cap.title': 'Machine max',
+  'gym.cap.text': 'The heaviest weight this machine has. Suggestions won’t go above it; at it they move on to other ways to progress.',
+  'gym.cap.label': 'Heaviest weight, kg',
+  'gym.cap.saved': 'Machine max saved',
+  'gym.cap.removed': 'Machine max removed',
+  'gym.cap.none': 'Not set',
+  'gym.cap.hint': 'Leave it empty when the machine has more weight than you need.',
 } as const;
 
 export const de: Translation<typeof en> = {
@@ -45,6 +53,14 @@ export const de: Translation<typeof en> = {
   'gym.gym.since': 'Studio ab {date}',
   'gym.gym.earlier': 'Vor deinem ersten Studio',
   'gym.gym.all': 'Jedes Studio',
+  'gym.cap.offer': 'Kein höheres Gewicht an diesem Gerät',
+  'gym.cap.title': 'Gerätelimit',
+  'gym.cap.text': 'Das höchste Gewicht an diesem Gerät. Vorschläge gehen nicht darüber; dort geht es auf anderen Wegen weiter.',
+  'gym.cap.label': 'Höchstes Gewicht, kg',
+  'gym.cap.saved': 'Gerätelimit gespeichert',
+  'gym.cap.removed': 'Gerätelimit entfernt',
+  'gym.cap.none': 'Nicht angegeben',
+  'gym.cap.hint': 'Leer lassen, wenn das Gerät mehr Gewicht hat, als du brauchst.',
 };
 
 export const ru: RuTranslation<typeof en> = {
@@ -68,4 +84,12 @@ export const ru: RuTranslation<typeof en> = {
   'gym.gym.since': 'Зал с {date}',
   'gym.gym.earlier': 'До первого зала',
   'gym.gym.all': 'Любой зал',
+  'gym.cap.offer': 'Больше нет на тренажёре',
+  'gym.cap.title': 'Потолок тренажёра',
+  'gym.cap.text': 'Самый большой вес на этом тренажёре. Подсказки не предложат больше, а на нём перейдут к другим способам расти.',
+  'gym.cap.label': 'Самый большой вес, кг',
+  'gym.cap.saved': 'Потолок тренажёра сохранён',
+  'gym.cap.removed': 'Потолок тренажёра убран',
+  'gym.cap.none': 'Не указан',
+  'gym.cap.hint': 'Оставьте пустым, если веса на тренажёре хватает.',
 };

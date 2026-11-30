@@ -8,7 +8,7 @@ import { settings } from '../settings.svelte';
 import { groupEntries } from '../workout/entries';
 import { groupWork } from '../workout/title';
 import { gymOf } from '../gyms';
-import { atGym, currentGym, machineIndex, machineOf, primaryKey, type MachineIndex } from '../machines';
+import { atGym, currentGym, gymOfMachine, isPrimaryKey, keyOf, machineIndex, machineOf, primaryKey, rowOf, type MachineIndex } from '../machines';
 import type { CustomExercise, Exercise, ExerciseNote, Load, Machine, Workout, WorkoutSet, WorkoutStatus } from '../types';
 
 /**
@@ -453,6 +453,51 @@ export function renameMachine(exerciseId: string, gymId: string, machineId: stri
     if (row) await db.machines.put({ ...row, name: value });
     else if (value) await db.machines.add({ id: newId(), gymId, exerciseId, primary: true, name: value, createdAt: Date.now() });
   });
+}
+
+/** What saveMachineMax() did, so it can be undone. */
+export interface CapChange {
+  /** The machine's key now: a primary machine of the implicit gym gets one with its new gym. */
+  key: string;
+  machineId: string;
+  /** The cap before; none = there was none. */
+  before?: number;
+}
+
+/**
+ * Sets a machine's heaviest weight, or clears it with `maxKg` undefined. The primary machine gets a
+ * row to hold it, as renaming does, and the implicit gym a row first (gymFor(), from `date`, a day
+ * of the machine's own history). No set moves: sets with no `machineId` keep reading as primary.
+ */
+export function saveMachineMax(exerciseId: string, key: string, maxKg: number | undefined, date = toISODate()): Promise<CapChange | null> {
+  return db.transaction('rw', [db.machines, db.gyms, db.workouts, db.customExercises], async () => {
+    const exercise = await exerciseById(exerciseId);
+    if (!exercise) return null;
+    const index = await loadMachineIndex();
+    let row = rowOf(key, exercise, index);
+    if (!row && !isPrimaryKey(key)) return null;
+    if (!row) {
+      if (maxKg === undefined) return null;
+      const gymId = gymOfMachine(key, index) ?? (await gymFor({ date }));
+      row = { id: newId(), gymId, exerciseId, primary: true, createdAt: Date.now() };
+    }
+    const before = row.maxKg;
+    const next: Machine = { ...row };
+    if (maxKg === undefined) delete next.maxKg;
+    else next.maxKg = maxKg;
+    await db.machines.put(next);
+    return { key: keyOf(next, exercise), machineId: next.id, ...(before !== undefined && { before }) };
+  });
+}
+
+/** Puts a cap back as it was before saveMachineMax(). */
+export async function undoMachineMax(change: CapChange): Promise<void> {
+  const row = await db.machines.get(change.machineId);
+  if (!row) return;
+  const next: Machine = { ...row };
+  if (change.before === undefined) delete next.maxKg;
+  else next.maxKg = change.before;
+  await db.machines.put(next);
 }
 
 /**

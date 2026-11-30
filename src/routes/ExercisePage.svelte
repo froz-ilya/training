@@ -5,6 +5,7 @@
   import ExercisePhotoCard from '../components/exercises/ExercisePhotoCard.svelte';
   import MuscleCard from '../components/exercises/MuscleCard.svelte';
   import MachineList from '../components/exercises/MachineList.svelte';
+  import CapOptions from '../components/coach/CapOptions.svelte';
   import PlateauOptions from '../components/coach/PlateauOptions.svelte';
   import SetSuggestion from '../components/coach/SetSuggestion.svelte';
   import StatusChip from '../components/coach/StatusChip.svelte';
@@ -30,7 +31,7 @@
   import { fmtKg, fmtSeconds, fmtSet, statusText } from '../lib/coach/text';
   import { fmtDate } from '../lib/dates';
   import { db } from '../lib/db/schema';
-  import { moveToNewMachine, saveMachineSetting, undoMachineMove } from '../lib/db/repo';
+  import { moveToNewMachine, saveMachineMax, saveMachineSetting, undoMachineMax, undoMachineMove } from '../lib/db/repo';
   import { isPrimaryKey, keyOf, settingOf } from '../lib/machines';
   import { nameOf } from '../lib/exercises.svelte';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
@@ -150,6 +151,25 @@
     return Number.isFinite(n) && n > 0 ? n : undefined;
   }
 
+  /** Sets, changes or removes the shown machine's cap; an empty field removes it. Undo is on the toast. */
+  async function saveCap(input: HTMLInputElement) {
+    if (!view) return;
+    const value = input.value.trim() ? positive(input.value.replace(/\s/g, '')) : undefined;
+    if (input.value.trim() && value === undefined) {
+      input.value = view.cap.maxKg === undefined ? '' : fmtNumber(view.cap.maxKg);
+      return;
+    }
+    if (value === view.cap.maxKg) return;
+    const shown = view.machine;
+    const change = await saveMachineMax(view.exercise.id, shown, value, view.sessions.at(-1)?.date);
+    if (!change) return;
+    if (picked === shown) picked = change.key;
+    showToast(t(value === undefined ? 'gym.cap.removed' : 'gym.cap.saved'), {
+      actionLabel: t('common.undo'),
+      onAction: () => void undoMachineMax(change),
+    });
+  }
+
   function save(field: 'stepKg' | 'repLow' | 'repHigh', value: string) {
     if (view) void saveExerciseSettings(view.exercise.id, { [field]: positive(value) });
   }
@@ -212,6 +232,7 @@
       {/if}
 
       {#if needsOptions(view.status)}<PlateauOptions {view} />{/if}
+      {#if view.status.state === 'atMax'}<CapOptions {view} />{/if}
 
       <MachineList
         exercise={view.exercise}
@@ -307,6 +328,20 @@
               value={shownSetting ?? ''}
               onchange={(e) => saveSetting(e.currentTarget.value)}
             />
+          </div>
+        {/if}
+        {#if view.cap.possible && view.sessions.length}
+          <div class="field">
+            <label for="cap">{t('gym.cap.title')}</label>
+            <input
+              id="cap"
+              class="input"
+              inputmode="decimal"
+              placeholder={t('gym.cap.none')}
+              value={view.cap.maxKg === undefined ? '' : fmtNumber(view.cap.maxKg)}
+              onchange={(e) => saveCap(e.currentTarget)}
+            />
+            <p class="muted small flat suggest-hint">{t('gym.cap.hint')}</p>
           </div>
         {/if}
         {#if !isTime && range}

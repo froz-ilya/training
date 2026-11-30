@@ -65,6 +65,54 @@ export function atGym(key: string, exercise: Pick<Exercise, 'equipment'>, gymId:
   return index.machines.get(key)?.gymId === gymId;
 }
 
+/** The row holding a machine's own facts: its own row, or for a primary key that gym's primary row. */
+export function rowOf(key: string, exercise: Pick<Exercise, 'id'>, index: MachineIndex): Machine | undefined {
+  if (!isPrimaryKey(key)) {
+    const row = index.machines.get(key);
+    return row?.exerciseId === exercise.id ? row : undefined;
+  }
+  if (key === PRIMARY) return undefined;
+  const gymId = key.slice(PRIMARY.length + 1);
+  for (const row of index.machines.values()) if (row.primary && row.exerciseId === exercise.id && row.gymId === gymId) return row;
+  return undefined;
+}
+
+/**
+ * Whether a machine can hold a weight cap. A free-weight exercise's shared primary isn't a machine:
+ * its weights don't run out on one stack. Timed exercises have no weight to cap.
+ */
+export const canCap = (key: string, exercise: Pick<Exercise, 'load'>) => exercise.load !== 'time' && key !== PRIMARY;
+
+/** The heaviest weight a machine has, when the user said. */
+export function capOf(key: string, exercise: Pick<Exercise, 'id' | 'load'>, index: MachineIndex): number | undefined {
+  return canCap(key, exercise) ? rowOf(key, exercise, index)?.maxKg : undefined;
+}
+
+/** The gym a machine is at: its row's, or the one in a primary key. Undefined = the implicit gym. */
+export function gymOfMachine(key: string, index: MachineIndex): string | undefined {
+  if (!isPrimaryKey(key)) return index.machines.get(key)?.gymId;
+  const gymId = key.slice(PRIMARY.length + 1);
+  return gymId || undefined;
+}
+
+/**
+ * Other machines of the exercise at the same gym that have more weight than `cap`: no cap noted, or
+ * a higher one. The picker's order.
+ */
+export function machinesWithRoom(
+  key: string,
+  exercise: Pick<Exercise, 'id' | 'equipment' | 'load'>,
+  cap: number,
+  index: MachineIndex,
+): MachineChoice[] {
+  const gymId = gymOfMachine(key, index);
+  return machinesAt(exercise, gymId, [...index.machines.values()]).filter((choice) => {
+    if (choice.key === key) return false;
+    const other = choice.row?.maxKg;
+    return other === undefined || other > cap;
+  });
+}
+
 /** One machine of an exercise at a gym, as a picker lists it. */
 export interface MachineChoice {
   key: string;

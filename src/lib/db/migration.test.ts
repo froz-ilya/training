@@ -648,6 +648,24 @@ describe('database versions', () => {
       db.close();
     });
 
+    it('keeps a fewerSets stall record and one with an action this build doesn’t know through a backup and restore', async () => {
+      await seedV1();
+      const db = await openCurrent();
+      const fewer = { id: 'r2', exerciseId: 'leg-press', action: 'fewerSets', date: '2026-03-01', before: { workSets: 4 } } as const;
+      const later = { id: 'r3', exerciseId: 'leg-press', action: 'someLaterChoice', date: '2026-03-02', helped: true };
+      await db.stallRecords.bulkPut([fewer, later as never]);
+      const { exportBackup, restoreBackup } = await import('./backup');
+      const text = await (await exportBackup()).text();
+      await db.stallRecords.clear();
+      await restoreBackup(text);
+      expect(await db.stallRecords.get('r2')).toEqual(fewer);
+      expect(await db.stallRecords.get('r3')).toEqual(later);
+      // Reading it is fine too: the plateau options ignore an action they don't know.
+      const { plateauOptions } = await import('../coach/plateau');
+      expect(plateauOptions([], await db.stallRecords.toArray())).toEqual(['repRange', 'frequency', 'swap', 'lighterWeek', 'maintain']);
+      db.close();
+    });
+
     it('drops a gym or machine it can’t read, and bad fields from ones it can', async () => {
       await seedV1();
       const db = await openCurrent();

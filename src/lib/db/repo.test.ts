@@ -929,4 +929,38 @@ describe('the week plan in Plan mode', () => {
       settings.planMode = mode;
     }
   });
+
+  it('starts a workout from a slot with its exercises, the plan’s set counts and the slot stored', async () => {
+    const { settings } = await import('../settings.svelte');
+    const { loadSlotDraft, loadWeekPlan } = await import('../coach/data');
+    const { toISODate } = await import('../dates');
+    const ago = (days: number) => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return toISODate(d);
+    };
+    const days = [['barbell-bench-press', 'cable-pushdown'], ['lat-pulldown', 'dumbbell-curl'], ['barbell-squat', 'lying-leg-curl']];
+    for (let i = 0; i < 12; i++) {
+      const id = await createFromPlan({ exercises: days[i % 3].map((exerciseId) => ({ exerciseId, sets: [1, 2, 3].map(() => ({ kind: 'work' as const, weightKg: 40, reps: 10 })) })) }, 'active');
+      await finishWorkout(id, 'done');
+      await updateWorkout(id, { date: ago(8 + (11 - i) * 2) });
+    }
+    const mode = settings.planMode;
+    try {
+      settings.planMode = 'history';
+      expect(await loadSlotDraft('A')).toBeNull();
+      settings.planMode = 'plan';
+      const view = await loadWeekPlan();
+      const a = view!.state.slots[0];
+      const draft = await loadSlotDraft(a.letter);
+      expect(draft!.slot).toBe(a.letter);
+      expect(draft!.exercises.map((e) => e.exerciseId)).toEqual(a.items.map((item) => item.exerciseId));
+      for (const [i, e] of draft!.exercises.entries()) expect(e.sets.filter((set) => set.kind === 'work')).toHaveLength(a.items[i].sets);
+      expect(await loadSlotDraft('Z')).toBeNull();
+      const id = await createFromPlan(draft!, 'active');
+      expect((await db.workouts.get(id))!.slot).toBe(a.letter);
+    } finally {
+      settings.planMode = mode;
+    }
+  });
 });

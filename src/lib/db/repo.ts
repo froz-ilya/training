@@ -947,3 +947,10 @@ export function removePlanEdit(week: string, edit: PlanEdit): Promise<void> {
     if (row) await db.planWeeks.put({ ...row, edits: row.edits.filter((e) => !sameEdit(e, edit)) });
   });
 }
+
+/** Puts a week's changes back as they were before a change, for its Undo. */
+export function restorePlanEdits(week: string, edits: PlanEdit[]): Promise<void> {
+  return db.transaction('rw', db.planWeeks, async () => {
+    await db.planWeeks.put({ ...(await loadPlanWeek(week)), edits });
+  });
+}

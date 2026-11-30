@@ -349,7 +349,7 @@ describe("goals that don't fit", () => {
     if (fit.longer !== undefined) {
       expect(fit.longer % LENGTH_STEP).toBe(0);
       expect(fit.longer).toBeLessThanOrEqual(MAX_LENGTH);
-      expect(planWeek({ ...base, maxMinutes: fit.longer }).options[0].short).toEqual([]);
+      expect(planWeek({ ...base, maxMinutes: fit.longer }).options[0].short.map((s) => s.region)).toEqual(fit.longerShort ?? []);
     }
     expect(fit.moreDays !== undefined || fit.longer !== undefined).toBe(true);
     expect({ goals: base.goals, days: base.days, maxMinutes: base.maxMinutes }).toEqual(before);
@@ -360,6 +360,49 @@ describe("goals that don't fit", () => {
     const week = planWeek(input({ split: 'pushPullLegs', days: { min: 3, max: 3, more: false }, maxMinutes: 150, goals: { chest: 'focus' } }));
     expect(week.doesntFit?.moreDays).toBe(4);
     expect(week.doesntFit?.longer).toBeUndefined();
+  });
+
+  it('offers longer workouts whenever they leave less short, saying what stays short; needs reads the same', () => {
+    // Chest on Focus needs 12, one push slot holds 8: longer helps up to 8, another day does the rest.
+    const base = input({ split: 'pushPullLegs', days: { min: 3, max: 3, more: false }, maxMinutes: 30, goals: { chest: 'focus' } });
+    const week = planWeek(base);
+    const fit = week.doesntFit!;
+    const total = (w: PlannedWeek) => w.options[0].short.reduce((sum, s) => sum + s.sets, 0);
+    expect(fit.longer).toBeDefined();
+    expect(fit.longer! % LENGTH_STEP).toBe(0);
+    expect(fit.longer!).toBeGreaterThan(30);
+    const longer = planWeek({ ...base, maxMinutes: fit.longer! });
+    expect(total(longer)).toBeLessThan(total(week));
+    expect(fit.longerShort).toEqual(longer.options[0].short.map((s) => s.region));
+    expect(fit.longerShort).toContain('chest');
+    // The shortest such length: one step less leaves more short.
+    if (fit.longer! - LENGTH_STEP > 30) expect(total(planWeek({ ...base, maxMinutes: fit.longer! - LENGTH_STEP }))).toBeGreaterThan(total(longer));
+    expect(fit.needs).toEqual({ slots: 3, minutes: fit.longer });
+    // The option's own card reads the same length.
+    expect(week.options[0].longer).toBe(fit.longer);
+    expect(week.options[0].longerShort).toEqual(fit.longerShort);
+  });
+
+  it('needs reads the length that fits when longer leaves nothing short', () => {
+    const goals = { ...Object.fromEntries(BODY_REGIONS.map((region) => [region, 'ignore'])), chest: 'focus' } as const;
+    const base = input({ days: { min: 2, max: 2, more: false }, maxMinutes: 30, minutesPerSet: 6, goals });
+    const fit = planWeek(base).doesntFit!;
+    expect(fit.longer).toBeDefined();
+    expect(fit.longerShort).toBeUndefined();
+    expect(fit.needs).toEqual({ slots: 2, minutes: fit.longer });
+    expect(planWeek({ ...base, maxMinutes: fit.longer! }).options[0].short).toEqual([]);
+  });
+
+  it('an option that covers the goals says no longer length, whatever its free fill takes', () => {
+    const week = planWeek(input({ days: { min: 1, max: 3, more: false }, maxMinutes: 60, goals: { chest: 'focus' } }));
+    for (const option of week.options) {
+      if (!option.short.length) expect(option.longer).toBeUndefined();
+      else if (option.longer !== undefined) {
+        expect(option.longer).toBeGreaterThan(60);
+        const longer = planWeek(input({ days: { min: option.slots, max: option.slots, more: false }, maxMinutes: option.longer, goals: { chest: 'focus' } })).options[0];
+        expect(longer.short.reduce((n, s) => n + s.sets, 0)).toBeLessThan(option.short.reduce((n, s) => n + s.sets, 0));
+      }
+    }
   });
 
   it('when even 6 days of 150 min leave a shortfall, only trimming is offered', () => {
@@ -376,6 +419,45 @@ describe("goals that don't fit", () => {
 });
 
 describe('fill', () => {
+  describe('a short region takes sets past what other regions need', () => {
+    // Invented: upper and lower days, the small fillers done at 4 sets; chest, delts and arms set aside.
+    const UP = ['lat-pulldown', 'seated-cable-row', 'wrist-curl', 'decline-crunch'];
+    const LOW = ['leg-press', 'lying-leg-curl', 'back-extension', 'standing-calf-raise'];
+    const four = new Set(['wrist-curl', 'back-extension', 'decline-crunch']);
+    const workouts: RotationWorkout[] = DATES.map((date, i) => {
+      const day = i % 2 ? LOW : UP;
+      return { id: `u${i}`, date, exerciseIds: day, workSets: Object.fromEntries(day.map((id) => [id, four.has(id) ? 4 : 3])), minutes: 50 };
+    });
+    const sessions = new Map<string, Session[]>();
+    for (const w of workouts)
+      for (const [position, id] of w.exerciseIds.entries())
+        sessions.set(id, [...(sessions.get(id) ?? []), { workoutId: w.id, date: w.date, position: position + 1, sets: Array.from({ length: w.workSets[id] }, () => ({ kind: 'work' as const, weightKg: 40, reps: 10 })) }]);
+    const goals = { calves: 'maintain', chest: 'ignore', frontDelts: 'ignore', sideDelts: 'ignore', rearDelts: 'ignore', biceps: 'ignore', triceps: 'ignore' } as const;
+    const base = input({ workouts, sessions, goals, days: { min: 3, max: 3, more: false }, maxMinutes: 35, minutesPerSet: 3 });
+
+    it('a Maintain region with no room left gets its exercise from fillers’ spare sets', () => {
+      const option = planWeek(base).options[0];
+      expect(option.short).toEqual([]);
+      expect(ids(option)).toContain('standing-calf-raise');
+      const maxSets = Math.floor(35 / 3);
+      for (const slot of option.plan) expect(slot.sets).toBeLessThanOrEqual(maxSets);
+      const trimmed = items(option).filter((item) => four.has(item.exerciseId) && item.setSource === 'derived');
+      expect(trimmed.length).toBeGreaterThan(0);
+      for (const item of trimmed) {
+        expect(item.sets).toBeGreaterThanOrEqual(MIN_EXERCISE_SETS);
+        expect(item.setSource).toBe('derived');
+      }
+    });
+
+    it('never trims the user’s own set count', () => {
+      const settings = new Map([...four].map((id) => [id, { workSets: 4 }]));
+      const option = planWeek({ ...base, settings }).options[0];
+      const own = items(option).filter((item) => four.has(item.exerciseId));
+      expect(own.length).toBeGreaterThan(0);
+      for (const item of own) expect(item.setSource).toBe('own');
+    });
+  });
+
   const big = planWeek(input({ days: { min: 1, max: 6, more: false }, maxMinutes: 75, goals: { chest: 'focus', quads: 'focus', biceps: 'maintain' } }));
 
   it('keeps each slot within its limits: sets, exercises, points and the per-region cap', () => {

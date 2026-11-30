@@ -2,7 +2,7 @@ import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
 import { combinedWork, regionsOf, weightOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, fromISODate, toISODate } from '../dates';
-import { effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek } from '../db/repo';
+import { effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek, type WorkoutPlan } from '../db/repo';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
 import { canCap, capOf, currentGym, defaultMachine, isPrimaryKey, machineIndex, machineOf, machinesWithRoom, type MachineChoice, type MachineIndex, type MachineSummary } from '../machines';
@@ -31,10 +31,11 @@ import { exerciseStatus, type ExerciseStatus } from './status';
 import { doneAt, gearFromHistory, gymGear, ruledOut, workoutsAt, type GymGear } from './gym';
 import { GEAR_IDS, gearOf, type GearId } from '../catalog/gear';
 import { gymOf } from '../gyms';
-import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type Session, type SessionSet, type StrengthPoint } from './strength';
+import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type RepRange, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
 import { planMinutesPerSet, planWeek, usualPoints, type PlannedWeek } from './planner';
+import { slotCount, slotSets } from './planView';
 import { sometimesState } from './sometimes';
 import { weekState, type DoneWorkout, type WeekState } from './weekPlan';
 import { regionWeek, weekStrip, type RegionWeekRow, type StripDay } from './week';
@@ -1249,6 +1250,8 @@ export interface WeekPlanView {
   state: WeekState;
   /** The user's choices for the week, as stored. */
   choices: PlanWeek;
+  /** Each planned exercise's rep range (`repRange()`), as of Monday. */
+  reps: Map<string, RepRange>;
 }
 
 /**
@@ -1328,7 +1331,63 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
   const slotOf = new Map(started.flatMap((w) => (w.status === 'done' && w.slot !== undefined ? [[w.id, w.slot] as const] : [])));
   const done: DoneWorkout[] = rotation.map((w) => (slotOf.has(w.id) ? { ...w, slot: slotOf.get(w.id) } : w));
   const state = weekState({ today, exercises, planned, choice: choices, workouts: done, minutesPerSet: perSet, maxMinutes, usualPoints: points });
-  return { planned, state, choices };
+  const reps = new Map<string, RepRange>();
+  for (const item of [...planned.options.flatMap((o) => o.plan.flatMap((slot) => slot.items)), ...state.slots.flatMap((slot) => slot.items)]) {
+    const exercise = exercises.get(item.exerciseId);
+    if (exercise && !reps.has(exercise.id)) reps.set(exercise.id, repRange(exercise, stored.settings.get(exercise.id), sessions.get(exercise.id)));
+  }
+  return { planned, state, choices, reps };
+}
+
+/**
+ * A workout from this week's slot `letter`, to start: its exercises in the plan's order, each with
+ * the sets the coach suggests now (weights, reps, breaks and careful holds as on the next-workout
+ * card), resized to the plan's count, and the slot stored on it. Null in History mode or with no such
+ * slot.
+ */
+export async function loadSlotDraft(letter: string): Promise<WorkoutPlan | null> {
+  const plan = await loadWeekPlan();
+  const slot = plan?.state.slots.find((s) => s.letter === letter);
+  if (!slot) return null;
+  const today = toISODate();
+  const [{ sets, workouts }, stored, exercises, training, notes] = await Promise.all([
+    finishedSets(),
+    readStored(),
+    exerciseMap(),
+    loadTraining(),
+    db.exerciseNotes.toArray(),
+  ]);
+  const ranks = entryRanks(sets);
+  const noted = noteIndex(notes);
+  const limits = limitsToday(stored, exercises, today, sets, notes);
+  const perExercise = group(sets, (s) => s.exerciseId);
+  const body = bodyKg(settings.bodyWeightKg);
+  const around = { perWorkout: group(sets, (s) => s.workoutId), exercises, body };
+  const others = elsewhere(sets, exercises);
+  const planned: WorkoutRow[] = [];
+  const list: WorkoutPlan['exercises'] = [];
+  for (const item of slot.items) {
+    const exercise = exercises.get(item.exerciseId);
+    if (!exercise) continue;
+    const position = list.length + 1;
+    const prior = priorWork(exercise, planned, position, exercises, body);
+    const rows = perExercise.get(exercise.id) ?? [];
+    const mine = machineRows(rows, exercise, workouts, stored.index, today);
+    const own = toSessions(mine.rows, ranks, noted, around);
+    const allSessions = mine.rows.length === rows.length ? own : toSessions(rows, ranks, noted, around);
+    const view = buildView(exercise, { machine: mine.machine, sessions: own, allSessions }, stored, today, training, others, position, prior);
+    const machineId = storedMachineId(mine.machine, stored.index);
+    // The plan's count, but no more than the coach suggests while it eases off, and a set more only
+    // where the card would add one today (never on a careful joint).
+    const suggestion = view.suggestion;
+    const held = !!suggestion && (HOLDS_BACK.includes(suggestion.reason) || !!suggestion.params.fewerSets);
+    const suggested = suggestion ? suggestion.sets.filter((set) => set.kind === 'work').length : undefined;
+    const { count, extra } = slotCount(item, suggested, held, !limits.careful.has(exercise.id) && takesMore(view));
+    const draft = slotSets(suggestion?.sets ?? [], count, extra);
+    list.push({ exerciseId: exercise.id, sets: draft, ...(machineId && { machineId }) });
+    planned.push(...draft.map((set) => ({ ...set, exerciseId: exercise.id, entry: position })));
+  }
+  return { slot: slot.letter, exercises: list };
 }
 
 /** Regions a limitation leaves nothing to train today: their goals wait, and they're never short. */

@@ -1285,7 +1285,11 @@ sets in one slot, a starting value from phase 3: past that, more in one session 
    the fewest sets (so the workouts come out about as long as each other), that trains it, has room in sets, exercises, points and the region's per-slot cap, and
    respects recovery and pairing (below). Add an isolation exercise mainly for it, using the same
    pick order and light before medium, with `derivedSets()` sets. With 6 exercises already, add a set
-   more on an exercise mainly for it instead. That's at most `MAX_WORK_SETS` work sets an exercise,
+   more on an exercise mainly for it instead. When no slot has room in sets for `MIN_EXERCISE_SETS`,
+   a slot's fillers give up sets past what every region they train still needs, down to
+   `MIN_EXERCISE_SETS`, the most spare first, so a usual count of 4 wrist curls for a need of 2
+   doesn't leave a Maintain region with nothing (their count then reads as worked out from the
+   week). Never a main lift, the user's own count, a set more, Sometimes or what the user chose. That's at most `MAX_WORK_SETS` work sets an exercise,
    never on a hard or careful exercise, and never where `'lastSetDrop'` holds or the region is high
    in its range. Its sets come off `need` for every region they hit, by weight. Front-delt isolation is
    added only when chest pressing leaves a real shortfall (phase 3, rule 3).
@@ -1347,11 +1351,13 @@ range meets the goals, never past 6), or for `n = plan.pinned` alone when the co
 - Doesn't fit: no option (or, pinned, the one option) meets the goals within the days and
   `maxMinutes`. It shows "needs N × M min" and up to three actions, offered only when they help:
   "More days" (raises `days.max`, or `pinned`, by the fewest days that fit, never past 6),
-  "Longer workouts" (raises `plan.maxMinutes` to `minutesNeeded` rounded up to 15, never past 150,
-  offered only when that length meets the goals: one slot's per-region cap can't be lengthened away;
-  the same lever as "Longer workouts" anywhere else) and "Trim goals" (opens the goals with the
-  short regions first). Nothing changes until the user picks. When even 6 days of 150 min leave a
-  shortfall, only "Trim goals" is offered, with the regions that stay short.
+  "Longer workouts" (raises `plan.maxMinutes` to the shortest length, 15 minutes apart up to 150,
+  that leaves the least short at the same count, offered whenever that's less short than now; when
+  it still leaves regions short, the action names them: one slot's per-region cap can't be
+  lengthened away) and "Trim goals" (opens the goals with the short regions first). "Needs" reads
+  from the same: that count and length, else the days that fit within `maxMinutes`, so it never
+  names a length the levers don't offer. Nothing changes until the user picks. When neither more
+  days nor longer workouts help, only "Trim goals" is offered, with the regions that stay short.
 
 ### Step 5. Through the week
 

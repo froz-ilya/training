@@ -352,6 +352,13 @@ export interface PlanOption {
   minutes: number;
   /** What the goals need with no time limit; more than `minutes` when they don't fit. */
   minutesNeeded: number;
+  /**
+   * For an option with something short: the shortest length past `maxMinutes`, LENGTH_STEP apart up
+   * to MAX_LENGTH, that leaves the least short at its day count, when that's less than now
+   * (`longerFor()`, the same as the doesn't-fit lever). `longerShort`: what it still leaves short.
+   */
+  longer?: number;
+  longerShort?: BodyRegion[];
   plan: PlanSlot[];
   cover: RegionCover[];
   /** Sets short per region, biggest first. Empty when the goals fit. */
@@ -366,8 +373,10 @@ export interface DoesntFit {
   needs: { slots: number; minutes: number };
   /** The fewest days that fit, when some count up to MAX_SLOTS does. */
   moreDays?: number;
-  /** The longest workout that fits, rounded up to LENGTH_STEP, when one up to MAX_LENGTH does. */
+  /** The shortest longest workout, LENGTH_STEP apart up to MAX_LENGTH, that leaves the least short, when that's less than now. */
   longer?: number;
+  /** What `longer` still leaves short, the furthest short first. */
+  longerShort?: BodyRegion[];
   /** Regions to trim, the furthest short first: always offered. */
   trim: BodyRegion[];
 }
@@ -426,6 +435,8 @@ interface Context {
   splits: Map<number, { templates: SlotTemplate[]; unlike: number }[]>;
   /** Per slot letter, what the user removed (or swapped out) this week. */
   removed: Map<string, Set<string>>;
+  /** `longerFor()` results by count, core and length. */
+  longer: Map<string, { minutes: number; short: BodyRegion[] } | undefined>;
 }
 
 interface WorkSlot extends PlanSlot {
@@ -465,7 +476,7 @@ function context(input: PlannerInput): Context {
   const ownTypes = new Set(rotationKeys(recent, exercises as Map<string, Exercise>).filter(Boolean).map((key) => typeGroups(key).filter((g) => ROTATION_GROUPS.includes(g)).sort((a, b) => ROTATION_GROUPS.indexOf(a) - ROTATION_GROUPS.indexOf(b)).join('+')));
   const removed = new Map<string, Set<string>>();
   for (const edit of input.edits ?? []) if (edit.kind === 'remove') removed.set(edit.slot, (removed.get(edit.slot) ?? new Set()).add(edit.exerciseId));
-  return { input, candidates, order, done, lastDone, excluded, marked, targets, paused, daySets: usualDaySets(workouts, exercises), ownTypes, splits: new Map(), removed };
+  return { input, candidates, order, done, lastDone, excluded, marked, targets, paused, daySets: usualDaySets(workouts, exercises), ownTypes, splits: new Map(), removed, longer: new Map() };
 }
 
 function newSlot(template: SlotTemplate, index: number, core: boolean, maxSets: number): WorkSlot {
@@ -772,20 +783,73 @@ function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion
     const order = [...slots.keys()].sort(
       (a, b) => Number(slots[b].core) - Number(slots[a].core) || Number(hasOwn(a)) - Number(hasOwn(b)) || slots[a].sets - slots[b].sets || a - b,
     );
-    for (const at of order) {
-      if (placed) break;
-      if (!allows(slots[at], region) || regionSetsOf(slots[at], region) + 1 > SESSION_REGION_SETS.high) continue;
+    const fits = (at: number) => allows(slots[at], region) && regionSetsOf(slots[at], region) + 1 <= SESSION_REGION_SETS.high;
+    const attempt = (at: number): boolean => {
       const helperWork = 0;
       const sharing = 1 + slots[at].items.filter((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region)).length;
       const derived = derivedSets(remaining.get(region)!, 1, sharing, helperWork);
       const reason = (): PlanReason =>
         !slots[at].core ? { code: 'topUp', region } : goal === 'focus' ? { code: 'focus', region } : { code: 'short', region, sets: short };
-      placed =
+      return (
         !!tryPlace(ctx, slots, at, pool.filter((e) => !slots[at].items.some((item) => item.exerciseId === e.id)), derived, remaining, reason, false) ||
-        (slots[at].items.length >= MAX_SLOT_EXERCISES && setMore(ctx, slots, at, region, remaining));
+        (slots[at].items.length >= MAX_SLOT_EXERCISES && setMore(ctx, slots, at, region, remaining))
+      );
+    };
+    for (const at of order) {
+      if (placed) break;
+      if (fits(at)) placed = attempt(at);
+    }
+    // No slot had room: sets past what other regions need make room, in the same slot order.
+    for (const at of order) {
+      if (placed) break;
+      if (fits(at) && slots[at].items.length < MAX_SLOT_EXERCISES) placed = withSpare(ctx, slots[at], remaining, () => attempt(at));
     }
     if (!placed) given.add(region);
   }
+}
+
+/**
+ * Sets of a filler past what every region it trains still needs, down to MIN_EXERCISE_SETS: a region
+ * still short may have them. Never the user's own count, a main lift, a set more, or what the user chose.
+ */
+function spareSets(ctx: Context, item: PlanItem, remaining: Map<BodyRegion, number>): number {
+  if (item.main || item.extraSets || item.setSource === 'own' || USERS.includes(item.reason.code) || item.reason.code === 'sometimes') return 0;
+  const work = regionsOf(ctx.input.exercises.get(item.exerciseId)!);
+  let spare = item.sets - MIN_EXERCISE_SETS;
+  for (const region of BODY_REGIONS) {
+    const weight = weightOf(work, region);
+    if (weight && ctx.targets.get(region)!.need > 0) spare = Math.min(spare, Math.floor(-(remaining.get(region) ?? 0) / weight + 1e-9));
+  }
+  return Math.max(0, spare);
+}
+
+/**
+ * Makes room for MIN_EXERCISE_SETS in `slot` from its fillers' spare sets, the most spare first, and
+ * runs `place`. When that places nothing, or there isn't enough spare, the slot is left as it was.
+ * A trimmed filler's count is then worked out from the week.
+ */
+function withSpare(ctx: Context, slot: WorkSlot, remaining: Map<BodyRegion, number>, place: () => boolean): boolean {
+  let lacking = MIN_EXERCISE_SETS - (slot.maxSets - slot.sets);
+  if (lacking <= 0) return false;
+  const spare = slot.items.map((item) => ({ item, spare: spareSets(ctx, item, remaining) })).filter((s) => s.spare > 0).sort((a, b) => b.spare - a.spare);
+  if (spare.reduce((sum, s) => sum + s.spare, 0) < lacking) return false;
+  const trimmed: { item: PlanItem; sets: number; source: SetSource }[] = [];
+  for (const { item, spare: n } of spare) {
+    if (lacking <= 0) break;
+    const cut = Math.min(n, lacking);
+    trimmed.push({ item, sets: cut, source: item.setSource });
+    item.sets -= cut;
+    item.setSource = 'derived';
+    addSets(slot, ctx.input.exercises.get(item.exerciseId)!, -cut, remaining);
+    lacking -= cut;
+  }
+  if (place()) return true;
+  for (const { item, sets, source } of trimmed) {
+    item.sets += sets;
+    item.setSource = source;
+    addSets(slot, ctx.input.exercises.get(item.exerciseId)!, sets, remaining);
+  }
+  return false;
 }
 
 /** Reasons for what the user chose: nothing else takes their place. */
@@ -1059,6 +1123,15 @@ export function planWeek(input: PlannerInput): PlannedWeek {
     // A count that folded into a smaller one not in the range comes in its place by day count.
     options.sort((a, b) => a.slots - b.slots);
   }
+  // What each short option would need, read the same way as the doesn't-fit lever.
+  for (const option of options) {
+    if (!option.short.length) continue;
+    const longer = longerFor(ctx, option.slots, option.plan.filter((slot) => slot.core).length || option.slots, maxMinutes);
+    if (longer) {
+      option.longer = longer.minutes;
+      if (longer.short.length) option.longerShort = longer.short;
+    }
+  }
   const fits = options.findIndex((o) => !o.short.length);
   const recommended =
     fits >= 0 ? fits : options.reduce((best, o, i) => (shortTotal(o) < shortTotal(options[best]) ? i : best), 0);
@@ -1069,24 +1142,55 @@ export function planWeek(input: PlannerInput): PlannedWeek {
     options,
     recommended,
   };
-  if (fits < 0) result.doesntFit = doesntFit(ctx, options[options.length - 1], tried, maxMinutes, options[recommended]);
+  if (fits < 0) result.doesntFit = doesntFit(ctx, tried, maxMinutes, options[recommended]);
   return result;
 }
 
-/** What the goals need, and the levers that would make them fit: more days, longer workouts, trimming. */
-function doesntFit(ctx: Context, last: PlanOption, tried: number, maxMinutes: number, best: PlanOption): DoesntFit {
+/**
+ * What the goals need, and the levers that would help: more days, longer workouts, trimming. Longer
+ * is the shortest length up to MAX_LENGTH, LENGTH_STEP apart, that leaves the least short at the same
+ * count, when that's less than now; `longerShort` is what it still leaves short. `needs` reads from
+ * the same: that count and length, else the days that fit at `maxMinutes`.
+ */
+function doesntFit(ctx: Context, tried: number, maxMinutes: number, best: PlanOption): DoesntFit {
   const core = best.plan.filter((slot) => slot.core).length || tried;
-  const fit: DoesntFit = { needs: { slots: tried, minutes: last.minutesNeeded }, trim: best.short.map((s) => s.region) };
+  const fit: DoesntFit = { needs: { slots: tried, minutes: maxMinutes }, trim: best.short.map((s) => s.region) };
   for (let n = tried + 1; n <= MAX_SLOTS; n++) {
     // Every one of the `n` days counted on, so none folds away as a light reserve.
     const option = optionFor(ctx, n, n, maxMinutes);
     // Allowing `n` days fits, even when a light extra day folds away and fewer are used.
     if (!option.short.length) {
       fit.moreDays = n;
+      fit.needs = { slots: n, minutes: option.minutes };
       break;
     }
   }
-  const longer = roundUp(last.minutesNeeded, LENGTH_STEP);
-  if (longer > maxMinutes && longer <= MAX_LENGTH && !optionFor(ctx, tried, core, longer).short.length) fit.longer = longer;
+  const longer = longerFor(ctx, tried, core, maxMinutes);
+  if (longer) {
+    fit.longer = longer.minutes;
+    if (longer.short.length) fit.longerShort = longer.short;
+    fit.needs = { slots: tried, minutes: longer.minutes };
+  }
   return fit;
+}
+
+/**
+ * The shortest length past `maxMinutes`, LENGTH_STEP apart up to MAX_LENGTH, that leaves the least
+ * short with `n` workouts (`core` of them core), when that's less short than at `maxMinutes`; with
+ * what it still leaves short. Cached per count and core.
+ */
+function longerFor(ctx: Context, n: number, core: number, maxMinutes: number): { minutes: number; short: BodyRegion[] } | undefined {
+  const key = `${n}/${core}/${maxMinutes}`;
+  if (ctx.longer.has(key)) return ctx.longer.get(key);
+  let best = shortTotal(optionFor(ctx, n, core, maxMinutes));
+  let found: { minutes: number; short: BodyRegion[] } | undefined;
+  for (let minutes = roundUp(maxMinutes + 1, LENGTH_STEP); minutes <= MAX_LENGTH && best > 0; minutes += LENGTH_STEP) {
+    const option = optionFor(ctx, n, core, minutes);
+    if (shortTotal(option) < best) {
+      best = shortTotal(option);
+      found = { minutes, short: option.short.map((s) => s.region) };
+    }
+  }
+  ctx.longer.set(key, found);
+  return found;
 }

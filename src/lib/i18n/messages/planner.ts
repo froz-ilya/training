@@ -49,6 +49,7 @@ export const en = {
   'planner.fit.needs': 'Your goals need {slots} × {minutes} min; your longest is {max} min.',
   'planner.fit.moreDays': 'More days: {n} a week',
   'planner.fit.longer': 'Longer workouts: up to {minutes} min',
+  'planner.fit.longerShort': 'Longer workouts: up to {minutes} min, still short: {regions}',
   'planner.fit.trim': 'Trim goals',
   'planner.fit.onlyTrim': 'Even 6 workouts of 150 min leave {regions} short.',
   'planner.fit.nothingChanges': 'Nothing changes until you pick.',
@@ -99,6 +100,7 @@ export const de: Translation<typeof en> = {
   'planner.fit.needs': 'Deine Ziele brauchen {slots} × {minutes} Min.; dein längstes Training ist {max} Min.',
   'planner.fit.moreDays': 'Mehr Tage: {n} pro Woche',
   'planner.fit.longer': 'Längere Trainings: bis {minutes} Min.',
+  'planner.fit.longerShort': 'Längere Trainings: bis {minutes} Min., noch zu kurz: {regions}',
   'planner.fit.trim': 'Ziele kürzen',
   'planner.fit.onlyTrim': 'Selbst 6 Trainings à 150 Min. lassen {regions} zu kurz.',
   'planner.fit.nothingChanges': 'Nichts ändert sich, bis du wählst.',
@@ -152,8 +154,9 @@ export const ru: RuTranslation<typeof en> = {
 
   'planner.fit.needs': 'Для ваших целей нужно {slots} × {minutes} мин; ваша самая длинная — {max} мин.',
   'planner.fit.moreDays': 'Больше дней: {n} в неделю',
-  'planner.fit.longer': 'Дольше тренировки: до {minutes} мин',
-  'planner.fit.trim': 'Урезать цели',
+  'planner.fit.longer': 'Дольше максимум: до {minutes} мин',
+  'planner.fit.longerShort': 'Дольше максимум: до {minutes} мин, недобор: {regions}',
+  'planner.fit.trim': 'Убрать цель',
   'planner.fit.onlyTrim': 'Даже 6 тренировок по 150 мин оставляют недобор: {regions}.',
   'planner.fit.nothingChanges': 'Ничего не изменится, пока вы не выберете.',
 };

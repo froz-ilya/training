@@ -23,6 +23,8 @@
   import Gym from './routes/Gym.svelte';
   import Week from './routes/Week.svelte';
   import PlanSetup from './routes/PlanSetup.svelte';
+  import Frequency from './routes/Frequency.svelte';
+  import WeekPlan from './routes/WeekPlan.svelte';
 
   /*
    * Routes (hash based). Tab roots (show the bottom tab bar): /, /history, /progress, /exercises,
@@ -41,6 +43,8 @@
    *   /gym              Gym and equipment: the gym trained at now, what it has
    *   /week             Неделя: this calendar week, the next workout, sets per region, the mode chip
    *   /plan-setup       Настройка плана: the mode, days a week, workout length, region goals
+   *   /frequency        Сколько ходить: the planner's options for the week, what each covers
+   *   /week-plan        План недели: this week's workouts, their exercises, edits, start one
    * Any other path shows a not-found page with the tab bar, so a bad link is never a dead end.
    * Route components read route.parts / route.query themselves.
    */
@@ -58,6 +62,8 @@
     gym: Gym,
     week: Week,
     'plan-setup': PlanSetup,
+    frequency: Frequency,
+    'week-plan': WeekPlan,
   } as const;
 
   // Backup reminder pop-up (waits for the first screen and any workout; once per launch).

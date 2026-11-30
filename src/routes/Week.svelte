@@ -2,7 +2,8 @@
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
   import NextWorkoutCard, { type WorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
-  import { loadWeek } from '../lib/coach/data';
+  import { loadSlotDraft, loadWeek, loadWeekPlan } from '../lib/coach/data';
+  import { isEmptyWeek, nextSlot } from '../lib/coach/planView';
   import { fmtDate } from '../lib/dates';
   import { activeWorkout, createFromPlan, planForEditing } from '../lib/db/repo';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
@@ -14,10 +15,16 @@
 
   /*
    * Неделя: this calendar week, Monday to Sunday (src/lib/coach/week.ts). Nothing on it is stored.
-   * The mode chip is the only place the coach's mode shows; it opens Настройка плана. Plan mode's
-   * slots come with the planner, so until then both modes show the rotation's next workout.
+   * The mode chip is the only place the coach's mode shows; it opens Настройка плана. Plan mode adds
+   * the week's slots (План недели) and a start for the next one; the next-workout card stays as it is
+   * until the coach switches to the plan (step 5.4).
    */
   const data = live(() => loadWeek());
+  // Null in History mode. Settings aren't in the tables the query follows, so they're its input.
+  const weekPlan = live(() => loadWeekPlan(), () => [settings.plan, settings.regionGoals, settings.planMode]);
+  const plan = $derived(weekPlan.value);
+  const upNext = $derived(plan ? nextSlot(plan.state) : undefined);
+  let starting = $state(false);
   /** Null with no workout open; undefined while loading, so the next-workout card doesn't flash first. */
   const active = live(async () => (await activeWorkout()) ?? null);
   const view = $derived(data.value);
@@ -37,6 +44,17 @@
 
   async function startDraft(draft: WorkoutDraft) {
     go(`/workout/${await createFromPlan(draft, 'active')}`);
+  }
+
+  async function startSlot(letter: string) {
+    if (starting) return;
+    starting = true;
+    try {
+      const draft = await loadSlotDraft(letter);
+      if (draft) go(`/workout/${await createFromPlan(draft, 'active')}`);
+    } finally {
+      starting = false;
+    }
   }
 
   async function editDraft(draft: WorkoutDraft) {
@@ -76,8 +94,41 @@
           <span class="grow">{t('workout.inProgress')}</span>
           <span class="btn btn-primary">{t('workout.resume')}</span>
         </a>
-      {:else if active.value === null}
-        {#if mode === 'plan'}<p class="muted small note">{t('week.planPending')}</p>{/if}
+      {/if}
+      {#if mode === 'plan' && plan}
+        {#if isEmptyWeek(plan.planned)}
+          <a class="card pressable plan-empty" href="#/week-plan">
+            <span class="grow">{t('freq.empty.title')}</span>
+            <Icon name="chevron" size={18} />
+          </a>
+        {:else}
+          <div class="card plan">
+            <a class="plan-head" href="#/week-plan">
+              <span class="grow plan-title">{t('week.plan.link')}</span>
+              <Icon name="chevron" size={18} />
+            </a>
+            <ol class="slots">
+              {#each plan.state.slots as slot (slot.letter)}
+                <li class="slot {slot.status}" class:reserve={!slot.core}>
+                  <span class="letter">{#if slot.status === 'done'}<Icon name="check" size={14} />{:else}{slot.letter}{/if}</span>
+                  <span class="slot-text">
+                    <span class="slot-name">{t(slot.core ? 'planner.slot.core' : 'planner.slot.reserve', { letter: slot.letter })}</span>
+                    <span class="muted small">
+                      {#if slot.status === 'done'}{t('planner.slot.done')}{:else if slot.status === 'next'}{t('planner.slot.next')} · {t('week.plan.minutes', { n: slot.minutes })}{:else if slot.status === 'open'}{t('week.plan.minutes', { n: slot.minutes })}{:else}{t(`planner.slot.${slot.status}`)}{/if}
+                    </span>
+                  </span>
+                </li>
+              {/each}
+            </ol>
+            {#if upNext && active.value === null}
+              <button class="btn btn-primary btn-block" disabled={starting} onclick={() => startSlot(upNext.letter)}>
+                <Icon name="play" size={16} />{t('week.plan.startNext', { letter: upNext.letter })}
+              </button>
+            {/if}
+          </div>
+        {/if}
+      {/if}
+      {#if active.value === null}
         <NextWorkoutCard onstart={startDraft} onedit={editDraft} weekLink={false} />
       {/if}
       {#if view.ahead.length}
@@ -117,6 +168,16 @@
 
     <section class="section">
       <div class="list">
+        {#if mode === 'plan'}
+          <a class="list-item" href="#/week-plan">
+            <span class="grow title">{t('week.plan.link')}</span>
+            <Icon name="chevron" size={18} />
+          </a>
+          <a class="list-item" href="#/frequency">
+            <span class="grow title">{t('week.freq.link')}</span>
+            <Icon name="chevron" size={18} />
+          </a>
+        {/if}
         <a class="list-item" href="#/plan-setup">
           <span class="grow title">{t('week.setup')}</span>
           <Icon name="chevron" size={18} />
@@ -211,6 +272,75 @@
   }
   .note {
     margin: 0 4px;
+  }
+  .plan-empty {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: inherit;
+    text-decoration: none;
+    font-weight: 600;
+  }
+  .plan {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .plan-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    margin: -12px 0 -6px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .plan-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 17px;
+  }
+  .slots {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .slot {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .letter {
+    flex-shrink: 0;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    font-weight: 800;
+  }
+  .slot.next .letter {
+    background: var(--accent);
+    color: var(--on-tone);
+  }
+  .slot.done .letter {
+    color: var(--good);
+  }
+  .slot.missed,
+  .slot.closed {
+    color: var(--muted);
+  }
+  .slot-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .slot-name {
+    font-weight: 600;
   }
   .caption {
     font-weight: 600;

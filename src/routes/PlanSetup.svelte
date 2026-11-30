@@ -177,6 +177,10 @@
         <p class="muted small note">{t('setup.goals.pausedHint')}</p>
       {/if}
     </section>
+
+    {#if settings.planMode === 'plan'}
+      <a class="btn btn-primary btn-lg btn-block next" href="#/frequency">{t('setup.next')}</a>
+    {/if}
   </div>
 </div>
 
@@ -294,5 +298,8 @@
   }
   .none {
     margin: 0;
+  }
+  .next {
+    margin-top: 28px;
   }
 </style>

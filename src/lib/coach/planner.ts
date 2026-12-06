@@ -506,6 +506,8 @@ interface Context {
   best: Map<string, { option: PlanOption; templates: SlotTemplate[]; passes: boolean }>;
   /** `longerFor()` results by count, core and length. */
   longer: Map<string, { minutes: number; short: BodyRegion[] } | undefined>;
+  /** Per slot letter, items a rebuild keeps before filling (`replanSlots()`'s `keep`). */
+  keep?: ReadonlyMap<string, readonly PlanItem[]>;
 }
 
 interface WorkSlot extends PlanSlot {
@@ -814,6 +816,32 @@ function placeLocks(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, 
     const derived = region ? derivedSets(ctx.targets.get(region)!.need, slotsTraining(slots, region), 1) : MIN_EXERCISE_SETS;
     const count = setsFor(ctx, exercise, derived);
     place(ctx, slot, exercise, { sets: count.sets, ...sourceOf(count), main: exercise.compound, reason: lock.reason }, remaining);
+  }
+}
+
+/**
+ * What a rebuild keeps (`replanSlots()`'s `keep`), after the locks and adds: placed as they were, within
+ * the slot's room. A swapped item goes in as the exercise it replaced, so the week's swap applies to it
+ * as ever; locks and adds are `placeLocks()`'s. What's kept out now, removed, or a Sometimes exercise
+ * resting, stays out.
+ */
+function placeKept(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>): void {
+  for (const slot of slots) {
+    for (const item of ctx.keep?.get(slot.letter) ?? []) {
+      const swapped = item.reason.code === 'swapped' ? item.reason.instead : undefined;
+      if (!swapped && USERS.includes(item.reason.code)) continue;
+      const id = swapped ?? item.exerciseId;
+      const exercise = ctx.input.exercises.get(id);
+      // A Sometimes exercise not due (done this week, or marked since) rests, as everywhere in the plan.
+      const resting = ctx.marked.has(id) && !(ctx.input.sometimes?.due ?? []).includes(id);
+      if (!exercise || ctx.excluded.has(id) || resting || slot.items.length >= MAX_SLOT_EXERCISES || slot.items.some((i) => i.exerciseId === id) || removedFrom(ctx, slot, id)) continue;
+      const { exerciseId: _, careful: __, maybe: ___, ...rest } = item;
+      const sets = Math.min(swapped ? (item.firstTimeOf ?? item.sets) : item.sets, roomFor(slot, exercise));
+      if (sets < 1) continue;
+      const region = regionsOf(exercise).main[0];
+      const kept = swapped ? { sets, setSource: item.setSource === 'first' ? ('derived' as SetSource) : item.setSource, main: item.main, reason: { code: 'topUp', region } as PlanReason } : { ...rest, sets };
+      place(ctx, slot, exercise, kept, remaining);
+    }
   }
 }
 
@@ -1173,6 +1201,7 @@ function fillOnce(ctx: Context, templates: SlotTemplate[], core: number, maxSets
   const slots = templates.map((template, i) => newSlot(template, i, fixed ? fixed.core[i] : isCore.has(i), maxSets, fixed?.letters[i]));
   const remaining = new Map([...ctx.targets.values()].map((t) => [t.region, t.need]));
   placeLocks(ctx, slots, remaining);
+  placeKept(ctx, slots, remaining);
   placeMainLifts(ctx, slots, remaining, rotate);
   fillDeficits(ctx, slots, remaining, rotate);
   placeSometimes(ctx, slots, remaining);
@@ -1508,11 +1537,12 @@ export interface Replanned {
  * week's edits placed as ever. A slot that isn't worth the trip (`worthTheTrip()`, against `daySets`,
  * Monday's normal day) is closed and the others filled again without it, when they take its work
  * with nothing more left short; otherwise it stays, `light`. What fits nowhere stays short, and the
- * caller says so.
+ * caller says so. `keep`: per letter, items placed first as they were (a reserve's still useful ones).
  */
-export function replanSlots(input: PlannerInput, open: readonly OpenSlot[], daySets: number): Replanned {
+export function replanSlots(input: PlannerInput, open: readonly OpenSlot[], daySets: number, keep?: ReadonlyMap<string, readonly PlanItem[]>): Replanned {
   const ctx = context(input);
   ctx.daySets = daySets;
+  if (keep) ctx.keep = keep;
   const maxSets = maxSetsIn(Math.max(MIN_LENGTH, Math.min(MAX_LENGTH, input.maxMinutes)), input.minutesPerSet);
   const fill = (list: readonly OpenSlot[]): Fill => {
     if (!list.length) return { slots: [], remaining: new Map([...ctx.targets.values()].map((t) => [t.region, t.need])) };

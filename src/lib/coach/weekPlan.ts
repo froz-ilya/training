@@ -22,7 +22,9 @@ import { SESSION_REGION_SETS } from './volume';
  *   workout takes the missed slots' main lifts in place of its own isolation work, within its limits.
  * - Reserve slots only top up: they keep what the week is still short of, after what's done and the
  *   core slots still to come. Doing more than planned closes them early, and so does a top-up too
- *   small to be worth the trip.
+ *   small to be worth the trip, while a core slot is still to do. Once the core slots are all done
+ *   and the week is still short, a reserve keeps what it still has use for, is filled again for the
+ *   rest (`replanSlots()`) and stays, light or not, while it does something for it (`refilled`).
  * - Work that wasn't the plan's (a workout done by hand, one past the plan, an exercise the slot didn't
  *   have) rebuilds the core slots still to do from what the week is still short of (`replanSlots()`),
  *   so the targets are met by Sunday where the days and the longest workout allow. What can't be met
@@ -75,6 +77,8 @@ export interface SlotState extends PlanSlot {
   matched?: 'slot' | 'closest';
   /** Rebuilt after work that wasn't the plan's (`replanSlots()`). */
   rebuilt?: true;
+  /** A reserve refilled for what's still short once the core slots are done: open while it's short, light or not. */
+  refilled?: true;
 }
 
 export interface WeekState {
@@ -256,11 +260,12 @@ export function offPlan(
 }
 
 /**
- * The core slots still to do, rebuilt from what the week is still short of after what's done
+ * The slots still to do, rebuilt from what the week is still short of after what's done
  * (`replanSlots()`): within the longest workout, each worth the trip, locks and this week's edits
  * kept. A Sometimes exercise done this week isn't due again. A slot left with too little is closed.
+ * `keep`: per letter, items placed first as they were (a reserve's still useful ones).
  */
-function replanRest(rest: SlotState[], done: DoneWorkout[], doneWork: Sets, input: WeekPlanInput): void {
+function replanRest(rest: SlotState[], done: DoneWorkout[], doneWork: Sets, input: WeekPlanInput, keep?: ReadonlyMap<string, readonly PlanItem[]>): void {
   const base = input.replan!;
   const doneIds = new Set(done.flatMap((w) => Object.entries(w.workSets).flatMap(([id, n]) => (n > 0 ? [id] : []))));
   const known = new Set(base.workouts.map((w) => w.id));
@@ -272,7 +277,7 @@ function replanRest(rest: SlotState[], done: DoneWorkout[], doneWork: Sets, inpu
     ...(base.sometimes && { sometimes: { ...base.sometimes, due: base.sometimes.due.filter((id) => !doneIds.has(id)) } }),
     maxMinutes: input.maxMinutes,
   };
-  const { slots, closed } = replanSlots(plannerInput, rest, input.planned.daySets);
+  const { slots, closed } = replanSlots(plannerInput, rest, input.planned.daySets, keep);
   for (const slot of rest) {
     const rebuilt = slots.find((s) => s.letter === slot.letter);
     if (rebuilt) {
@@ -392,9 +397,8 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
   // so a reserve the plan offered isn't closed before anything is done.
   const longest = planned.options[option]?.minutes ?? 0;
   const normal = Math.min(planned.daySets, Math.max(1, Math.floor(longest / input.minutesPerSet + 1e-9)));
-  for (const slot of slots) {
-    if (slot.core || slot.status !== 'open') continue;
-    const before = new Map(toCome);
+  /** Monday's items a reserve still has use for: the user's own choices, what's still short, a rare region's. */
+  const stillUseful = (slot: SlotState): PlanItem[] => {
     const kept: PlanItem[] = [];
     for (const item of slot.items) {
       const exercise = exercises.get(item.exerciseId);
@@ -406,6 +410,29 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
       else continue;
       count([kept[kept.length - 1]]);
     }
+    return kept;
+  };
+  // Every core slot done and the week still short: the reserves are all it has left. They keep what
+  // they still have use for and are filled again for the rest (`replanSlots()`), and one stays while
+  // it does something for it, light or not.
+  const reserves = slots.filter((slot) => !slot.core && slot.status === 'open');
+  if (input.replan && reserves.length && daysForReserve > 0 && !slots.some((s) => s.core && s.status === 'open') && BODY_REGIONS.some((region) => need.get(region)! > 0 && left(region) + 1e-9 >= SHORT_MIN)) {
+    const keep = new Map(reserves.map((slot) => [slot.letter, stillUseful(slot)]));
+    toCome.clear();
+    const had = new Map(doneWork);
+    for (const [region, sets] of credit) had.set(region, (had.get(region) ?? 0) + sets);
+    replanRest(reserves, done, had, input, keep);
+    for (const slot of reserves) if (slot.status === 'open') slot.refilled = true;
+  }
+  for (const slot of slots) {
+    if (slot.core || slot.status !== 'open') continue;
+    if (slot.refilled) {
+      if (daysForReserve-- <= 0) slot.status = 'closed';
+      else count(slot.items);
+      continue;
+    }
+    const before = new Map(toCome);
+    const kept = stillUseful(slot);
     slot.items = kept;
     // What's left must still be worth the trip, against the week's longest planned workout.
     const worth = kept.some((item) => USERS.includes(item.reason.code)) || worthTheTrip(kept, slotRegions(slot), normal, exercises);

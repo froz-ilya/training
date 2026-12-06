@@ -26,8 +26,8 @@ const before: RotationWorkout[] = DATES.map((date, i) => {
   return { id: `w${i}`, date, exerciseIds: ids, workSets: Object.fromEntries(ids.map((id) => [id, 3])), minutes: 50 };
 });
 
-function planned(over: Partial<PlannerInput> = {}): PlannedWeek {
-  return planWeek({
+function plannerInput(over: Partial<PlannerInput> = {}): PlannerInput {
+  return {
     today: MONDAY,
     exercises,
     workouts: before,
@@ -41,8 +41,10 @@ function planned(over: Partial<PlannerInput> = {}): PlannedWeek {
     minutesPerSet: 3,
     usualPoints: 10,
     ...over,
-  });
+  };
 }
+
+const planned = (over: Partial<PlannerInput> = {}): PlannedWeek => planWeek(plannerInput(over));
 
 const THREE = planned();
 /** Two core days and one in reserve. */
@@ -341,5 +343,81 @@ describe('this week’s edits', () => {
     const removed = slotsOf(planned({ locks: [lock], edits: [{ kind: 'remove', ...lock }] }))[2];
     expect(removed.items.map((item) => item.exerciseId)).not.toContain('hammer-curl');
     expect(removed.held).toEqual([]);
+  });
+});
+
+describe('a reserve once the core days are done', () => {
+  const input = plannerInput({ days: { min: 2, max: 3, more: false } });
+  const choice = { slots: 3 };
+  const plan = RESERVE.options[chosenOption(RESERVE, choice)].plan;
+  const reserve = plan.find((slot) => !slot.core)!;
+  const core = plan.filter((slot) => slot.core);
+  const mainIn = (id: string, regions: string[]) => regionsOf(get(id)).main.some((region) => regions.includes(region));
+  /** A core day done from its slot, without what `skip` trains and with `times` the sets of the rest. */
+  const did = (slot: PlanSlot, i: number, skip: string[], times: (id: string) => number = () => 1): DoneWorkout => {
+    const items = slot.items.filter((item) => !mainIn(item.exerciseId, skip));
+    return { id: `r${i}`, date: day(i * 2), exerciseIds: items.map((item) => item.exerciseId), workSets: Object.fromEntries(items.map((item) => [item.exerciseId, item.sets * times(item.exerciseId)])), slot: slot.letter };
+  };
+  const sunday = (workouts: DoneWorkout[], replan = true) =>
+    weekState({ today: day(6), exercises, planned: RESERVE, choice, workouts: [...before, ...workouts], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10, ...(replan && { replan: input }) });
+
+  it('stays open for what’s still short, keeps what it still has use for and is filled for the rest', () => {
+    expect(reserve).toBeDefined();
+    // Invented: the core days done without their triceps and abs work, the rest of it twice over, so
+    // only a little of the reserve's own work is still short.
+    const short = ['chest', 'lowerBack', 'calves', 'triceps', 'abs'];
+    const done = core.map((slot, i) => did(slot, i, ['triceps', 'abs'], (id) => (mainIn(id, short) ? 1 : 2)));
+    // As before, without the refill: too little left to be worth the trip, closed while the week is short.
+    const old = sunday(done, false);
+    expect(old.slots.find((slot) => slot.letter === reserve.letter)!.status).toBe('closed');
+    expect(old.short.map((s) => s.region)).toEqual(expect.arrayContaining(['triceps', 'abs']));
+
+    const s = sunday(done);
+    const slot = s.slots.find((x) => x.letter === reserve.letter)!;
+    expect(slot.status).toBe('next');
+    expect(s.next).toBe(reserve.letter);
+    expect(slot.refilled).toBe(true);
+    const ids = slot.items.map((item) => item.exerciseId);
+    // Monday's reserve items still of use stay.
+    for (const item of old.slots.find((x) => x.letter === reserve.letter)!.items) expect(ids).toContain(item.exerciseId);
+    expect(ids.some((id) => regionsOf(get(id)).main.includes('triceps'))).toBe(true);
+    expect(ids.some((id) => regionsOf(get(id)).main.includes('abs'))).toBe(true);
+    expect(slot.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
+    expect(slot.minutes).toBeLessThanOrEqual(90);
+    expect(s.short.map((x) => x.region)).not.toContain('triceps');
+    expect(s.short.map((x) => x.region)).not.toContain('abs');
+  });
+
+  it('doesn’t keep a Sometimes exercise that is resting', () => {
+    const short = ['chest', 'lowerBack', 'calves', 'triceps', 'abs'];
+    const done = core.map((slot, i) => did(slot, i, ['triceps', 'abs'], (id) => (mainIn(id, short) ? 1 : 2)));
+    const kept = sunday(done).slots.find((x) => x.letter === reserve.letter)!.items.find((item) => mainIn(item.exerciseId, ['triceps']))!;
+    expect(kept).toBeDefined();
+    // Invented: marked Sometimes mid-week, not due.
+    const sometimes = { marked: new Set([kept.exerciseId]), due: [], lastDone: new Map([[kept.exerciseId, day(-3)]]) };
+    const s = weekState({ today: day(6), exercises, planned: RESERVE, choice, workouts: [...before, ...done], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10, replan: { ...input, sometimes } });
+    const slot = s.slots.find((x) => x.letter === reserve.letter)!;
+    expect(slot.items.map((item) => item.exerciseId)).not.toContain(kept.exerciseId);
+  });
+
+  it('closes, not needed, when nothing is short', () => {
+    // The core days with the reserve's work in them too, twice over.
+    const done = core.map((slot, i) => did({ ...slot, items: [...slot.items, ...reserve.items] }, i, [], () => 2));
+    const s = sunday(done);
+    const slot = s.slots.find((x) => x.letter === reserve.letter)!;
+    expect(slot.status).toBe('closed');
+    expect(slot.refilled).toBeUndefined();
+    expect(s.short).toEqual([]);
+  });
+
+  it('only tops up, as planned on Monday, while a core day is still to do', () => {
+    const done = [did(core[0], 0, ['triceps', 'abs'])];
+    const s = weekState({ today: day(2), exercises, planned: RESERVE, choice, workouts: [...before, ...done], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10, replan: input });
+    const plain = weekState({ today: day(2), exercises, planned: RESERVE, choice, workouts: [...before, ...done], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10 });
+    const slot = s.slots.find((x) => x.letter === reserve.letter)!;
+    expect(slot.refilled).toBeUndefined();
+    expect(slot).toEqual(plain.slots.find((x) => x.letter === reserve.letter));
+    const monday = new Set(reserve.items.map((item) => item.exerciseId));
+    for (const item of slot.items) expect(monday.has(item.exerciseId)).toBe(true);
   });
 });

@@ -222,7 +222,11 @@ migration that is tested.
   slot's work taken in. A rebuilt day that isn't worth the trip closes when the others take its work
   with nothing more short; otherwise it stays, light, with its own note. What still can't be met is
   `WeekState.short`, shown on План недели and the card with the rebuild's note. A week followed as
-  planned keeps Monday's slots.
+  planned keeps Monday's slots. A reserve slot only tops up Monday's items while a core slot is to do,
+  and closes when too small to be worth the trip. Once every core slot is done and the week is still
+  short, it keeps what it still has use for and is filled again for the rest through `replanSlots()`
+  (`refilled`), and stays open, light or not, while it does something for it; with nothing short it
+  closes. Nothing carries over to the next week.
   `settings.plan` stays whatever the mode and is saved through `normalizePlan()`.
 - Avoided exercises: `avoid` in `exerciseSettings` means the coach never suggests the exercise, while the
   user can still add it by hand. History, the rotation and Progress keep reading it. A plan swaps it for a

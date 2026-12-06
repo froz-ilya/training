@@ -133,6 +133,8 @@
             <p class="muted small meta">{t('weekPlan.minutes', { n: slot.minutes })} · {tn('common.sets', slot.sets)}</p>
             {#if slot.status === 'missed' || slot.status === 'closed'}
               <p class="muted small">{t(`planner.slot.${slot.status}`)}</p>
+            {:else if slot.refilled && slot.status !== 'done'}
+              <p class="small light">{t('weekPlan.refilled')}</p>
             {:else if slot.light && slot.core && slot.status !== 'done'}
               <p class="small light">{t(slot.rebuilt ? 'weekPlan.lightRebuilt' : 'weekPlan.light')}</p>
             {/if}

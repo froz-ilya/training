@@ -13,7 +13,7 @@
   import { stepFor } from '../components/workout/display';
   import type { MachineInfo } from '../components/workout/MachinePicker.svelte';
   import { pairSets } from '../lib/coach/compare';
-  import { loadPositionCost, unsuggestedAt } from '../lib/coach/data';
+  import { loadPositionCost, replaceAsPlanned, unsuggestedAt } from '../lib/coach/data';
   import { bodyKg } from '../lib/coach/strength';
   import { fmtDate } from '../lib/dates';
   import { today as clock } from '../lib/today.svelte';
@@ -34,7 +34,6 @@
     removeSet,
     renameMachine,
     repeatWorkout,
-    replaceExercise,
     restoreSnapshot,
     saveMachineSetting,
     setEntryMachine,
@@ -290,7 +289,7 @@
     const target = replacing;
     if (target) {
       const entry = target.entry.entry;
-      return save(replaceExercise(id, entry, exerciseId), async (snapshot) => {
+      return save(replaceAsPlanned(id, entry, exerciseId), async (snapshot) => {
         undoToast(t('workout.exerciseReplaced'), snapshot);
         const sets = await db.sets.where('workoutId').equals(id).toArray();
         if (logging) openSetId = groupEntries(sets).find((e) => e.entry === entry)?.sets.find((s) => !s.done)?.id ?? null;
@@ -302,10 +301,10 @@
     });
   }
 
-  /** Another grip of the same movement in the exercise's place, with the sets it would get if added. */
+  /** Another grip of the same movement in the exercise's place, with the sets it would get if planned there. */
   function swapGrip(detail: (typeof details)[number], nextId: string) {
     const entry = detail.entry.entry;
-    return save(replaceExercise(id, entry, nextId), async (snapshot) => {
+    return save(replaceAsPlanned(id, entry, nextId), async (snapshot) => {
       const next = await getExercise(nextId);
       undoToast(t('workout.gripSwapped', { name: next ? nameOf(next) : '' }), snapshot);
       const sets = await db.sets.where('workoutId').equals(id).toArray();
@@ -325,7 +324,7 @@
         showToast(t('gym.missing.marked', { name: old }), { actionLabel: t('common.undo'), onAction: () => void unmark() });
         return openPicker(target);
       }
-      return save(replaceExercise(id, entry, nextId), async (snapshot) => {
+      return save(replaceAsPlanned(id, entry, nextId), async (snapshot) => {
         const next = await getExercise(nextId);
         showToast(t('gym.missing.replaced', { old, name: next ? nameOf(next) : '' }), {
           actionLabel: t('common.undo'),

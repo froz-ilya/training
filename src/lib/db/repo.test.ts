@@ -37,6 +37,7 @@ import { groupEntries, nextOpenSet } from '../workout/entries';
 import type { CustomExercise, SetKind, Workout } from '../types';
 import { fmtDuration, fmtSet, summarizeSets } from '../workout/format';
 import { stepValue } from '../workout/steps';
+import { toISODate } from '../dates';
 
 const setsOf = (id: string) => db.sets.where('workoutId').equals(id).toArray();
 
@@ -468,6 +469,82 @@ describe('replacing an exercise', () => {
     await updateSet(set.id, { done: true });
     await expect(replaceExercise(id, 0, 'leg-press')).rejects.toThrow();
     expect((await setsOf(id)).map((s) => s.exerciseId)).toEqual(['hip-adductor']);
+  });
+
+  describe('as planned', () => {
+    const ago = (days: number) => {
+      const d = new Date();
+      d.setDate(d.getDate() - days);
+      return toISODate(d);
+    };
+    const work = (weightKg: number, reps: number, n = 3) => Array.from({ length: n }, () => ({ kind: 'work' as const, weightKg, reps }));
+    /** Invented history: the leg press with the narrow stance first in a workout, the usual one too. */
+    async function history(withSibling: boolean) {
+      for (const [i, kg] of [[21, 150], [14, 155], [7, 160]] as const) {
+        const done = await createFromPlan(
+          { exercises: [{ exerciseId: 'leg-press-narrow', sets: work(kg, 10) }, ...(withSibling ? [{ exerciseId: 'leg-press', sets: work(kg + 20, 10) }] : [])] },
+          'active',
+        );
+        await updateWorkout(done, { date: ago(i) });
+        await finishWorkout(done);
+      }
+    }
+    /** Today's workout: the narrow-stance press third, with a Focus set more. */
+    const today = () =>
+      createFromPlan(
+        {
+          exercises: [
+            { exerciseId: 'barbell-squat', sets: work(80, 5, 2) },
+            { exerciseId: 'lying-leg-curl', sets: work(40, 10, 1) },
+            { exerciseId: 'leg-press-narrow', sets: [...work(160, 10), { kind: 'work', weightKg: 160, reps: 10, extra: true }] },
+          ],
+        },
+        'active',
+      );
+    const entryOf = async (id: string) => groupEntries(await setsOf(id))[2]!;
+    const numbers = (sets: { kind: SetKind; weightKg: number; reps: number; extra?: boolean }[]) => sets.map((s) => [s.kind, s.weightKg, s.reps, !!s.extra]);
+    /** What the card's suggestion line shows for the exercise in that place. */
+    async function line(id: string, exerciseId: string) {
+      const { startingMachine } = await import('./repo');
+      return (await loadExerciseView(exerciseId, 3, await startingMachine(id, exerciseId)))?.suggestion ?? null;
+    }
+
+    it('gives the new exercise its suggestion and the Focus set more, and replacing back restores both', async () => {
+      const { replaceAsPlanned } = await import('../coach/data');
+      await history(true);
+      const id = await today();
+
+      await replaceAsPlanned(id, 2, 'leg-press');
+      const swapped = await entryOf(id);
+      const sibling = await line(id, 'leg-press');
+      expect(swapped.exerciseId).toBe('leg-press');
+      expect(sibling).not.toBeNull();
+      const siblingLast = sibling!.sets.filter((s) => s.kind === 'work').at(-1)!;
+      expect(numbers(swapped.sets)).toEqual(numbers([...sibling!.sets, { ...siblingLast, extra: true }]));
+
+      await replaceAsPlanned(id, 2, 'leg-press-narrow');
+      const back = await entryOf(id);
+      const own = await line(id, 'leg-press-narrow');
+      expect(back.exerciseId).toBe('leg-press-narrow');
+      expect(own).not.toBeNull();
+      const ownLast = own!.sets.filter((s) => s.kind === 'work').at(-1)!;
+      expect(numbers(back.sets)).toEqual(numbers([...own!.sets, { ...ownLast, extra: true }]));
+      expect(back.sets.filter((s) => s.extra)).toHaveLength(1);
+    });
+
+    it('starts a first time from the sibling, with no set more', async () => {
+      const { replaceAsPlanned } = await import('../coach/data');
+      await history(false);
+      const id = await today();
+      await replaceAsPlanned(id, 2, 'leg-press');
+      const swapped = await entryOf(id);
+      const { startingMachine } = await import('./repo');
+      const view = await loadExerciseView('leg-press', 3, await startingMachine(id, 'leg-press'));
+      expect(view?.suggestion).toBeNull();
+      expect(view?.firstTime).not.toBeNull();
+      expect(numbers(swapped.sets)).toEqual(numbers(view!.firstTime!.sets));
+      expect(swapped.sets.some((s) => s.extra)).toBe(false);
+    });
   });
 });
 

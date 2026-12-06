@@ -377,6 +377,22 @@ async function startingSets(
   workout: Pick<Workout, 'date' | 'gymId'>,
   base: Pick<WorkoutSet, 'workoutId' | 'exerciseId' | 'date' | 'entry' | 'done'>,
 ): Promise<WorkoutSet[]> {
+  const { last, machineId } = await startingPoint(workout, base);
+  const usual = last?.sets.filter((s) => !s.extra) ?? [];
+  const start = { ...base, ...onMachine(machineId) };
+  return usual.length
+    ? usual.map((s, order) => copied(s, { ...start, id: newId(), order, kind: s.kind, weightKg: s.weightKg, reps: s.reps }))
+    : [{ ...start, id: newId(), order: 0, kind: 'work', weightKg: 0, reps: 0 }];
+}
+
+/**
+ * Where a new exercise in a workout starts: last time at the workout's gym, and the machine row its
+ * sets go on (none for the primary machine). `key` is the machine those sets then read as.
+ */
+async function startingPoint(
+  workout: Pick<Workout, 'date' | 'gymId'>,
+  base: Pick<WorkoutSet, 'workoutId' | 'exerciseId' | 'date'>,
+): Promise<{ last: Performance | null; machineId?: string; key?: string }> {
   const exercise = await exerciseById(base.exerciseId);
   const index = await loadMachineIndex();
   const gymId = gymOf(workout, index.gyms)?.id;
@@ -386,12 +402,15 @@ async function startingSets(
     // An exercise that's gone reads every session, as before machines.
     machine: exercise ? (key) => atGym(key, exercise, gymId, index) : undefined,
   });
-  const usual = last?.sets.filter((s) => !s.extra) ?? [];
   const machineId = last?.machine !== undefined && index.machines.has(last.machine) && !index.machines.get(last.machine)!.primary ? last.machine : undefined;
-  const start = { ...base, ...onMachine(machineId) };
-  return usual.length
-    ? usual.map((s, order) => copied(s, { ...start, id: newId(), order, kind: s.kind, weightKg: s.weightKg, reps: s.reps }))
-    : [{ ...start, id: newId(), order: 0, kind: 'work', weightKg: 0, reps: 0 }];
+  return { last, ...onMachine(machineId), ...(exercise && { key: machineId ?? primaryKey(exercise, gymId) }) };
+}
+
+/** The machine an exercise added to a workout now would be on, as machineOf() reads its sets. */
+export async function startingMachine(workoutId: string, exerciseId: string): Promise<string | undefined> {
+  const workout = await db.workouts.get(workoutId);
+  if (!workout) return undefined;
+  return (await startingPoint(workout, { workoutId, exerciseId, date: workout.date })).key;
 }
 
 // ---------- Machines ----------
@@ -706,11 +725,12 @@ export function undoMachineMove(move: MachineMove): Promise<void> {
 }
 
 /**
- * Puts `exerciseId` in the place of the exercise at `entry`, with the sets it would get if added.
- * Only for an exercise with nothing done yet, so no logged work is lost. Its comments go with it,
- * unless the workout has it a second time.
+ * Puts `exerciseId` in the place of the exercise at `entry`, with `planned` sets when given (what the
+ * coach plans for it there: replaceAsPlanned() in src/lib/coach/data.ts), else the sets it would get
+ * if added. Only for an exercise with nothing done yet, so no logged work is lost. Its comments go
+ * with it, unless the workout has it a second time.
  */
-export function replaceExercise(workoutId: string, entry: number, exerciseId: string): Promise<Snapshot> {
+export function replaceExercise(workoutId: string, entry: number, exerciseId: string, planned?: PlannedSet[]): Promise<Snapshot> {
   return db.transaction('rw', [db.workouts, db.sets, db.exerciseNotes, db.customExercises, db.gyms, db.machines], async () => {
     const workout = await db.workouts.get(workoutId);
     if (!workout || workout.status === 'done') throw new Error('Workout is finished');
@@ -721,7 +741,10 @@ export function replaceExercise(workoutId: string, entry: number, exerciseId: st
     const old = sets[0].exerciseId;
     const notes = await db.exerciseNotes.where('workoutId').equals(workoutId).toArray();
     const removed = notes.filter((n) => n.exerciseId === old && !others.has(n.exerciseId));
-    const added = await startingSets(workout, { workoutId, exerciseId, date: workout.date, entry, done: false });
+    const base = { workoutId, exerciseId, date: workout.date, entry };
+    const added = planned?.length
+      ? planRows({ ...base, machineId: (await startingPoint(workout, base)).machineId }, planned)
+      : await startingSets(workout, { ...base, done: false });
     await db.sets.bulkDelete(sets.map((s) => s.id));
     await db.exerciseNotes.bulkDelete(removed.map((n) => n.id));
     await db.sets.bulkAdd(added);

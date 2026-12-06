@@ -229,7 +229,9 @@ migration that is tested.
   stand-in (src/lib/coach/standIn.ts) that trains the same main region, what the user has done first, or
   drops it if nothing fits. Anything new that suggests an exercise has to leave avoided ones out.
 - Replacing: in a workout that isn't finished, an exercise with nothing done yet can be swapped from its
-  menu (`replaceExercise()`), in the same place, with the sets it would get if added. The picker offers
+  menu (`replaceAsPlanned()`), in the same place, with the sets it would get if planned there (its
+  suggestion in that place, or a first time's start from a sibling; else as if added). The replaced
+  exercise's Focus set more goes with its place when it still fits (`keepsExtraSets()`). The picker offers
   `replacementOptions()` (src/lib/coach/standIn.ts) first: the plan's stand-ins, then the same muscle and
   region in any kind of lift, then the same kind of lift for the muscle. In Plan mode, for an item of
   this week's plan, those are ranked by the week first (`rankForSlot()`, see Modes). It also sets how the replaced

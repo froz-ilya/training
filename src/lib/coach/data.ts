@@ -2,7 +2,8 @@ import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
 import { combinedWork, regionsOf, weightOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, fromISODate, toISODate } from '../dates';
-import { effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek, type WorkoutPlan } from '../db/repo';
+import { effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek, replaceExercise, startingMachine, type PlannedSet, type Snapshot, type WorkoutPlan } from '../db/repo';
+import { difficultyPoints } from '../catalog/difficulty';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
 import { canCap, capOf, currentGym, defaultMachine, gymOfMachine, isPrimaryKey, machineIndex, machineOf, machinesWithRoom, type MachineChoice, type MachineIndex, type MachineSummary } from '../machines';
@@ -698,7 +699,7 @@ export async function loadPriorWork(exerciseId: string, workoutId: string, entry
  * the machine to read (src/lib/machines.ts); by default the one of the latest session at the gym
  * the user trains at now.
  */
-export async function loadExerciseView(id: string, position?: number, machine?: string): Promise<ExerciseView | null> {
+export async function loadExerciseView(id: string, position?: number, machine?: string, priorAt?: PriorWork | null): Promise<ExerciseView | null> {
   const exercise = catalogExercise(id) ?? (await db.customExercises.get(id));
   if (!exercise) return null;
   const [rows, finished, stored, training, notes, exercises] = await Promise.all([
@@ -720,7 +721,8 @@ export async function loadExerciseView(id: string, position?: number, machine?: 
   const mine = machineRows(own, exercise, workouts, stored.index, today, machine);
   const sessions = toSessions(mine.rows, ranks, noted, surroundings);
   const allSessions = mine.rows.length === own.length ? sessions : toSessions(own, ranks, noted, surroundings);
-  const prior = position === undefined ? null : await plannedPriorWork(exercise, position, exercises);
+  // `priorAt`: the earlier work is already known (an exercise about to take a place in a workout).
+  const prior = position === undefined ? null : priorAt !== undefined ? priorAt : await plannedPriorWork(exercise, position, exercises);
   const latest = sessions[sessions.length - 1];
   // Reading everything is only worth it when this exercise has been away, or is new with a family
   // sibling to start from.
@@ -732,6 +734,54 @@ export async function loadExerciseView(id: string, position?: number, machine?: 
       ? elsewhere(await effectiveHistory((await db.sets.where('exerciseId').anyOf(family).toArray()).filter((s) => s.done && workouts.has(s.workoutId))), exercises, workouts)
       : elsewhere([], exercises);
   return buildView(exercise, { machine: mine.machine, sessions, allSessions }, stored, today, training, others, position, prior);
+}
+
+/**
+ * Replace (an exercise's menu, a grip chip, "This gym doesn't have it"): `exerciseId` takes the place
+ * of the exercise at `entry` with the sets the coach plans for it there, as if it had been planned in
+ * that place: the suggestion at that position and machine, the line the card then shows, or the first
+ * time's start from a family sibling. With neither, the sets it would get if added (replaceExercise()).
+ * The replaced exercise's Focus sets more (`extra`) go with its place when they still fit (see
+ * keepsExtraSets()), so swapping one exercise for a like one, and back, keeps them.
+ */
+export async function replaceAsPlanned(workoutId: string, entry: number, exerciseId: string): Promise<Snapshot> {
+  return replaceExercise(workoutId, entry, exerciseId, (await replacementSets(workoutId, entry, exerciseId)) ?? undefined);
+}
+
+/** The sets replaceAsPlanned() puts in, or null to start as an added exercise does. */
+export async function replacementSets(workoutId: string, entry: number, exerciseId: string): Promise<PlannedSet[] | null> {
+  const [workout, rows, exercises] = await Promise.all([db.workouts.get(workoutId), db.sets.where('workoutId').equals(workoutId).toArray(), exerciseMap()]);
+  const exercise = exercises.get(exerciseId);
+  if (!workout || workout.status === 'done' || !exercise) return null;
+  const position = [...new Set(rows.map((s) => s.entry))].sort((a, b) => a - b).indexOf(entry) + 1;
+  if (!position) return null;
+  // The earlier work above this place, as the card reads it once the exercise is in it.
+  const prior = priorWork(exercise, rows, entry, exercises, bodyKg(settings.bodyWeightKg));
+  const view = await loadExerciseView(exerciseId, position, await startingMachine(workoutId, exerciseId), prior);
+  const usual = (view?.suggestion?.sets ?? view?.firstTime?.sets ?? []).map(({ extra: _x, ...set }) => set);
+  if (!view || !usual.length) return null;
+  const replaced = rows.filter((s) => s.entry === entry);
+  const before = exercises.get(replaced[0]?.exerciseId ?? '');
+  const extras = replaced.filter((s) => s.extra && !s.done).length;
+  const last = usual.filter((set) => set.kind === 'work').at(-1);
+  if (!extras || !last || !before || !keepsExtraSets(before, view)) return usual;
+  return [...usual, ...Array.from({ length: extras }, () => ({ ...last, extra: true }))];
+}
+
+/**
+ * Whether the sets more planned for `before` still fit the exercise replacing it (`view`): it trains
+ * one of the same main regions, which the set more was for, it's no harder, it's been done before (a
+ * first time gets none), and the coach would add one to it today (takesMore(); no limitation on it).
+ */
+function keepsExtraSets(before: Exercise, view: ExerciseView): boolean {
+  const main = new Set(regionsOf(before).main);
+  return (
+    !!view.suggestion &&
+    !view.limit &&
+    takesMore(view) &&
+    regionsOf(view.exercise).main.some((region) => main.has(region)) &&
+    difficultyPoints(view.exercise) <= difficultyPoints(before)
+  );
 }
 
 /** One machine of an exercise, for the list on its page: its gym, sessions and heaviest set. */

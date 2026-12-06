@@ -5,6 +5,7 @@
   import NextWorkoutCard, { type WorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
   import { loadWeek, loadWeekPlan } from '../lib/coach/data';
   import { isEmptyWeek } from '../lib/coach/planView';
+  import { regionList } from '../lib/coach/planText';
   import { fmtDate } from '../lib/dates';
   import { activeWorkout, createFromPlan, planForEditing } from '../lib/db/repo';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
@@ -160,7 +161,10 @@
             <li class="small">{tn('week.short', row.short, { region: t(`exercises.region.${row.region}`) })}</li>
           {/each}
         </ul>
-        <p class="muted small note">{t(mode === 'history' ? 'week.short.hint' : 'week.short.planHint')}</p>
+        <p class="muted small note">{t(mode === 'history' ? 'week.short.hint' : plan?.state.short.every((s) => s.lastWeek) ? 'week.short.lastWeekHint' : 'week.short.planHint')}</p>
+        {#if mode === 'plan' && plan?.state.short.some((s) => s.none)}
+          <p class="muted small note">{t('weekPlan.shortNone', { regions: regionList((plan?.state.short ?? []).filter((s) => s.none).map((s) => s.region)) })}</p>
+        {/if}
       {/if}
     </section>
 
@@ -273,6 +277,9 @@
   }
   .note {
     margin: 0 4px;
+  }
+  .note + .note {
+    margin-top: 8px;
   }
   .plan-empty {
     display: flex;

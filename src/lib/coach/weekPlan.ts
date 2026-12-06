@@ -5,7 +5,7 @@ import type { BodyRegion, Exercise, PlanWeek } from '../types';
 import { lastMainWork } from './focus';
 import type { RotationWorkout } from './next';
 import { chainLoad, isSpineLift, MAX_SPINE_LIFTS, PAIR_REST_DAYS, recoveringRegions } from './pairing';
-import { firstTimeCredit, MAX_SLOT_EXERCISES, MINUTES_ROUND, POINTS_ROOM, replanSlots, SHORT_MIN, slotCappedPoints, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
+import { firstTimeCredit, MAX_SLOT_EXERCISES, noOptionFor, MINUTES_ROUND, POINTS_ROOM, replanSlots, SHORT_MIN, slotCappedPoints, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
 import { weekStart } from './summary';
 import { SESSION_REGION_SETS } from './volume';
 
@@ -24,13 +24,17 @@ import { SESSION_REGION_SETS } from './volume';
  *   core slots still to come. Doing more than planned closes them early, and so does a top-up too
  *   small to be worth the trip, while a core slot is still to do. Once the core slots are all done
  *   and the week is still short, a reserve keeps what it still has use for, is filled again for the
- *   rest (`replanSlots()`) and stays, light or not, while it does something for it (`refilled`).
+ *   rest (`replanSlots()`) and stays, light or not, while it does something for it (`refilled`). A
+ *   reserve closed while the week is still short says why (`closedWhy`): no day left, too little until
+ *   the core slots are done, or nothing that fits.
  * - Work that wasn't the plan's (a workout done by hand, one past the plan, an exercise the slot didn't
  *   have) rebuilds the core slots still to do from what the week is still short of (`replanSlots()`),
  *   so the targets are met by Sunday where the days and the longest workout allow. What can't be met
  *   is in `short`, and the week says so.
  * - The next workout puts last what's still recovering from yesterday.
- * - A new week starts clean: only this week's workouts count, and nothing carries over.
+ * - A new week is planned afresh: only this week's workouts count against it. What last week left
+ *   short comes in through the plan's targets (`RegionTarget.carry`, `lastWeekCarry()` in planner.ts),
+ *   and counts here like the rest of the target.
  */
 
 /** A finished workout, with the slot it was started from, if any. */
@@ -79,6 +83,12 @@ export interface SlotState extends PlanSlot {
   rebuilt?: true;
   /** A reserve refilled for what's still short once the core slots are done: open while it's short, light or not. */
   refilled?: true;
+  /**
+   * A reserve closed while the week is still short: no day left for it (`noDay`), too little to go for
+   * until the core slots are done (`later`), or nothing that fits what's short (`nothingFits`). None
+   * when the week has nothing short: it isn't needed.
+   */
+  closedWhy?: 'noDay' | 'later' | 'nothingFits';
 }
 
 export interface WeekState {
@@ -93,8 +103,12 @@ export interface WeekState {
   extra: string[];
   /** Days left this week to train on, today included unless a workout was done today. */
   daysLeft: number;
-  /** What the week stays short of, after what's done and what's still to come. */
-  short: { region: BodyRegion; sets: number }[];
+  /**
+   * What the week stays short of, after what's done and what's still to come. `lastWeek`: all of it is
+   * what last week left short (`RegionTarget.carry`). `none`: nothing can be planned for it now
+   * (`noOptionFor()`): the gym, the user's choices or a limitation keep every exercise for it out.
+   */
+  short: { region: BodyRegion; sets: number; lastWeek?: true; none?: true }[];
   /** Work that wasn't the plan's rebuilt the slots still to do (`replanSlots()`). */
   replanned?: true;
 }
@@ -422,12 +436,16 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
     const had = new Map(doneWork);
     for (const [region, sets] of credit) had.set(region, (had.get(region) ?? 0) + sets);
     replanRest(reserves, done, had, input, keep);
-    for (const slot of reserves) if (slot.status === 'open') slot.refilled = true;
+    for (const slot of reserves) {
+      if (slot.status === 'open') slot.refilled = true;
+      // Filled again and still closed: nothing it could have takes anything off what's short.
+      else slot.closedWhy = 'nothingFits';
+    }
   }
   for (const slot of slots) {
     if (slot.core || slot.status !== 'open') continue;
     if (slot.refilled) {
-      if (daysForReserve-- <= 0) slot.status = 'closed';
+      if (daysForReserve-- <= 0) Object.assign(slot, { status: 'closed', closedWhy: 'noDay' });
       else count(slot.items);
       continue;
     }
@@ -438,6 +456,7 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
     const worth = kept.some((item) => USERS.includes(item.reason.code)) || worthTheTrip(kept, slotRegions(slot), normal, exercises);
     if (!kept.length || !worth || daysForReserve <= 0) {
       slot.status = 'closed';
+      slot.closedWhy = daysForReserve <= 0 ? 'noDay' : slots.some((s) => s.core && s.status === 'open') ? 'later' : 'nothingFits';
       // A closed slot's work isn't to come.
       toCome.clear();
       for (const [region, sets] of before) toCome.set(region, sets);
@@ -451,9 +470,16 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
   }
   for (const slot of slots) if (slot.status !== 'done') retotal(slot, input);
 
-  const short = BODY_REGIONS.flatMap((region) => {
+  const carry = new Map(planned.targets.map((t) => [t.region, t.carry ?? 0]));
+  const short: WeekState['short'] = BODY_REGIONS.flatMap((region) => {
     const sets = Math.floor(left(region) + 1e-9);
-    return need.get(region)! > 0 && sets >= SHORT_MIN ? [{ region, sets }] : [];
+    return need.get(region)! > 0 && sets >= SHORT_MIN ? [{ region, sets, ...(sets <= carry.get(region)! && { lastWeek: true as const }) }] : [];
   }).sort((a, b) => b.sets - a.sets || BODY_REGIONS.indexOf(a.region) - BODY_REGIONS.indexOf(b.region));
+  if (short.length && input.replan) {
+    const none = new Set(noOptionFor({ ...input.replan, today }));
+    for (const entry of short) if (none.has(entry.region)) entry.none = true;
+  }
+  // Closed with nothing short: simply not needed this week.
+  if (!short.length) for (const slot of slots) delete slot.closedWhy;
   return { week, option, slots, ...(first && { next: first.letter }), extra, daysLeft, short, ...(replanned && { replanned: true as const }) };
 }

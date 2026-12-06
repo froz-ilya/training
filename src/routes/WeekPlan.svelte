@@ -30,6 +30,10 @@
 
   const option = $derived(view ? view.planned.options[view.state.option] : undefined);
   const empty = $derived(view ? isEmptyWeek(view.planned) : false);
+  /** Regions whose target this week includes what last week left short (`RegionTarget.carry`). */
+  const carried = $derived(view ? view.planned.targets.filter((target) => target.carry && target.need > 0).map((target) => target.region) : []);
+  /** Why a reserve closed while the week is still short (`SlotState.closedWhy`). */
+  const CLOSED_WHY = { noDay: 'planner.slot.closedNoDay', later: 'planner.slot.closedLater', nothingFits: 'planner.slot.closedNothingFits' } as const;
 
   /** The item whose reason and actions are open, as "letter:exerciseId". */
   let expanded = $state<string | null>(null);
@@ -131,7 +135,9 @@
               {/if}
             </div>
             <p class="muted small meta">{t('weekPlan.minutes', { n: slot.minutes })} · {tn('common.sets', slot.sets)}</p>
-            {#if slot.status === 'missed' || slot.status === 'closed'}
+            {#if slot.status === 'closed' && slot.closedWhy}
+              <p class="muted small">{t(CLOSED_WHY[slot.closedWhy])}</p>
+            {:else if slot.status === 'missed' || slot.status === 'closed'}
               <p class="muted small">{t(`planner.slot.${slot.status}`)}</p>
             {:else if slot.refilled && slot.status !== 'done'}
               <p class="small light">{t('weekPlan.refilled')}</p>
@@ -157,6 +163,7 @@
                   {#if open}
                     <div class="detail">
                       <p class="small">{reasonText(item.reason, exercises)}</p>
+                      {#if item.carried}<p class="muted small">{t('planner.reason.carried', { region: regionName(item.carried) })}</p>{/if}
                       {#if item.extraSets && item.extraFor}
                         <p class="muted small">{t('planner.reason.setMore', { region: regionName(item.extraFor) })}</p>
                       {/if}
@@ -202,6 +209,12 @@
         {/if}
         {#if view.state.short.length}
           <p class="muted small note">{t('weekPlan.short', { regions: regionList(view.state.short.map((s) => s.region)) })}</p>
+        {/if}
+        {#if view.state.short.some((s) => s.none)}
+          <p class="muted small note">{t('weekPlan.shortNone', { regions: regionList(view.state.short.filter((s) => s.none).map((s) => s.region)) })}</p>
+        {/if}
+        {#if carried.length}
+          <p class="muted small note">{t('weekPlan.carried', { regions: regionList(carried) })}</p>
         {/if}
         {#if view.state.extra.length}
           <p class="muted small note">{t('weekPlan.extra', { n: view.state.extra.length })}</p>

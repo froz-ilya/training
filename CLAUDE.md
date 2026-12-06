@@ -225,8 +225,17 @@ migration that is tested.
   planned keeps Monday's slots. A reserve slot only tops up Monday's items while a core slot is to do,
   and closes when too small to be worth the trip. Once every core slot is done and the week is still
   short, it keeps what it still has use for and is filled again for the rest through `replanSlots()`
-  (`refilled`), and stays open, light or not, while it does something for it; with nothing short it
-  closes. Nothing carries over to the next week.
+  (`refilled`), and stays open, light or not, while it does something for it; small muscles (the arms
+  too) join it whatever its kind. With nothing short it closes, not needed; closed while something is
+  short it says why (`closedWhy`: no day left, too little until the core days are done, nothing fits).
+  A short region nothing can be planned for (`noOptionFor()`: gym, avoided, limitation) says so.
+  Each week is planned afresh, but what last calendar week left short is added to this week's target
+  (`lastWeekCarry()`, `RegionTarget.carry`): last week's own target less all its workouts, whole sets,
+  at most `CARRY_SHARE` (half) of the low; never chained (last week's carry isn't read), none for
+  rare, ignored, paused (any day last week, or today) regions, or when last week or the week before
+  had no workout. Days, split, lengths, levers and the recommendation come from the week's own targets
+  (`withCarry()`); the carry only fills those days more, after the week's own needs, and what it adds
+  says so (`PlanItem.carried`). Main lifts are sized without it.
   `settings.plan` stays whatever the mode and is saved through `normalizePlan()`.
 - Avoided exercises: `avoid` in `exerciseSettings` means the coach never suggests the exercise, while the
   user can still add it by hand. History, the rotation and Progress keep reading it. A plan swaps it for a

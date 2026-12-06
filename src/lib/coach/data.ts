@@ -36,7 +36,7 @@ import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type RepRange, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
-import { planMinutesPerSet, planWeek, pointsRoomFor, rankForSlot, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek, type PlannerInput, type ReplaceFit } from './planner';
+import { lastWeekCarry, planMinutesPerSet, planWeek, pointsRoomFor, rankForSlot, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek, type PlannerInput, type ReplaceFit } from './planner';
 import { firstTimeStart } from './firstTime';
 import { canStart, isEmptyWeek, nextSlot, slotCount, slotSets } from './planView';
 import { sometimesState } from './sometimes';
@@ -1431,6 +1431,18 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
   const perSet = planMinutesPerSet(before);
   // A usual difficulty from the user's own workouts: the plan's, a point over it each, would raise it week by week.
   const points = usualPoints(before.filter((w) => !fromPlan.has(w.id)), exercises);
+  // What last week left short comes into this week's targets; not for a region a limitation paused on
+  // any day of it (the shortfall was the limitation's).
+  const pausedLastWeek = new Set<BodyRegion>();
+  for (let back = 1; back <= 7; back++) {
+    const day = fromISODate(week);
+    day.setDate(day.getDate() - back);
+    const date = toISODate(day);
+    // Only a limitation active that day pauses a region: skip the full read on the days without one.
+    if (!activeOn(stored.limitations, date).length) continue;
+    for (const region of limitsToday(stored, exercises, date, earlier, notes).regions) pausedLastWeek.add(region);
+  }
+  const carry = lastWeekCarry(week, before, exercises, settings.regionGoals, pausedLastWeek);
   const plannerInput: PlannerInput = {
     today: week,
     exercises,
@@ -1452,6 +1464,7 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
     edits: choices.edits,
     minutesPerSet: perSet,
     usualPoints: points,
+    ...(carry.size && { carry }),
   };
   const planned = planWeek(plannerInput);
   const slotOf = new Map(started.flatMap((w) => (w.status === 'done' && w.slot !== undefined ? [[w.id, w.slot] as const] : [])));

@@ -6,15 +6,18 @@ import { BODY_REGIONS, regionsOf, weightOf } from '../catalog/regions';
 import { catalogs } from '../i18n/messages';
 import { PLAN_MAX_DAYS, PLAN_MINUTES } from '../settings.svelte';
 import type { BodyRegion, Exercise, Limitation } from '../types';
+import { regionRange } from './balance';
 import { minutesPerSet } from './focus';
 import { NO_GEAR } from './gym';
 import { limitState, NO_LIMITS } from './limits';
 import type { RotationWorkout } from './next';
 import { isSpineLift, MAX_SPINE_LIFTS } from './pairing';
 import {
+  CARRY_SHARE,
   DEFAULT_USUAL_POINTS,
   DEFAULT_DAY_SETS,
   fixedSplits,
+  lastWeekCarry,
   ownSplit,
   PLAN_SET_MINUTES,
   planMinutesPerSet,
@@ -116,6 +119,108 @@ describe('weekly targets', () => {
     expect(targets.get('chest')).toBe(3);
     expect(targets.get('triceps')).toBe(3.5);
     expect(weeklyTargets({}, new Set(), new Map([['chest', 30]])).find((t) => t.region === 'chest')!.need).toBe(0);
+  });
+});
+
+describe('last week’s shortfall', () => {
+  /** Invented: a workout on `date` of `sets` sets of each of `ids`. */
+  const w = (id: string, date: string, ids: string[], sets: number): RotationWorkout => ({ id, date, exerciseIds: ids, workSets: Object.fromEntries(ids.map((x) => [x, sets])) });
+  /** One exercise mainly for each region: enough of each meets every region's low. */
+  const EVERY = BODY_REGIONS.map((region) => CATALOG.find((e) => regionsOf(e).main.includes(region) && !e.compound)?.id ?? CATALOG.find((e) => regionsOf(e).main.includes(region))!.id);
+  const met = (id: string, date: string) => w(id, date, [...new Set(EVERY)], 10);
+  /** The week before last: some training, so last week isn't the first back. */
+  const before = [w('b1', '2026-03-10', PUSH, 3)];
+  const cap = (region: BodyRegion) => Math.floor(regionRange(region).low * CARRY_SHARE);
+
+  it('carries what last calendar week left short, capped at half the low', () => {
+    // Invented: last week only 3 sets of bench press, on Tuesday.
+    const carry = lastWeekCarry(TODAY, [...before, w('l1', '2026-03-17', ['barbell-bench-press'], 3)], exercises, {});
+    expect(carry.get('chest')).toBe(cap('chest'));
+    expect(carry.get('quads')).toBe(cap('quads'));
+    expect(carry.get('hamstrings')).toBe(cap('hamstrings'));
+    for (const [region, sets] of carry) expect(sets).toBeLessThanOrEqual(cap(region));
+    // A small shortfall carries whole: 7 sets of chest, low 8, leaves 1.
+    expect(lastWeekCarry(TODAY, [...before, w('l2', '2026-03-17', ['barbell-bench-press'], 7)], exercises, {}).get('chest')).toBe(1);
+    // A Focus region's low is higher, and so is its cap.
+    const focus = lastWeekCarry(TODAY, [...before, w('l3', '2026-03-22', ['lat-pulldown'], 1)], exercises, { chest: 'focus' });
+    expect(focus.get('chest')).toBe(Math.floor(regionRange('chest', 'focus').low * CARRY_SHARE));
+  });
+
+  it('reads only last week, so a shortfall never chains on', () => {
+    // Invented: the week of 03-16 short of everything, the week of 03-23 met. On 03-30 nothing carries.
+    const history = [before[0], w('l1', '2026-03-17', ['barbell-bench-press'], 3), met('m1', '2026-03-24')];
+    expect(lastWeekCarry('2026-03-30', history, exercises, {}).size).toBe(0);
+    // And a week that met its own target but not the carry on top of it carries nothing either.
+    const own = [before[0], w('l1', '2026-03-17', ['barbell-bench-press'], 3), w('o1', '2026-03-24', ['barbell-bench-press'], 8)];
+    expect(lastWeekCarry('2026-03-23', own, exercises, {}).get('chest')).toBe(cap('chest'));
+    expect(lastWeekCarry('2026-03-30', own, exercises, {}).get('chest')).toBeUndefined();
+    // Two short weeks in a row: still only the cap, not two weeks' worth.
+    const twice = [before[0], w('l1', '2026-03-17', ['lat-pulldown'], 3), w('l2', '2026-03-24', ['lat-pulldown'], 3)];
+    expect(lastWeekCarry('2026-03-30', twice, exercises, {}).get('chest')).toBe(cap('chest'));
+  });
+
+  it('none for rare, ignored or paused regions, after a week off, or for the first week back', () => {
+    const last = [...before, w('l1', '2026-03-17', ['lat-pulldown'], 3)];
+    const carry = lastWeekCarry(TODAY, last, exercises, { chest: 'rare', quads: 'ignore' }, new Set<BodyRegion>(['hamstrings']));
+    expect(carry.has('chest')).toBe(false);
+    expect(carry.has('quads')).toBe(false);
+    expect(carry.has('hamstrings')).toBe(false);
+    expect(carry.has('calves')).toBe(true);
+    // Paused today: no target, so nothing on top of it either.
+    const targets = weeklyTargets({}, new Set<BodyRegion>(['calves']), new Map(), carry);
+    expect(targets.find((t) => t.region === 'calves')).toEqual({ region: 'calves', need: 0, cap: regionRange('calves').high });
+    // No workout last week: a break, the break rules' job.
+    expect(lastWeekCarry(TODAY, before, exercises, {}).size).toBe(0);
+    // Last week the first with workouts after a week without: a return, not a shortfall.
+    expect(lastWeekCarry(TODAY, [w('l1', '2026-03-17', ['lat-pulldown'], 3)], exercises, {}).size).toBe(0);
+  });
+
+  it('a week that met its targets changes nothing: Monday’s plan is the same', () => {
+    const carry = lastWeekCarry(TODAY, [...PPL.workouts, met('m1', '2026-03-21')], exercises, {});
+    expect(carry.size).toBe(0);
+    expect(planWeek(input({ carry }))).toEqual(planWeek(input()));
+  });
+
+  it('raises what the days try to fill, says why, and never adds a day or reads as not fitting', () => {
+    const carry = lastWeekCarry(TODAY, PPL.workouts, exercises, {});
+    expect(carry.size).toBeGreaterThan(0);
+    const plain = planWeek(input({ days: { min: 3, max: 3, more: true } }));
+    const carried = planWeek(input({ days: { min: 3, max: 3, more: true }, carry }));
+    for (const [region, sets] of carry) {
+      const target = carried.targets.find((t) => t.region === region)!;
+      expect(target.carry).toBe(sets);
+      expect(target.need).toBe(plain.targets.find((t) => t.region === region)!.need + sets);
+    }
+    expect(carried.options.map((o) => o.slots)).toEqual(plain.options.map((o) => o.slots));
+    expect(carried.recommended).toBe(plain.recommended);
+    expect(carried.doesntFit).toEqual(plain.doesntFit);
+    const option = carried.options[carried.recommended];
+    expect(option.minutes).toBeLessThanOrEqual(90);
+    expect(option.short).toEqual(plain.options[plain.recommended].short);
+    // More planned for the carried regions, and what's there for it says so.
+    const sets = (o: PlanOption, region: BodyRegion) => items(o).reduce((sum, item) => sum + item.sets * weightOf(regionsOf(get(item.exerciseId)), region), 0);
+    const more = [...carry.keys()].filter((region) => sets(option, region) > sets(plain.options[plain.recommended], region));
+    expect(more.length).toBeGreaterThan(0);
+    const marked = items(option).filter((item) => item.carried);
+    expect(marked.length).toBeGreaterThan(0);
+    for (const item of marked) expect(carry.has(item.carried!)).toBe(true);
+    expect(items(plain.options[plain.recommended]).some((item) => item.carried)).toBe(false);
+  });
+
+  it('keeps every option within the longest workout and the exercise cap, and leaves avoided ones out', () => {
+    const carry = lastWeekCarry(TODAY, PPL.workouts, exercises, {});
+    for (const maxMinutes of [45, 60, 90]) {
+      const plain = planWeek(input({ maxMinutes }));
+      const avoid = new Set([items(plain.options[plain.recommended])[0].exerciseId]);
+      const carried = planWeek(input({ maxMinutes, carry, avoid }));
+      for (const option of carried.options) {
+        for (const slot of option.plan) {
+          expect(slot.minutes).toBeLessThanOrEqual(maxMinutes);
+          expect(slot.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
+          for (const item of slot.items) expect(avoid.has(item.exerciseId)).toBe(false);
+        }
+      }
+    }
   });
 });
 

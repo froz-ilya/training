@@ -5,7 +5,7 @@ import { BODY_REGIONS, MUSCLE_OF, regionsOf, weightOf } from '../catalog/regions
 import { SINGLE_LIMB } from '../catalog/singleLimb';
 import type { BodyRegion, Exercise, ExerciseSettings, Joint, PlanEdit, PlanLock, PlanSplit } from '../types';
 import { regionRange } from './balance';
-import { daysBetween } from '../dates';
+import { daysBetween, fromISODate, toISODate } from '../dates';
 import { minutesPerSet, type RegionGoals, type RegionSets } from './focus';
 import type { GymGear } from './gym';
 import { notOffered, type LimitState } from './limits';
@@ -14,6 +14,7 @@ import { HEAVY_HELPER_SETS, isSpineLift, MAX_SPINE_LIFTS, orderForDay, PAIRED_RE
 import { MAX_WORK_SETS } from './plateau';
 import { median } from './position';
 import type { Session } from './strength';
+import { weekStart } from './summary';
 import { derivedSets, firstTimeSets, MIN_EXERCISE_SETS, rangePlace, SESSION_REGION_SETS, setCount, type SetSource } from './volume';
 
 /**
@@ -319,6 +320,8 @@ export interface PlannerInput {
   lastSetDrop?: ReadonlySet<string>;
   /** Work already done this week, by region weight (focus.ts, `weekSets()`). */
   week?: RegionSets;
+  /** What last calendar week left short, per region (`lastWeekCarry()`): added to this week's target. */
+  carry?: RegionSets;
   /** Days a week: a range (`more`: one more when the goals don't fit), or a pinned count. */
   days: { min: number; max: number; more: boolean; pinned?: number };
   /** The longest a workout may be. */
@@ -372,6 +375,8 @@ export interface PlanItem {
   /** A main lift: the slot is built around it. */
   main: boolean;
   reason: PlanReason;
+  /** In for what this region was short last week (`RegionTarget.carry`): this week's own target was met without it. */
+  carried?: BodyRegion;
   /** A limitation asks for care on this joint: it stays, with no increase. */
   careful?: Joint;
   /** The gym may not have it. */
@@ -447,8 +452,10 @@ export interface DoesntFit {
 
 export interface RegionTarget {
   region: BodyRegion;
-  /** Weekly sets still to plan: the range's low for the goal, less this week's work. */
+  /** Weekly sets still to plan: the range's low for the goal and `carry`, less this week's work. */
   need: number;
+  /** Of the target, what last week left short (`lastWeekCarry()`); none when there's no carry. */
+  carry?: number;
   /** The range's high: past it, no set more. */
   cap: number;
 }
@@ -470,17 +477,82 @@ export interface PlannedWeek {
 // ---------- Step 1. Weekly sets per region ----------
 
 /**
- * For each region, the sets to plan this week: the low of its range for its goal (balance.ts), none
- * for an ignored or paused region, less the week's work so far by region weight.
+ * For each region, the sets to plan this week: the low of its range for its goal (balance.ts) and
+ * what last week left short (`carry`), none for an ignored, rare or paused region, less the week's
+ * work so far by region weight.
  */
-export function weeklyTargets(goals: RegionGoals, paused: ReadonlySet<BodyRegion>, week: RegionSets = new Map()): RegionTarget[] {
+export function weeklyTargets(goals: RegionGoals, paused: ReadonlySet<BodyRegion>, week: RegionSets = new Map(), carry: RegionSets = new Map()): RegionTarget[] {
   return BODY_REGIONS.map((region) => {
     const goal = goals[region];
     const { low, high } = regionRange(region, goal);
     // Rare: no weekly need; `placeRare()` brings it in now and then.
     const none = goal === 'ignore' || goal === 'rare' || paused.has(region);
-    return { region, need: none ? 0 : Math.max(0, low - (week.get(region) ?? 0)), cap: high };
+    const extra = none ? 0 : (carry.get(region) ?? 0);
+    return { region, need: none ? 0 : Math.max(0, low + extra - (week.get(region) ?? 0)), cap: high, ...(extra > 0 && { carry: extra }) };
   });
+}
+
+/** The part of a target that's this week's own, without last week's carry. */
+export const ownNeed = (target: Pick<RegionTarget, 'need' | 'carry'>) => Math.max(0, target.need - (target.carry ?? 0));
+
+/**
+ * At most this share of a region's weekly low comes over from last week: half a week's minimum is
+ * enough to make up a missed workout's worth, and the low plus half of it stays inside every goal's
+ * range (balance.ts: each high is at least 1.5 times its low), so a carry never asks past the range.
+ */
+export const CARRY_SHARE = 0.5;
+
+const shiftDays = (date: string, days: number) => {
+  const day = fromISODate(date);
+  day.setDate(day.getDate() + days);
+  return toISODate(day);
+};
+
+/**
+ * What last calendar week (Monday to Sunday, `weekStart()`) left short, per region: its goal's low
+ * less the work done (by region weight, every workout, the plan's and the user's own), whole sets,
+ * capped at CARRY_SHARE of the low. It reads last week's own target, never its carry, so a shortfall
+ * comes over one week and never builds up. Nothing comes over:
+ * - for a region on 'ignore' or 'rare', or one a limitation paused on any day of last week
+ *   (`pausedLastWeek`); one paused today has no target at all (`weeklyTargets()`);
+ * - when last week had no workout, or the week before it had none either: a break, or the first week
+ *   back or at all, isn't a shortfall (the break rules see to the return).
+ * Goals are read as they are now. Nothing is stored: it's worked out again from the history.
+ */
+export function lastWeekCarry(
+  today: string,
+  workouts: readonly Pick<RotationWorkout, 'date' | 'workSets'>[],
+  exercises: ReadonlyMap<string, Exercise>,
+  goals: RegionGoals,
+  pausedLastWeek: ReadonlySet<BodyRegion> = new Set(),
+): RegionSets {
+  const carry: RegionSets = new Map();
+  const monday = weekStart(today);
+  const from = shiftDays(monday, -7);
+  const last = workouts.filter((w) => w.date >= from && w.date < monday);
+  if (!last.length || !workouts.some((w) => w.date >= shiftDays(from, -7) && w.date < from)) return carry;
+  const done: RegionSets = new Map();
+  for (const workout of last) {
+    for (const [id, sets] of Object.entries(workout.workSets)) {
+      const exercise = exercises.get(id);
+      if (!exercise || !(sets > 0)) continue;
+      const work = regionsOf(exercise);
+      for (const region of BODY_REGIONS) {
+        const weight = weightOf(work, region);
+        if (weight) done.set(region, (done.get(region) ?? 0) + sets * weight);
+      }
+    }
+  }
+  for (const region of BODY_REGIONS) {
+    const goal = goals[region];
+    if (goal === 'ignore' || goal === 'rare' || pausedLastWeek.has(region)) continue;
+    const { low } = regionRange(region, goal);
+    // Under a set is what helpers' half sets leave over, not short (SHORT_MIN).
+    const short = Math.floor(low - (done.get(region) ?? 0) + 1e-9);
+    const sets = Math.min(short, Math.floor(low * CARRY_SHARE + 1e-9));
+    if (sets >= SHORT_MIN) carry.set(region, sets);
+  }
+  return carry;
 }
 
 // ---------- Step 3. Fill ----------
@@ -542,7 +614,7 @@ function context(input: PlannerInput): Context {
     const forIt = candidates.filter((e) => regionsOf(e).main.includes(region));
     if (forIt.length && forIt.every((e) => limited.has(e.id))) paused.add(region);
   }
-  const targets = new Map(weeklyTargets(input.goals, paused, input.week).map((t) => [t.region, t]));
+  const targets = new Map(weeklyTargets(input.goals, paused, input.week, input.carry).map((t) => [t.region, t]));
   // The user's own types come from their own workouts: the plan's would make its split their habit.
   const until = ownUntil(input);
   const recent = ownWorkouts(input).filter((w) => daysBetween(w.date, until) >= 0 && daysBetween(w.date, until) < OWN_SPLIT_DAYS);
@@ -813,7 +885,7 @@ function placeLocks(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, 
       continue;
     }
     const region = regionsOf(exercise).main[0];
-    const derived = region ? derivedSets(ctx.targets.get(region)!.need, slotsTraining(slots, region), 1) : MIN_EXERCISE_SETS;
+    const derived = region ? derivedSets(ownNeed(ctx.targets.get(region)!), slotsTraining(slots, region), 1) : MIN_EXERCISE_SETS;
     const count = setsFor(ctx, exercise, derived);
     place(ctx, slot, exercise, { sets: count.sets, ...sourceOf(count), main: exercise.compound, reason: lock.reason }, remaining);
   }
@@ -912,22 +984,31 @@ function placeMainLifts(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegi
       const turn = pool.find((e) => e.id === turns.get(region)!.get(at) && !taken.has(e.id));
       const fresh = pool.filter((e) => e !== turn && !taken.has(e.id) && ctx.done.has(e.id));
       const list = [...(turn ? [turn] : []), ...fresh, ...pool.filter((e) => e !== turn && !fresh.includes(e))];
-      const derived = derivedSets(ctx.targets.get(region)!.need, slotsTraining(slots, region), 1);
+      // Main lifts are sized for the week's own target: last week's carry comes as added work (`fillDeficits()`).
+      const derived = derivedSets(ownNeed(ctx.targets.get(region)!), slotsTraining(slots, region), 1);
       const placed = tryPlace(ctx, slots, at, list, derived, remaining, () => ({ code: 'mainLift', region }), true);
       if (placed) used.set(region, taken.add(placed.id));
     }
   }
 }
 
-/** The region to fill next: Focus first, then normal, then Maintain; within a tier the furthest short. */
+/**
+ * The region to fill next: Focus first, then normal, then Maintain; within a tier the furthest short.
+ * The week's own targets come first: what's left of a region only for last week's carry comes after
+ * every region still short of its own.
+ */
 function nextRegion(ctx: Context, remaining: Map<BodyRegion, number>, given: Set<BodyRegion>): BodyRegion | undefined {
   const open = BODY_REGIONS.filter((region) => !given.has(region) && ctx.targets.get(region)!.need > 0 && (remaining.get(region) ?? 0) + 1e-9 >= SHORT_MIN);
   const frontLast = (region: BodyRegion) => Number(region === 'frontDelts');
+  const own = (region: BodyRegion) => remaining.get(region)! - (ctx.targets.get(region)!.carry ?? 0);
+  const carryOnly = (region: BodyRegion) => Number(own(region) + 1e-9 < SHORT_MIN);
+  const left = (region: BodyRegion) => (carryOnly(region) ? remaining.get(region)! : own(region));
   return open.sort(
     (a, b) =>
+      carryOnly(a) - carryOnly(b) ||
       tierOf(ctx.input.goals[a]) - tierOf(ctx.input.goals[b]) ||
       frontLast(a) - frontLast(b) ||
-      remaining.get(b)! - remaining.get(a)! ||
+      left(b) - left(a) ||
       BODY_REGIONS.indexOf(a) - BODY_REGIONS.indexOf(b),
   )[0];
 }
@@ -969,6 +1050,9 @@ function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion
     );
     const short = Math.floor(remaining.get(region)! + 1e-9);
     const goal = ctx.input.goals[region];
+    // The week's own target is met: what comes now is for last week's carry, and says so.
+    const carry = ctx.targets.get(region)!.carry ?? 0;
+    const forLastWeek = carry > 0 && remaining.get(region)! - carry + 1e-9 < SHORT_MIN;
     let placed = false;
     // Core slots first, the lightest first, so the week's workouts come out about as long as each other.
     // A slot with something for it already comes after the rest, so the work spreads over the week.
@@ -980,6 +1064,17 @@ function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion
     );
     const fits = (at: number) => allows(slots[at], region) && regionSetsOf(slots[at], region) + 1 <= SESSION_REGION_SETS.high;
     const attempt = (at: number): boolean => {
+      const before = new Map(slots[at].items.map((item) => [item, item.sets]));
+      const done = attemptIn(at);
+      if (done && forLastWeek) {
+        for (const item of slots[at].items) {
+          const was = before.get(item);
+          if (was === undefined || (item.sets > was && item.extraFor === region)) item.carried = region;
+        }
+      }
+      return done;
+    };
+    const attemptIn = (at: number): boolean => {
       const helperWork = 0;
       const sharing = 1 + slots[at].items.filter((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region)).length;
       const derived = derivedSets(remaining.get(region)!, 1, sharing, helperWork);
@@ -1170,7 +1265,7 @@ const ownRegions = (template: SlotTemplate) => template.regions.filter((region) 
 function importance(ctx: Context, templates: SlotTemplate[], at: number): number {
   return ownRegions(templates[at]).reduce((sum, region) => {
     const sharing = templates.filter((t) => ownRegions(t).includes(region)).length;
-    return sum + (GOAL_WEIGHT(ctx.input.goals[region]) * ctx.targets.get(region)!.need) / sharing;
+    return sum + (GOAL_WEIGHT(ctx.input.goals[region]) * ownNeed(ctx.targets.get(region)!)) / sharing;
   }, 0);
 }
 
@@ -1192,7 +1287,7 @@ function fillWeek(ctx: Context, templates: SlotTemplate[], core: number, maxSets
 }
 
 /** Goal-weighted sets a fill leaves short, as options are costed. */
-const fillCost = (ctx: Context, fill: Fill) => shortOf(ctx, fill.remaining).reduce((sum, s) => sum + s.sets * GOAL_WEIGHT(ctx.input.goals[s.region]), 0);
+const fillCost = (ctx: Context, fill: Fill) => shortOf(ctx, fill.remaining, true).reduce((sum, s) => sum + s.sets * GOAL_WEIGHT(ctx.input.goals[s.region]), 0);
 
 /** `fillWeek()`'s fill, with the variety of `rotate` or the user's latest picks first. */
 function fillOnce(ctx: Context, templates: SlotTemplate[], core: number, maxSets: number, fixed: { letters: string[]; core: boolean[] } | undefined, rotate: boolean): Fill {
@@ -1239,11 +1334,17 @@ const roundUp = (n: number, step: number) => Math.ceil(n / step - 1e-9) * step;
 
 // ---------- Step 4. Options ----------
 
-function shortOf(ctx: Context, remaining: Map<BodyRegion, number>): PlanOption['short'] {
+/**
+ * Sets short per region. `withCarry`: last week's carry counts too, as the fill weighs it; without, only
+ * the week's own targets, so the carry never adds a day, lengthens a lever or reads as the goals not
+ * fitting: it only raises what the chosen days try to fill.
+ */
+function shortOf(ctx: Context, remaining: Map<BodyRegion, number>, withCarry = false): PlanOption['short'] {
   return BODY_REGIONS.flatMap((region) => {
+    const target = ctx.targets.get(region)!;
     // Under a set is what helpers' half sets leave over, not short.
-    const sets = Math.floor((remaining.get(region) ?? 0) + 1e-9);
-    return ctx.targets.get(region)!.need > 0 && sets >= SHORT_MIN ? [{ region, sets }] : [];
+    const sets = Math.floor((remaining.get(region) ?? 0) - (withCarry ? 0 : (target.carry ?? 0)) + 1e-9);
+    return target.need > 0 && sets >= SHORT_MIN ? [{ region, sets }] : [];
   }).sort((a, b) => b.sets - a.sets || BODY_REGIONS.indexOf(a.region) - BODY_REGIONS.indexOf(b.region));
 }
 
@@ -1253,9 +1354,11 @@ function optionOf(ctx: Context, fill: Fill, minutesNeeded: number): PlanOption {
   const exercises = ctx.input.exercises;
   const mains = (slot: PlanSlot) => new Set(slot.items.flatMap((item) => regionsOf(exercises.get(item.exerciseId)!).main));
   const slotMains = fill.slots.map(mains);
+  // Against the week's own targets, as `short` is: the carry is on top.
   const cover: RegionCover[] = BODY_REGIONS.map((region) => {
-    const need = ctx.targets.get(region)!.need;
-    return { region, need, planned: Math.round((need - (fill.remaining.get(region) ?? 0)) * 100) / 100, slots: slotMains.filter((set) => set.has(region)).length };
+    const target = ctx.targets.get(region)!;
+    const need = ownNeed(target);
+    return { region, need, planned: Math.round((target.need - (fill.remaining.get(region) ?? 0)) * 100) / 100, slots: slotMains.filter((set) => set.has(region)).length };
   });
   const short = shortOf(ctx, fill.remaining);
   // Calves join any day: they don't make a legs day.
@@ -1402,6 +1505,7 @@ function counts(days: PlannerInput['days']): number[] {
  * says what the goals need and what would help; nothing changes until the user picks.
  */
 export function planWeek(input: PlannerInput): PlannedWeek {
+  if (input.carry?.size) return withCarry(input);
   const ctx = context(input);
   const maxMinutes = Math.max(MIN_LENGTH, Math.min(MAX_LENGTH, input.maxMinutes));
   const pinned = input.days.pinned !== undefined ? Math.max(1, Math.min(MAX_SLOTS, Math.round(input.days.pinned))) : undefined;
@@ -1420,9 +1524,13 @@ export function planWeek(input: PlannerInput): PlannedWeek {
     // A length whose days aren't all worth the trip folds into fewer days: not offered at this count.
     for (const length of lengths) {
       const option = optionWith(ctx, chosen.templates, pinned, length);
-      if (option.slots === chosen.option.slots) options.push(option);
+      if (option.slots === chosen.option.slots) {
+        options.push(option);
+        optionLimit.set(option, length);
+      }
     }
     options.push(chosen.option);
+    optionLimit.set(chosen.option, maxMinutes);
     for (const option of options) asked.set(option, { n: pinned, core: pinned });
   } else {
     const range = counts(input.days);
@@ -1432,6 +1540,7 @@ export function planWeek(input: PlannerInput): PlannedWeek {
       const option = optionFor(ctx, n, core, maxMinutes);
       if (options.some((o) => o.slots === option.slots)) return;
       options.push(option);
+      optionLimit.set(option, maxMinutes);
       asked.set(option, { n, core });
     };
     for (const n of range) add(n);
@@ -1466,6 +1575,35 @@ export function planWeek(input: PlannerInput): PlannedWeek {
   };
   if (fits < 0) result.doesntFit = doesntFit(ctx, tried, asked.get(options[recommended])!.core, maxMinutes, options[recommended]);
   return result;
+}
+
+/** The longest workout each option was filled within. */
+const optionLimit = new WeakMap<PlanOption, number>();
+
+/**
+ * The week with last week's carry (`PlannerInput.carry`): days, split, lengths, levers and the
+ * recommendation come from the week's own targets, as with no carry; each option's days are then
+ * filled again with the carry on top, within the same longest workout. The carry only raises what
+ * those days try to fill: never a day more, a longer lever, or a goal that reads as not fitting. A
+ * fill that would leave the week's own targets further short, or a day more light, isn't taken.
+ */
+function withCarry(input: PlannerInput): PlannedWeek {
+  const { carry: _, ...own } = input;
+  const plain = planWeek(own);
+  const ctx = context(input);
+  const options = plain.options.map((option) => {
+    if (!option.plan.length) return option;
+    const limit = optionLimit.get(option) ?? Math.max(MIN_LENGTH, Math.min(MAX_LENGTH, input.maxMinutes));
+    const templates = option.plan.map((slot) => (slot.kind === 'own' ? ownTemplate(slot.groups ?? []) : fixedTemplate(slot.kind)));
+    const fixed = { letters: option.plan.map((slot) => slot.letter), core: option.plan.map((slot) => slot.core) };
+    const fill = fillWeek(ctx, templates, option.plan.length, maxSetsIn(limit, input.minutesPerSet), fixed);
+    const next = optionOf(ctx, fill, option.minutesNeeded);
+    const light = (o: PlanOption) => o.plan.filter((slot) => slot.light).length;
+    if (cost(ctx, next) > cost(ctx, option) + 1e-9 || light(next) > light(option)) return option;
+    const { plan, cover, short, label, minutes } = next;
+    return { ...option, plan, cover, short, label, minutes };
+  });
+  return { ...plain, targets: [...ctx.targets.values()], options };
 }
 
 /**
@@ -1537,7 +1675,9 @@ export interface Replanned {
  * week's edits placed as ever. A slot that isn't worth the trip (`worthTheTrip()`, against `daySets`,
  * Monday's normal day) is closed and the others filled again without it, when they take its work
  * with nothing more left short; otherwise it stays, `light`. What fits nowhere stays short, and the
- * caller says so. `keep`: per letter, items placed first as they were (a reserve's still useful ones).
+ * caller says so. `keep`: per letter, items placed first as they were (a reserve's still useful ones):
+ * a reserve refilled once the core slots are done, the week's last chance, so small muscles
+ * (SMALL_REGIONS, the arms too) may join it whatever its kind.
  */
 export function replanSlots(input: PlannerInput, open: readonly OpenSlot[], daySets: number, keep?: ReadonlyMap<string, readonly PlanItem[]>): Replanned {
   const ctx = context(input);
@@ -1546,7 +1686,10 @@ export function replanSlots(input: PlannerInput, open: readonly OpenSlot[], dayS
   const maxSets = maxSetsIn(Math.max(MIN_LENGTH, Math.min(MAX_LENGTH, input.maxMinutes)), input.minutesPerSet);
   const fill = (list: readonly OpenSlot[]): Fill => {
     if (!list.length) return { slots: [], remaining: new Map([...ctx.targets.values()].map((t) => [t.region, t.need])) };
-    const templates = list.map((slot) => (slot.kind === 'own' ? ownTemplate(slot.groups ?? []) : fixedTemplate(slot.kind)));
+    const templates = list.map((slot) => {
+      const template = slot.kind === 'own' ? ownTemplate(slot.groups ?? []) : fixedTemplate(slot.kind);
+      return keep ? { ...template, regions: [...new Set([...template.regions, ...SMALL_REGIONS])] } : template;
+    });
     return fillWeek(ctx, templates, list.length, maxSets, { letters: list.map((slot) => slot.letter), core: list.map((slot) => slot.core) });
   };
   const shortCost = (f: Fill) => fillCost(ctx, f);
@@ -1568,6 +1711,17 @@ export function replanSlots(input: PlannerInput, open: readonly OpenSlot[], dayS
     current = without;
   }
   return { slots: current.slots, closed };
+}
+
+/**
+ * Regions the week asks for that nothing can be planned for now: every exercise mainly for them is
+ * kept out (the gym, avoided, a limitation's medium work never offered, a hard one never done, a
+ * Sometimes exercise resting). Those stay short whatever the days, and the week says why.
+ */
+export function noOptionFor(input: PlannerInput): BodyRegion[] {
+  const ctx = context(input);
+  const due = new Set(input.sometimes?.due ?? []);
+  return BODY_REGIONS.filter((region) => ctx.targets.get(region)!.need > 0 && !ctx.candidates.some((e) => regionsOf(e).main.includes(region) && (usable(ctx, e) || (!ctx.excluded.has(e.id) && due.has(e.id)))));
 }
 
 // ---------- Replace, ranked by the week ----------

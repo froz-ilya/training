@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { difficultyPoints } from '../catalog/difficulty';
 import { CATALOG } from '../catalog/exercises';
 import { regionsOf } from '../catalog/regions';
+import { stressOn } from '../catalog/joints';
 import { catalogs } from '../i18n/messages';
 import type { Exercise } from '../types';
 import { NO_GEAR } from './gym';
-import { NO_LIMITS } from './limits';
+import { limitState, NO_LIMITS } from './limits';
 import type { RotationWorkout } from './next';
-import { MAX_SLOT_EXERCISES, planWeek, POINTS_ROOM, slotCappedPoints, smallIsolation, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
+import { MAX_SLOT_EXERCISES, noOptionFor, planWeek, POINTS_ROOM, slotCappedPoints, smallIsolation, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
 import { chosenOption, weekState, type DoneWorkout, type WeekPlanInput } from './weekPlan';
 
 /** All data here is invented. */
@@ -410,6 +411,51 @@ describe('a reserve once the core days are done', () => {
     expect(s.short).toEqual([]);
   });
 
+  /** Every core day done with all of Monday's work, the reserve's too, twice over, but none for `region`; then `extra`. */
+  const allBut = (region: string, extra: DoneWorkout[] = []) => [
+    ...core.map((slot, i) => did({ ...slot, items: [...slot.items, ...reserve.items] }, i, [region], () => 2)),
+    ...extra,
+  ];
+
+  it('stays open, with Start, for a refill as small as one exercise', () => {
+    // Invented: all but calves done twice over, then calf raises for all but 2 of the calves' sets.
+    const calves = (sets: number): DoneWorkout => ({ id: 'calf', date: day(5), exerciseIds: ['standing-calf-raise'], workSets: { 'standing-calf-raise': sets } });
+    const first = sunday(allBut('calves'), false);
+    const left = first.short.find((x) => x.region === 'calves')!.sets;
+    const s = sunday(allBut('calves', [calves(left - 2)]));
+    expect(s.short).toEqual([]);
+    const slot = s.slots.find((x) => x.letter === reserve.letter)!;
+    expect(slot.status).toBe('next');
+    expect(slot.refilled).toBe(true);
+    expect(slot.items).toHaveLength(1);
+    expect(slot.items[0].sets).toBe(2);
+    expect(regionsOf(get(slot.items[0].exerciseId)).main).toContain('calves');
+    expect(slot.closedWhy).toBeUndefined();
+  });
+
+  it('closes with why, never “not needed”, when the week is short but nothing fits', () => {
+    // Invented: no calf work all week, and every calf exercise avoided since.
+    const calf = [...exercises.values()].filter((e) => regionsOf(e).main.includes('calves')).map((e) => e.id);
+    const done = allBut('calves');
+    const s = weekState({ today: day(6), exercises, planned: RESERVE, choice, workouts: [...before, ...done], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10, replan: { ...input, avoid: new Set(calf) } });
+    const slot = s.slots.find((x) => x.letter === reserve.letter)!;
+    expect(slot.status).toBe('closed');
+    expect(slot.closedWhy).toBe('nothingFits');
+    expect(s.short.map((x) => x.region)).toContain('calves');
+    // With nothing short it's simply not needed.
+    const met = sunday(core.map((slot, i) => did({ ...slot, items: [...slot.items, ...reserve.items] }, i, [], () => 2)));
+    expect(met.slots.find((x) => x.letter === reserve.letter)!.closedWhy).toBeUndefined();
+  });
+
+  it('says it waits for the core days when its top-up is too small for now', () => {
+    const done = [did(core[0], 0, ['triceps', 'abs'], () => 2)];
+    const s = weekState({ today: day(2), exercises, planned: RESERVE, choice, workouts: [...before, ...done], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10, replan: input });
+    const slot = s.slots.find((x) => x.letter === reserve.letter)!;
+    expect(s.short.length).toBeGreaterThan(0);
+    expect(slot.status).toBe('closed');
+    expect(slot.closedWhy).toBe('later');
+  });
+
   it('only tops up, as planned on Monday, while a core day is still to do', () => {
     const done = [did(core[0], 0, ['triceps', 'abs'])];
     const s = weekState({ today: day(2), exercises, planned: RESERVE, choice, workouts: [...before, ...done], minutesPerSet: 3, maxMinutes: 90, usualPoints: 10, replan: input });
@@ -419,5 +465,57 @@ describe('a reserve once the core days are done', () => {
     expect(slot).toEqual(plain.slots.find((x) => x.letter === reserve.letter));
     const monday = new Set(reserve.items.map((item) => item.exerciseId));
     for (const item of slot.items) expect(monday.has(item.exerciseId)).toBe(true);
+  });
+});
+
+describe('a refilled reserve under a shoulder pause, short of triceps', () => {
+  // Invented, in the shape of a real week: two core days done without triceps work, a reserve whose
+  // kind doesn't train triceps (a back day), Sunday, the shoulder spared.
+  const A = ['neutral-grip-dumbbell-press', 'lat-pulldown', 'seated-cable-row', 'cable-pushdown', 'dumbbell-curl', 'crunch'];
+  const B = ['leg-press', 'lying-leg-curl', 'standing-calf-raise', 'back-extension', 'face-pull', 'crunch'];
+  const history: RotationWorkout[] = ['2026-03-02', '2026-03-04', '2026-03-09', '2026-03-11', '2026-03-16', '2026-03-18'].map((date, i) => {
+    const ids = [A, B][i % 2];
+    return { id: `h${i}`, date, exerciseIds: ids, workSets: Object.fromEntries(ids.map((id) => [id, 3])), minutes: 50 };
+  });
+  const work = history.flatMap((w) => Object.keys(w.workSets).map((exerciseId) => ({ exerciseId, workoutId: w.id, date: w.date, kind: 'work' as const, weightKg: 20, reps: 10 })));
+  const limits = limitState([{ id: 'l', joint: 'shoulder', level: 'pause', from: '2026-03-17' }], exercises, MONDAY, work as never);
+  const input = plannerInput({ workouts: history, limits, days: { min: 2, max: 3, more: false }, minutesPerSet: 4.5 });
+  const item = (exerciseId: string, sets: number, main = false) => ({ exerciseId, sets, setSource: 'usual' as const, main, reason: { code: 'topUp' as const, region: regionsOf(get(exerciseId)).main[0] } });
+  const slot = (letter: string, kind: PlanSlot['kind'], core: boolean, items: ReturnType<typeof item>[]): PlanSlot => ({ letter, kind, core, items, sets: items.reduce((n, i) => n + i.sets, 0), minutes: 0, points: 0, held: [] });
+  const plan = [
+    slot('A', 'full', true, [item('lat-pulldown', 3, true), item('leg-press', 3, true), item('dumbbell-curl', 3)]),
+    slot('B', 'full', true, [item('seated-cable-row', 3, true), item('lying-leg-curl', 3), item('face-pull', 3)]),
+    slot('C', 'pull', false, [item('seated-cable-row', 3, true), item('back-extension', 3), item('standing-calf-raise', 3), item('crunch', 4)]),
+  ];
+  const base = planWeek(input);
+  const week: PlannedWeek = { ...base, options: [{ ...base.options[0], slots: 3, plan }], recommended: 0 };
+  const done: DoneWorkout[] = plan.slice(0, 2).map((s, i) => ({ id: `d${i}`, date: day(1 + i * 2), exerciseIds: s.items.map((x) => x.exerciseId), workSets: Object.fromEntries(s.items.map((x) => [x.exerciseId, x.sets])), slot: s.letter }));
+  const sunday = (replan: PlannerInput) => weekState({ today: day(6), exercises, planned: week, workouts: [...history, ...done], minutesPerSet: 4.5, maxMinutes: 90, usualPoints: 10, replan });
+  const triceps = (id: string) => regionsOf(get(id)).main.includes('triceps');
+
+  it('pushdowns are allowed under the pause: low on the shoulder', () => {
+    const allowed = CATALOG.filter((e) => regionsOf(e).main.includes('triceps') && !limits.paused.has(e.id) && !limits.unoffered.has(e.id)).map((e) => e.id);
+    expect(allowed).toEqual(expect.arrayContaining(['cable-pushdown', 'rope-pushdown', 'skull-crusher']));
+    for (const id of allowed) expect(stressOn(get(id), 'shoulder') === 'low' || work.some((w) => w.exerciseId === id)).toBe(true);
+  });
+
+  it('the refill takes triceps work, whatever the reserve’s kind: small muscles join the week’s last chance', () => {
+    const s = sunday(input);
+    const c = s.slots.find((x) => x.letter === 'C')!;
+    expect(c.refilled).toBe(true);
+    const added = c.items.filter((i) => triceps(i.exerciseId));
+    expect(added.length).toBeGreaterThan(0);
+    for (const i of added) expect(limits.paused.has(i.exerciseId) || limits.unoffered.has(i.exerciseId)).toBe(false);
+    expect(s.short.map((x) => x.region)).not.toContain('triceps');
+  });
+
+  it('says so when nothing for triceps can be planned', () => {
+    const out = CATALOG.filter((e) => regionsOf(e).main.includes('triceps')).map((e) => e.id);
+    const s = sunday({ ...input, avoid: new Set(out) });
+    const row = s.short.find((x) => x.region === 'triceps')!;
+    expect(row).toBeDefined();
+    expect(row.none).toBe(true);
+    expect(noOptionFor({ ...input, avoid: new Set(out) })).toContain('triceps');
+    expect(s.short.filter((x) => x.region !== 'triceps').every((x) => !x.none)).toBe(true);
   });
 });

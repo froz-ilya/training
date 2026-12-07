@@ -1039,12 +1039,40 @@ function setMore(ctx: Context, slots: WorkSlot[], at: number, region: BodyRegion
   return false;
 }
 
-/** 2. Deficits: an isolation exercise for the region furthest short, in the first slot it fits. */
-function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>, rotate: boolean): void {
+/**
+ * 2. Deficits: an isolation exercise for the region furthest short, in the first slot it fits, core
+ * slots first: a reserve only gets what they can't take, even by trimming spare sets (`withSpare()`).
+ * `spread`: every region still short of its own target first gets one chance at a core slot, in the
+ * same order, before any region gets a second exercise. Otherwise a big region's later fillers take
+ * the core slots' places (MAX_SLOT_EXERCISES) and leave the small muscles and the lower back to a
+ * reserve the user may skip. Then the regions fill as without it.
+ */
+function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion, number>, rotate: boolean, spread: boolean): void {
+  if (spread) {
+    const tried = new Set<BodyRegion>();
+    for (;;) {
+      const region = nextRegion(ctx, remaining, tried);
+      if (!region) break;
+      tried.add(region);
+      // Last week's carry comes after the week's own needs: not here.
+      if (remaining.get(region)! - (ctx.targets.get(region)!.carry ?? 0) + 1e-9 < SHORT_MIN) continue;
+      // A main lift (or the user's choice) in a core slot is the region's first exercise already.
+      const inCore = slots.some((slot) => slot.core && slot.items.some((item) => regionsOf(ctx.input.exercises.get(item.exerciseId)!).main.includes(region)));
+      if (inCore) continue;
+      fillRegion(ctx, slots, region, remaining, rotate, true);
+    }
+  }
   const given = new Set<BodyRegion>();
   for (;;) {
     const region = nextRegion(ctx, remaining, given);
     if (!region) return;
+    if (!fillRegion(ctx, slots, region, remaining, rotate, false)) given.add(region);
+  }
+}
+
+/** One exercise (or a set more) for `region`: core slots first, a reserve only for what they can't take. `coreOnly`: no reserve. */
+function fillRegion(ctx: Context, slots: WorkSlot[], region: BodyRegion, remaining: Map<BodyRegion, number>, rotate: boolean, coreOnly: boolean): boolean {
+  {
     const pool = ranked(
       ctx,
       ctx.candidates.filter((e) => usable(ctx, e) && regionsOf(e).main.includes(region)),
@@ -1064,7 +1092,9 @@ function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion
     const order = [...slots.keys()].sort(
       (a, b) => Number(slots[b].core) - Number(slots[a].core) || Number(hasOwn(a)) - Number(hasOwn(b)) || slots[a].sets - slots[b].sets || a - b,
     );
-    const fits = (at: number) => allows(slots[at], region) && regionSetsOf(slots[at], region) + 1 <= SESSION_REGION_SETS.high;
+    // A core slot's first chance takes small muscles (the arms too) whatever its kind, as a reserve
+    // refilled at the week's end does (`replanSlots()`): pairing still keeps them off a day beside their chain's.
+    const fits = (at: number) => (allows(slots[at], region) || (coreOnly && SMALL_REGIONS.includes(region))) && regionSetsOf(slots[at], region) + 1 <= SESSION_REGION_SETS.high;
     const attempt = (at: number): boolean => {
       const before = new Map(slots[at].items.map((item) => [item, item.sets]));
       const done = attemptIn(at);
@@ -1087,16 +1117,20 @@ function fillDeficits(ctx: Context, slots: WorkSlot[], remaining: Map<BodyRegion
         (slots[at].items.length >= MAX_SLOT_EXERCISES && setMore(ctx, slots, at, region, remaining))
       );
     };
-    for (const at of order) {
-      if (placed) break;
-      if (fits(at)) placed = attempt(at);
+    // No slot had room: sets past what other regions need make room, in the same slot order. Core
+    // slots make room before a reserve is tried at all.
+    for (const core of coreOnly ? [true] : [true, false]) {
+      const these = order.filter((at) => slots[at].core === core);
+      for (const at of these) {
+        if (placed) break;
+        if (fits(at)) placed = attempt(at);
+      }
+      for (const at of these) {
+        if (placed) break;
+        if (fits(at) && slots[at].items.length < MAX_SLOT_EXERCISES) placed = withSpare(ctx, slots[at], remaining, () => attempt(at));
+      }
     }
-    // No slot had room: sets past what other regions need make room, in the same slot order.
-    for (const at of order) {
-      if (placed) break;
-      if (fits(at) && slots[at].items.length < MAX_SLOT_EXERCISES) placed = withSpare(ctx, slots[at], remaining, () => attempt(at));
-    }
-    if (!placed) given.add(region);
+    return placed;
   }
 }
 
@@ -1283,16 +1317,29 @@ function fillWeek(ctx: Context, templates: SlotTemplate[], core: number, maxSets
   const plain = fillOnce(ctx, templates, core, maxSets, fixed, false);
   if (ctx.input.variety === false) return plain;
   const rotated = fillOnce(ctx, templates, core, maxSets, fixed, true);
-  const lightDays = (f: Fill) => f.slots.filter((slot) => slot.light).length;
-  const worse = fillCost(ctx, rotated) > fillCost(ctx, plain) + 1e-9 || lightDays(rotated) > lightDays(plain);
-  return worse ? plain : rotated;
+  return costsMore(ctx, rotated, plain) ? plain : rotated;
 }
 
 /** Goal-weighted sets a fill leaves short, as options are costed. */
 const fillCost = (ctx: Context, fill: Fill) => shortOf(ctx, fill.remaining, true).reduce((sum, s) => sum + s.sets * GOAL_WEIGHT(ctx.input.goals[s.region]), 0);
+const lightDays = (fill: Fill) => fill.slots.filter((slot) => slot.light).length;
+/** `fill` leaves the week further short (goal-weighted) or more days light than `than`. */
+const costsMore = (ctx: Context, fill: Fill, than: Fill) => fillCost(ctx, fill) > fillCost(ctx, than) + 1e-9 || lightDays(fill) > lightDays(than);
 
-/** `fillWeek()`'s fill, with the variety of `rotate` or the user's latest picks first. */
+/**
+ * `fillWeek()`'s fill, with the variety of `rotate` or the user's latest picks first. With a reserve
+ * in the week, the core slots take one exercise for every short region before any region a second
+ * (`fillDeficits()`), so a skipped reserve leaves less short; that fill stands unless it costs the
+ * whole week's goals, as variety's does.
+ */
 function fillOnce(ctx: Context, templates: SlotTemplate[], core: number, maxSets: number, fixed: { letters: string[]; core: boolean[] } | undefined, rotate: boolean): Fill {
+  const plain = fillWith(ctx, templates, core, maxSets, fixed, rotate, false);
+  if (!plain.slots.some((slot) => slot.core) || plain.slots.every((slot) => slot.core)) return plain;
+  const spread = fillWith(ctx, templates, core, maxSets, fixed, rotate, true);
+  return costsMore(ctx, spread, plain) ? plain : spread;
+}
+
+function fillWith(ctx: Context, templates: SlotTemplate[], core: number, maxSets: number, fixed: { letters: string[]; core: boolean[] } | undefined, rotate: boolean, spread: boolean): Fill {
   const rank = [...templates.keys()].sort((a, b) => importance(ctx, templates, b) - importance(ctx, templates, a) || a - b);
   const isCore = new Set(rank.slice(0, core));
   const slots = templates.map((template, i) => newSlot(template, i, fixed ? fixed.core[i] : isCore.has(i), maxSets, fixed?.letters[i]));
@@ -1300,7 +1347,7 @@ function fillOnce(ctx: Context, templates: SlotTemplate[], core: number, maxSets
   placeLocks(ctx, slots, remaining);
   placeKept(ctx, slots, remaining);
   placeMainLifts(ctx, slots, remaining, rotate);
-  fillDeficits(ctx, slots, remaining, rotate);
+  fillDeficits(ctx, slots, remaining, rotate, spread);
   placeSometimes(ctx, slots, remaining);
   placeRare(ctx, slots, remaining);
   applySwaps(ctx, slots, remaining);

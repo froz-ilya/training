@@ -30,6 +30,7 @@ import {
   planWeek,
   POINTS_ROOM,
   RARE_DAYS,
+  replanSlots,
   slotCappedPoints,
   SMALL_REGIONS,
   smallIsolation,
@@ -37,6 +38,7 @@ import {
   TEMPLATES,
   usualPoints,
   weeklyTargets,
+  type OpenSlot,
   type PlanItem,
   type PlannedWeek,
   type PlannerInput,
@@ -897,6 +899,93 @@ describe('small muscles and the points cap', () => {
         expect(slot.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
       }
     }
+  });
+});
+
+describe('core days before the reserve', () => {
+  // Invented: two core full-body days and one in reserve, rebuilt as the week's plan would be.
+  const open: OpenSlot[] = [
+    { letter: 'A', kind: 'full', core: true },
+    { letter: 'B', kind: 'full', core: true },
+    { letter: 'C', kind: 'full', core: false },
+  ];
+  const SMALL_SHORT: BodyRegion[] = ['triceps', 'calves', 'lowerBack'];
+  const forRegion = (slot: PlanSlot, region: BodyRegion) => slot.items.filter((item) => mainFor(item, region));
+  const slot = (slots: PlanSlot[], letter: string) => slots.find((s) => s.letter === letter);
+
+  it('the core days take triceps, calves and lower back when they have room', () => {
+    // Everything else at Maintain or ignored, so the core days have time and places to spare.
+    const goals = {
+      chest: 'maintain', lats: 'maintain', upperBack: 'maintain', quads: 'maintain', hamstrings: 'maintain', glutes: 'maintain',
+      frontDelts: 'ignore', sideDelts: 'ignore', rearDelts: 'ignore', biceps: 'ignore', forearms: 'ignore', abs: 'ignore',
+    } as const;
+    const { slots } = replanSlots(input({ goals }), open, DEFAULT_DAY_SETS);
+    const core = slots.filter((s) => s.core);
+    expect(core.map((s) => s.letter)).toEqual(['A', 'B']);
+    for (const region of SMALL_SHORT) {
+      expect(core.some((s) => forRegion(s, region).length > 0)).toBe(true);
+      const reserve = slot(slots, 'C');
+      if (reserve) expect(forRegion(reserve, region)).toEqual([]);
+    }
+    for (const s of core) {
+      expect(s.items.length).toBeLessThanOrEqual(MAX_SLOT_EXERCISES);
+      expect(s.sets * 3).toBeLessThanOrEqual(90);
+    }
+  });
+
+  it('the reserve takes them when the core days are full', () => {
+    // The user's own six exercises locked into each core day: no place left there.
+    const big = ['barbell-bench-press', 'lat-pulldown', 'barbell-squat', 'seated-cable-row', 'leg-press', 'lying-leg-curl'];
+    const other = ['pull-up', 'leg-extension', 'seated-leg-curl', 'straight-arm-pulldown', 'hip-thrust', 'chest-supported-row'];
+    for (const id of [...big, ...other]) expect(regionsOf(get(id)).main.some((region) => SMALL_SHORT.includes(region))).toBe(false);
+    const locks = [...big.map((exerciseId) => ({ slot: 'A', exerciseId })), ...other.map((exerciseId) => ({ slot: 'B', exerciseId }))];
+    // The other small muscles ignored, so the reserve has places for these three.
+    const goals = { sideDelts: 'ignore', rearDelts: 'ignore', biceps: 'ignore', forearms: 'ignore', abs: 'ignore' } as const;
+    const { slots } = replanSlots(input({ locks, goals, maxMinutes: 150 }), open, DEFAULT_DAY_SETS);
+    for (const letter of ['A', 'B']) {
+      const s = slot(slots, letter)!;
+      expect(s.items.length).toBe(MAX_SLOT_EXERCISES);
+      for (const region of SMALL_SHORT) expect(forRegion(s, region)).toEqual([]);
+    }
+    const reserve = slot(slots, 'C')!;
+    for (const region of SMALL_SHORT) {
+      const items = forRegion(reserve, region);
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.every((item) => item.reason.code === 'topUp')).toBe(true);
+    }
+  });
+
+  it('every short region gets a core place before any region a second filler there', () => {
+    // The usual week: the core days fill to six exercises, so a region's second filler would take a
+    // small muscle's only place in them and leave it to the reserve.
+    const { slots } = replanSlots(input(), open, DEFAULT_DAY_SETS);
+    const core = slots.filter((s) => s.core);
+    const reserve = slot(slots, 'C');
+    const reserveOnly = BODY_REGIONS.filter((region) => !!reserve && forRegion(reserve, region).length > 0 && core.every((s) => forRegion(s, region).length === 0));
+    if (reserveOnly.length) {
+      for (const s of core) expect(s.items.length).toBe(MAX_SLOT_EXERCISES);
+      // No region has a filler on both core days while another has nothing there.
+      const coreDaysWithFiller = (region: BodyRegion) => core.filter((s) => s.items.some((item) => !item.main && mainFor(item, region))).length;
+      for (const region of BODY_REGIONS) expect(coreDaysWithFiller(region)).toBeLessThanOrEqual(1);
+    }
+    expect(core.some((s) => forRegion(s, 'calves').length > 0)).toBe(true);
+  });
+
+  it('the arms join a core day of another kind rather than wait for a reserve push day', () => {
+    // Invented: pull and legs are core, push is the reserve; only the reserve's kind trains the triceps.
+    const ppl: OpenSlot[] = [
+      { letter: 'A', kind: 'pull', core: true },
+      { letter: 'B', kind: 'legs', core: true },
+      { letter: 'C', kind: 'push', core: false },
+    ];
+    // Triceps at Focus, so the reserve stays worth the trip with or without them: a fill that leaves
+    // a day light isn't taken (see fillOnce()).
+    const goals = { triceps: 'focus', sideDelts: 'ignore', rearDelts: 'ignore', biceps: 'ignore', forearms: 'ignore', abs: 'ignore' } as const;
+    const { slots } = replanSlots(input({ goals }), ppl, DEFAULT_DAY_SETS);
+    const core = slots.filter((s) => s.core);
+    for (const region of SMALL_SHORT) expect(core.some((s) => forRegion(s, region).length > 0)).toBe(true);
+    // Pairing still holds: not on the legs day beside the push day.
+    expect(forRegion(slot(slots, 'B')!, 'triceps')).toEqual([]);
   });
 });
 

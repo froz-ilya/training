@@ -217,7 +217,11 @@ migration that is tested.
   A slot's difficulty cap (usual points + 1) counts no points for light isolation mainly for small
   muscles (`smallIsolation()`: `SMALL_REGIONS`, the `SMALL` muscles plus side and rear delts); time and
   the six-exercise cap hold that work, and a short region's exercise goes to the slot with the most time
-  to spare among those with nothing for it yet. Medium and hard work keeps the cap.
+  to spare among those with nothing for it yet. Medium and hard work keeps the cap. Core slots come
+  first, even trimming spare sets, and a reserve only gets what they can't take. With a reserve, every
+  short region (small muscles and lower back included) gets one chance at a core slot before any region
+  a second exercise there, the arms on a core day of any kind (pairing still applies); that fill stands
+  unless it leaves the week further short or a day more light (`fillOnce()`).
 - Region goal `rare` (Редко): a muscle trained now and then on purpose. No weekly range: never short,
   the body map shows it neutral with its label, and `coachGoals()` reads it as no goal, so History mode's
   Focus and Maintain ignore it. In Plan mode the planner brings in one exercise for it once it's had

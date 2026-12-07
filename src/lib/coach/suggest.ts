@@ -243,7 +243,6 @@ export function settledSessions(history: Session[], today: string, expectedGapDa
   return history;
 }
 
-/** Reasons that ask for more than last time, which pain or a later slot then hold back. */
 /**
  * A break's numbers kept within the rep range, for weighted sets. Reps below the range come up to its
  * low at the weight that gives the same estimate there (weightAtReps(), rounded down to a step), so
@@ -259,6 +258,7 @@ function withinRange(set: SessionSet, low: number, high: number, load: Load, bod
   return weightKg === null ? { weightKg: set.weightKg, reps: set.reps } : { weightKg, reps: low };
 }
 
+/** Reasons that ask for more than last time, which pain or a later slot then hold back. */
 const asksForMore = (reason: ReasonCode) => reason === 'up' || reason === 'moreReps' || reason === 'hold' || reason === 'climbBack';
 
 /** A plan stays at the height the set was done at, and adds nothing when it has none. */

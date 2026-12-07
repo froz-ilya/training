@@ -9,7 +9,7 @@ import { groupEntries } from '../workout/entries';
 import { groupWork } from '../workout/title';
 import { gymOf } from '../gyms';
 import { atGym, currentGym, gymOfMachine, isPrimaryKey, keyOf, machineIndex, machineOf, primaryKey, rowOf, type MachineIndex } from '../machines';
-import type { CustomExercise, Exercise, ExerciseNote, GearAnswer, Gym, Load, Machine, PlanEdit, PlanWeek, Workout, WorkoutSet, WorkoutStatus } from '../types';
+import type { CustomExercise, Exercise, ExerciseNote, GearAnswer, Gym, Load, Machine, PlanEdit, PlanWeek, SetKind, Workout, WorkoutSet, WorkoutStatus } from '../types';
 
 /**
  * Every change is written to IndexedDB as it happens, so closing the app mid-workout loses nothing.
@@ -252,23 +252,39 @@ async function fillBlankEntries(workoutId: string, plan: WorkoutPlan): Promise<v
   }
 }
 
-/** Swaps an exercise's unfinished sets for a suggestion; sets already done stay. */
-export function applyPlan(workoutId: string, entry: number, sets: PlannedSet[]): Promise<void> {
+/**
+ * Swaps an exercise's unfinished sets for a suggestion; sets already done stay. With `keepExtras`, the
+ * entry's Focus sets more (`extra`) stay as many as they are, at the numbers of the suggestion's last
+ * work set (applySuggestion() in src/lib/coach/data.ts decides); without it, only the extras `sets` has.
+ */
+export function applyPlan(workoutId: string, entry: number, sets: PlannedSet[], { keepExtras = false }: { keepExtras?: boolean } = {}): Promise<void> {
   return db.transaction('rw', db.workouts, db.sets, async () => {
     const all = await db.sets.where('workoutId').equals(workoutId).toArray();
     const current = all.filter((s) => s.entry === entry).sort((a, b) => a.order - b.order);
     const first = current[0];
     if (!first) return;
+    const lastWork = sets.filter((s) => s.kind === 'work' && !s.extra).at(-1);
+    const extras = current.filter((s) => s.extra).length;
+    const wanted = keepExtras && lastWork && extras ? [...sets.filter((s) => !s.extra), ...Array.from({ length: extras }, () => ({ ...lastWork, extra: true }))] : sets;
     const kept = current.filter((s) => s.done);
-    // Sets already done count towards the plan: a finished warm-up isn't repeated.
-    const left = { warmup: kept.filter((s) => s.kind === 'warmup').length, work: kept.filter((s) => s.kind === 'work').length };
-    const remaining = sets.filter((set) => (left[set.kind]-- > 0 ? false : true));
+    // Sets already done count towards the plan: a finished warm-up isn't repeated. A done set more
+    // counts against the plan's sets more first, and any left over against its work sets.
+    const doneExtras = kept.filter((s) => s.extra).length;
+    const plannedExtras = wanted.filter((s) => s.extra).length;
+    const left = {
+      warmup: kept.filter((s) => s.kind === 'warmup').length,
+      work: kept.filter((s) => s.kind === 'work' && !s.extra).length + Math.max(0, doneExtras - plannedExtras),
+      extra: Math.min(doneExtras, plannedExtras),
+    };
+    const slot = (set: { kind: SetKind; extra?: boolean }) => (set.extra && set.kind === 'work' ? 'extra' : set.kind);
+    const remaining = wanted.filter((set) => !(left[slot(set)]-- > 0));
     const rows = planRows({ workoutId, exerciseId: first.exerciseId, date: first.date, entry, machineId: first.machineId }, remaining);
     const start = Math.max(-1, ...kept.map((s) => s.order)) + 1;
     // Open sets keep their ids, so the rows on screen change in place and a set's comment stays with it.
-    const open = { warmup: current.filter((s) => !s.done && s.kind === 'warmup'), work: current.filter((s) => !s.done && s.kind === 'work') };
-    const placed = rows.map((row, i) => ({ ...row, id: open[row.kind].shift()?.id ?? row.id, order: start + i }));
-    await db.sets.bulkDelete([...open.warmup, ...open.work].map((s) => s.id));
+    const unfinished = current.filter((s) => !s.done);
+    const open = { warmup: unfinished.filter((s) => slot(s) === 'warmup'), work: unfinished.filter((s) => slot(s) === 'work'), extra: unfinished.filter((s) => slot(s) === 'extra') };
+    const placed = rows.map((row, i) => ({ ...row, id: (open[slot(row)].shift() ?? (row.kind === 'work' ? (slot(row) === 'extra' ? open.work : open.extra).shift() : undefined))?.id ?? row.id, order: start + i }));
+    await db.sets.bulkDelete(unfinished.map((s) => s.id));
     await db.sets.bulkPut(placed);
     await touch(workoutId);
   });

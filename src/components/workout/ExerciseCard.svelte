@@ -17,6 +17,7 @@
   import { fmtCompact, percentValue, weightHeading } from './display';
   import type { Performance } from '../../lib/db/repo';
   import type { Suggestion } from '../../lib/coach/suggest';
+  import type { ExerciseView } from '../../lib/coach/data';
   import type { Entry } from '../../lib/workout/entries';
   import type { Exercise, ExerciseNote, ExerciseSettings, WorkoutSet } from '../../lib/types';
 
@@ -77,7 +78,7 @@
     onaddmachine?: () => void;
     onrenamemachine?: () => void;
     /** Given while the workout can still change: applying fills in the unfinished sets. */
-    onsuggest?: (suggestion: Suggestion) => void;
+    onsuggest?: (suggestion: Suggestion, view: ExerciseView) => void;
     /** Comments on this exercise in this workout. */
     notes: ExerciseNote[];
     /** A tag says today doesn't reflect the exercise, so a dip isn't shown as a loss. */

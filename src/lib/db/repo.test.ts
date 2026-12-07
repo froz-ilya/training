@@ -548,6 +548,69 @@ describe('replacing an exercise', () => {
   });
 });
 
+describe('using a suggestion', () => {
+  const ago = (days: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - days);
+    return toISODate(d);
+  };
+  const work = (weightKg: number, reps: number, n = 3) => Array.from({ length: n }, () => ({ kind: 'work' as const, weightKg, reps }));
+  /** Invented history: the leg press, a little heavier each week, then today with a Focus set more. */
+  async function setup() {
+    for (const [i, kg] of [[21, 150], [14, 155], [7, 160]] as const) {
+      const done = await createFromPlan({ exercises: [{ exerciseId: 'leg-press', sets: work(kg, 10) }] }, 'active');
+      await updateWorkout(done, { date: ago(i) });
+      await finishWorkout(done);
+    }
+    const id = await createFromPlan(
+      { exercises: [{ exerciseId: 'leg-press', sets: [...work(150, 8), { kind: 'work', weightKg: 150, reps: 8, extra: true }] }] },
+      'active',
+    );
+    const { startingMachine } = await import('./repo');
+    const view = (await loadExerciseView('leg-press', 1, await startingMachine(id, 'leg-press')))!;
+    return { id, view };
+  }
+  const ordered = async (id: string) => (await setsOf(id)).sort((a, b) => a.order - b.order);
+
+  it('keeps the Focus set more, at the last suggested work set, with every open row’s id', async () => {
+    const { applySuggestion } = await import('../coach/data');
+    const { id, view } = await setup();
+    expect(view.suggestion).not.toBeNull();
+    const before = await ordered(id);
+    await updateSet(before[0].id, { done: true });
+
+    await applySuggestion(id, 0, view.suggestion!, view);
+    const after = await ordered(id);
+    const usual = view.suggestion!.sets.filter((s) => s.kind === 'work');
+    const last = usual.at(-1)!;
+    expect(after[0]).toMatchObject({ id: before[0].id, weightKg: 150, reps: 8, done: true });
+    expect(after.filter((s) => s.extra)).toHaveLength(1);
+    expect(after.at(-1)).toMatchObject({ id: before.at(-1)!.id, extra: true, weightKg: last.weightKg, reps: last.reps, done: false });
+    // The done set counts towards the usual sets; the rest of them take the suggestion.
+    expect(after.filter((s) => s.kind === 'work' && !s.extra && !s.done).map((s) => [s.weightKg, s.reps])).toEqual(usual.slice(1).map((s) => [s.weightKg, s.reps]));
+    // Rows change in place: every row on screen before is still there.
+    expect(before.every((b) => after.some((a) => a.id === b.id))).toBe(true);
+  });
+
+  it('keeps the Focus set more when the view is a copy, as a reactive one may be', async () => {
+    const { applySuggestion } = await import('../coach/data');
+    const { id, view } = await setup();
+    const copy = { ...view, suggestion: { ...view.suggestion!, sets: view.suggestion!.sets.map((set) => ({ ...set })) } };
+    await applySuggestion(id, 0, copy.suggestion!, copy);
+    expect((await ordered(id)).filter((s) => s.extra)).toHaveLength(1);
+  });
+
+  it('drops the open Focus set more when the suggestion eases off, as Focus would not add one', async () => {
+    const { applySuggestion } = await import('../coach/data');
+    const { id, view } = await setup();
+    const easing = { ...view.suggestion!, reason: 'lighterWeek' as const };
+    await applySuggestion(id, 0, easing, { ...view, suggestion: easing });
+    const after = await ordered(id);
+    expect(after.some((s) => s.extra)).toBe(false);
+    expect(after.map((s) => [s.weightKg, s.reps])).toEqual(easing.sets.map((s) => [s.weightKg, s.reps]));
+  });
+});
+
 describe('comments', () => {
   async function noted() {
     const id = await createFromPlan({ exercises: [{ exerciseId: 'deadlift', sets: [{ kind: 'work', weightKg: 100, reps: 5 }] }] }, 'active');

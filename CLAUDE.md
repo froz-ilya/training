@@ -268,7 +268,8 @@ migration that is tested.
   again after it. No hint while the plan eases off, or while a limitation touches the exercise or ended
   under 4 weeks ago; one on other work for its region leaves the region's place unread. Focus adds no set while the last set adds little or the user chose one fewer.
 - Applying a suggestion ("Use") updates the open sets in place, keeping their ids, so rows don't
-  close and reopen.
+  close and reopen. Focus's open set more stays, at the last suggested work set, unless the suggestion
+  eases off (`applySuggestion()`).
 - Families (src/lib/catalog/families.ts): catalogue exercises that are one movement with another grip,
   handle or machine. Each keeps its own id and progression; the family only links them. Stand-ins and
   Replace prefer a sibling (Replace puts the one easiest on a limited joint first), the rotation's pool

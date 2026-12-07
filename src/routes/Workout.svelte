@@ -13,7 +13,7 @@
   import { stepFor } from '../components/workout/display';
   import type { MachineInfo } from '../components/workout/MachinePicker.svelte';
   import { pairSets } from '../lib/coach/compare';
-  import { loadPositionCost, replaceAsPlanned, unsuggestedAt } from '../lib/coach/data';
+  import { applySuggestion, loadPositionCost, replaceAsPlanned, unsuggestedAt } from '../lib/coach/data';
   import { bodyKg } from '../lib/coach/strength';
   import { fmtDate } from '../lib/dates';
   import { today as clock } from '../lib/today.svelte';
@@ -22,7 +22,6 @@
     addExercise,
     addMachineToEntry,
     addSet,
-    applyPlan,
     deleteWorkout,
     effectiveHistory,
     finishWorkout,
@@ -545,7 +544,7 @@
             onpickmachine={(key) => pickMachine(detail, key)}
             onaddmachine={() => void save(addMachineToEntry(id, detail.entry.entry))}
             onrenamemachine={() => renameEntryMachine(detail)}
-            onsuggest={workout.status === 'done' ? undefined : (suggestion) => save(applyPlan(workout.id, detail.entry.entry, suggestion.sets))}
+            onsuggest={workout.status === 'done' ? undefined : (suggestion, view) => save(applySuggestion(workout.id, detail.entry.entry, suggestion, view))}
             notes={detail.notes}
             offDay={isOffDay(detail.notes, appSettings.customTags)}
             onnote={(set) => openNote(detail, set)}

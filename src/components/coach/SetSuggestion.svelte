@@ -22,7 +22,7 @@
     position,
     machine,
     onapply,
-  }: { exerciseId: string; position?: number; machine?: string; onapply?: (suggestion: Suggestion) => void } = $props();
+  }: { exerciseId: string; position?: number; machine?: string; onapply?: (suggestion: Suggestion, view: ExerciseView) => void } = $props();
 
   let view = $state<ExerciseView | null>(null);
   let expanded = $state(false);
@@ -54,7 +54,7 @@
     <div class="line">
       <b>{t('coach.suggest.today')} <span class="set">{fmtPlanned({ ...suggestion, level }, load)}</span></b>
       {#if onapply}
-        <button class="apply" onclick={() => suggestion && onapply?.(suggestion)}>{t('coach.suggest.apply')}</button>
+        <button class="apply" onclick={() => suggestion && view && onapply?.(suggestion, view)}>{t('coach.suggest.apply')}</button>
       {/if}
     </div>
     <button class="reason muted small" class:expanded={open} aria-expanded={open} onclick={() => (expanded = !expanded)}>

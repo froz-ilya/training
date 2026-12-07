@@ -2,7 +2,7 @@ import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
 import { combinedWork, regionsOf, weightOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, fromISODate, toISODate } from '../dates';
-import { effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek, replaceExercise, startingMachine, type PlannedSet, type Snapshot, type WorkoutPlan } from '../db/repo';
+import { applyPlan, effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek, replaceExercise, startingMachine, type PlannedSet, type Snapshot, type WorkoutPlan } from '../db/repo';
 import { difficultyPoints } from '../catalog/difficulty';
 import { db, newId } from '../db/schema';
 import { readPainHintDismissed } from '../limitations';
@@ -782,6 +782,20 @@ function keepsExtraSets(before: Exercise, view: ExerciseView): boolean {
     regionsOf(view.exercise).main.some((region) => main.has(region)) &&
     difficultyPoints(view.exercise) <= difficultyPoints(before)
   );
+}
+
+/**
+ * "Use" on the logger's suggestion line (`suggestion` is what the line shows for `view`): the open sets
+ * take its numbers in place, keeping their ids (applyPlan()). Focus's sets more (`extra`) on the entry
+ * stay, at the suggestion's last work set, while Focus would still add one here today (takesMore(), no
+ * limitation): a suggestion that eases off (pain, a break, a lighter week, a last set that adds little,
+ * one fewer) or a first time drops the open ones, as Focus wouldn't have planned them. Done sets stay.
+ */
+export function applySuggestion(workoutId: string, entry: number, suggestion: Suggestion, view: ExerciseView): Promise<void> {
+  // Judged on the suggestion applied, not by identity: `view` may be a reactive copy. With no
+  // suggestion of its own, what's shown is a first time's start, which gets no set more.
+  const keepExtras = !!view.suggestion && !view.limit && takesMore({ ...view, suggestion });
+  return applyPlan(workoutId, entry, suggestion.sets.map(({ extra: _x, ...set }) => set), { keepExtras });
 }
 
 /** One machine of an exercise, for the list on its page: its gym, sessions and heaviest set. */

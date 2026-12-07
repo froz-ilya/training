@@ -139,9 +139,21 @@ export interface LimitState {
    * plan, but never brought in as a stand-in, a replacement, a Focus pick or a Sometimes exercise.
    */
   unoffered: Set<string>;
+  /**
+   * Of `unoffered`, what the user already does under the pause: done since it began, or in the
+   * `IN_USE_DAYS` before. The week plan, made afresh each week, plans these careful, as a History-mode
+   * workout that already has one keeps it.
+   */
+  inUse: Set<string>;
 }
 
-export const NO_LIMITS: LimitState = { paused: new Map(), careful: new Map(), waiting: new Set(), regions: new Set(), unoffered: new Set() };
+export const NO_LIMITS: LimitState = { paused: new Map(), careful: new Map(), waiting: new Set(), regions: new Set(), unoffered: new Set(), inUse: new Set() };
+
+/**
+ * Days before a pause began that still count as doing an exercise under it: someone who did it the
+ * month before keeps it, careful, the way the rotation keeps what the last workouts had.
+ */
+export const IN_USE_DAYS = 28;
 
 /**
  * Medium stress on a pause's joint stays careful in the plan, but it doesn't come in to replace or add
@@ -166,15 +178,24 @@ export function limitState(
   const paused = new Map<string, Joint>();
   const careful = new Map<string, Joint>();
   const unoffered = new Set<string>();
+  const inUse = new Set<string>();
+  const lastDone = new Map<string, string>();
+  for (const s of work) if (s.date <= today && (lastDone.get(s.exerciseId) ?? '') < s.date) lastDone.set(s.exerciseId, s.date);
   for (const exercise of exercises.values()) {
     const effect = limitEffect(exercise, active);
     if (effect?.state === 'pause') paused.set(exercise.id, effect.joint);
     else if (effect) careful.set(exercise.id, effect.joint);
-    if (effect && !active.every((l) => offeredUnder(exercise, l))) unoffered.add(exercise.id);
+    const holding = effect ? active.filter((l) => !offeredUnder(exercise, l)) : [];
+    if (!holding.length) continue;
+    unoffered.add(exercise.id);
+    // Done since the latest pause that holds it began, or in the days just before.
+    const since = holding.map((l) => l.from).sort().at(-1)!;
+    const last = lastDone.get(exercise.id);
+    if (effect?.state === 'careful' && last && daysBetween(last, since) <= IN_USE_DAYS) inUse.add(exercise.id);
   }
   const done = new Set(work.map((s) => s.exerciseId));
   const idle = new Set([...unoffered].filter((id) => !done.has(id)));
-  return { paused, careful, waiting, regions: pausedRegions(exercises.values(), paused, idle), unoffered };
+  return { paused, careful, waiting, regions: pausedRegions(exercises.values(), paused, idle), unoffered, inUse };
 }
 
 /** What the coach never suggests today: avoided, paused or waiting. */
@@ -188,6 +209,16 @@ export function unsuggested(avoid: ReadonlySet<string>, limits: LimitState): Set
  */
 export function notOffered(avoid: ReadonlySet<string>, limits: LimitState): Set<string> {
   return new Set([...unsuggested(avoid, limits), ...limits.unoffered]);
+}
+
+/**
+ * What the week plan never brings in today: `notOffered()`, less what the user already does under a
+ * pause (`inUse`), which it plans careful.
+ */
+export function notPlanned(avoid: ReadonlySet<string>, limits: LimitState): Set<string> {
+  const out = notOffered(avoid, limits);
+  for (const id of limits.inUse) if (!avoid.has(id) && !limits.waiting.has(id)) out.delete(id);
+  return out;
 }
 
 /** How far back the pain hint looks, and how long a dismissed hint stays away. */

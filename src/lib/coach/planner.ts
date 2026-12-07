@@ -8,7 +8,7 @@ import { regionRange } from './balance';
 import { daysBetween, fromISODate, toISODate } from '../dates';
 import { minutesPerSet, type RegionGoals, type RegionSets } from './focus';
 import type { GymGear } from './gym';
-import { notOffered, type LimitState } from './limits';
+import { notPlanned, type LimitState } from './limits';
 import { LIGHT_DAY_SHARE, MIN_LIGHT_EXERCISES, nextVariant, rotationKeys, typeGroups, workoutPoints, type RotationWorkout } from './next';
 import { HEAVY_HELPER_SETS, isSpineLift, MAX_SPINE_LIFTS, orderForDay, PAIRED_REGIONS } from './pairing';
 import { MAX_WORK_SETS } from './plateau';
@@ -384,7 +384,7 @@ export interface PlanItem {
 }
 
 /** Why a locked exercise is left out this week. */
-export type HeldWhy = 'paused' | 'waiting' | 'missing' | 'avoided' | 'unknown';
+export type HeldWhy = 'paused' | 'unoffered' | 'waiting' | 'missing' | 'avoided' | 'unknown';
 
 export interface PlanSlot {
   letter: string;
@@ -603,12 +603,13 @@ function context(input: PlannerInput): Context {
   }
   const done = new Set(lastDone.keys());
   const marked = new Set(input.sometimes?.marked ?? []);
-  // Never planned: avoided, paused, waiting, medium stress a pause doesn't offer, and what the gym lacks.
-  const excluded = new Set([...notOffered(avoid, limits), ...gear.no]);
+  // Never planned: avoided, paused, waiting, medium stress a pause doesn't offer unless the user
+  // already does it (`inUse`), and what the gym lacks.
+  const excluded = new Set([...notPlanned(avoid, limits), ...gear.no]);
   const singleLimb = new Set(Object.values(SINGLE_LIMB));
   const candidates = [...exercises.values()].filter((e) => regionsOf(e).main.length && (!singleLimb.has(e.id) || done.has(e.id)));
   // A region with exercises for it, every one of them kept out by a limitation, is paused for the week.
-  const limited = new Set([...notOffered(new Set(), limits)]);
+  const limited = notPlanned(new Set(), limits);
   const paused = new Set(limits.regions);
   for (const region of BODY_REGIONS) {
     const forIt = candidates.filter((e) => regionsOf(e).main.includes(region));
@@ -859,8 +860,9 @@ function tryPlace(
 function heldWhy(ctx: Context, id: string): HeldWhy | undefined {
   const { limits, gear, avoid, exercises } = ctx.input;
   if (!exercises.get(id)) return 'unknown';
-  if (limits.paused.has(id) || limits.unoffered.has(id)) return 'paused';
+  if (limits.paused.has(id)) return 'paused';
   if (limits.waiting.has(id)) return 'waiting';
+  if (limits.unoffered.has(id) && !limits.inUse.has(id)) return 'unoffered';
   if (gear.no.has(id)) return 'missing';
   if (avoid.has(id)) return 'avoided';
   return undefined;

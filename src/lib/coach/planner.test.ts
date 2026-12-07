@@ -730,7 +730,8 @@ describe('what may be planned', () => {
     const week = planWeek(input({ limits, days: { min: 2, max: 4, more: false } }));
     for (const item of allItems(week)) {
       expect(limits.paused.has(item.exerciseId)).toBe(false);
-      expect(limits.unoffered.has(item.exerciseId)).toBe(false);
+      // Medium stress the user already does under the pause stays, careful; nothing new comes in.
+      if (limits.unoffered.has(item.exerciseId)) expect(limits.inUse.has(item.exerciseId) && item.careful === 'shoulder').toBe(true);
       expect(get(item.exerciseId).muscle === 'chest' && get(item.exerciseId).compound).toBe(false);
     }
     expect(week.paused).toContain('chest');
@@ -796,6 +797,70 @@ describe('what may be planned', () => {
     const a = option.plan.find((slot: PlanSlot) => slot.letter === 'A')!;
     expect(a.held).toEqual([{ exerciseId: 'overhead-press', why: 'paused' }]);
     expect(ids(option)).not.toContain('overhead-press');
+  });
+});
+
+describe('medium stress the user already does under a pause', () => {
+  // Invented: pull-ups and a neutral-grip pulldown take turns as the pull day's lead, all of it during
+  // a shoulder pause that began on the first of these days.
+  const PULL_A = ['pull-up', 'seated-cable-row', 'dumbbell-curl'];
+  const PULL_B = ['neutral-grip-pulldown', 'seated-cable-row', 'hammer-curl'];
+  const LEG_DAY = ['leg-press', 'lying-leg-curl', 'seated-calf-raise'];
+  const own = history([PULL_A, LEG_DAY, PULL_B, LEG_DAY]);
+  const workOf = (workouts: RotationWorkout[]) => workouts.flatMap((w) => w.exerciseIds.map((exerciseId) => ({ workoutId: w.id, date: w.date, exerciseId })));
+  const pause = (from: string, choices?: Limitation['exercises']): Limitation => ({ id: 'l', joint: 'shoulder', level: 'pause', from, ...(choices && { exercises: choices }) });
+  const plan = (limits: ReturnType<typeof limitState>, over: Partial<PlannerInput> = {}) =>
+    planWeek(input({ ...own, limits, days: { min: 4, max: 4, more: false }, maxMinutes: 90, ...over }));
+
+  it('a pull-up done weekly under the pause is planned careful, taking turns with the pulldown as lead', () => {
+    const limits = limitState([pause(DATES[0])], exercises, TODAY, workOf(own.workouts));
+    expect(limits.unoffered.has('pull-up')).toBe(true);
+    expect(limits.inUse.has('pull-up')).toBe(true);
+    const option = plan(limits).options[0];
+    const pullUps = items(option).filter((item) => item.exerciseId === 'pull-up');
+    expect(pullUps.length).toBeGreaterThan(0);
+    for (const item of pullUps) expect(item).toMatchObject({ careful: 'shoulder', main: true });
+    // The leads alternate the way the user alternates them: the pull-up one day, the pulldown the other.
+    const leads = option.plan.flatMap((slot) => slot.items.filter((item) => item.main && mainFor(item, 'lats')).map((item) => item.exerciseId));
+    expect(new Set(leads)).toEqual(new Set(['pull-up', 'neutral-grip-pulldown']));
+  });
+
+  it('medium work never done under the pause stays out; high stress stays out too', () => {
+    const limits = limitState([pause(DATES[0])], exercises, TODAY, workOf(own.workouts));
+    const planned = new Set(allItems(plan(limits, { goals: { lats: 'focus', rearDelts: 'focus' } })).map((item) => item.exerciseId));
+    for (const id of ['lat-pulldown', 'chin-up', 'face-pull', 'straight-arm-pulldown']) {
+      expect(limits.inUse.has(id)).toBe(false);
+      expect(planned.has(id)).toBe(false);
+    }
+    for (const id of planned) expect(stressOn(get(id), 'shoulder')).not.toBe('high');
+  });
+
+  it('done only well before the pause began is new work: it stays out', () => {
+    // The last pull-up is on 20 March: a pause from more than IN_USE_DAYS later finds it new.
+    const limits = limitState([pause('2026-04-20')], exercises, '2026-04-27', workOf(own.workouts));
+    expect(limits.unoffered.has('pull-up')).toBe(true);
+    expect(limits.inUse.has('pull-up')).toBe(false);
+    expect(allItems(plan(limits, { today: '2026-04-27' })).some((item) => item.exerciseId === 'pull-up')).toBe(false);
+    // Within IN_USE_DAYS before the pause, it's still what the user does: kept, careful.
+    const recent = limitState([pause('2026-04-10')], exercises, '2026-04-27', workOf(own.workouts));
+    expect(recent.inUse.has('pull-up')).toBe(true);
+  });
+
+  it('a hand-added exercise: careful ones the user does are planned, new medium work is held with why', () => {
+    const limits = limitState([pause(DATES[0])], exercises, TODAY, workOf(own.workouts));
+    const edits = [
+      { kind: 'add' as const, slot: 'A', exerciseId: 'pull-up' },
+      { kind: 'add' as const, slot: 'A', exerciseId: 'chin-up' },
+      { kind: 'add' as const, slot: 'A', exerciseId: 'overhead-press' },
+    ];
+    const option = plan(limits, { edits }).options[0];
+    const a = option.plan.find((slot) => slot.letter === 'A')!;
+    expect(a.items.find((item) => item.exerciseId === 'pull-up')).toMatchObject({ careful: 'shoulder' });
+    expect(a.held).toEqual([
+      { exerciseId: 'chin-up', why: 'unoffered' },
+      { exerciseId: 'overhead-press', why: 'paused' },
+    ]);
+    for (const lang of ['en', 'de', 'ru'] as const) expect(catalogs[lang]['planner.held.unoffered']).toBeTruthy();
   });
 });
 

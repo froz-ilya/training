@@ -53,6 +53,7 @@ export const en = {
   'planner.sets.first': 'First time: fewer sets to find a working weight',
 
   'planner.held.paused': 'Paused by a limitation',
+  'planner.held.unoffered': 'Loads a joint you’re sparing: planned once you’ve done this exercise or switched it on in the limitation',
   'planner.held.waiting': 'Waits until chest pressing is back',
   'planner.held.missing': 'This gym doesn’t have it',
   'planner.held.avoided': 'You chose not to have it suggested',
@@ -116,6 +117,7 @@ export const de: Translation<typeof en> = {
   'planner.sets.first': 'Erstes Mal: weniger Sätze, um ein Arbeitsgewicht zu finden',
 
   'planner.held.paused': 'Pausiert durch eine Einschränkung',
+  'planner.held.unoffered': 'Belastet ein Gelenk, das du schonst: kommt in den Plan, sobald du die Übung gemacht oder in der Einschränkung eingeschaltet hast',
   'planner.held.waiting': 'Wartet, bis Brustdrücken wieder geht',
   'planner.held.missing': 'Dieses Studio hat es nicht',
   'planner.held.avoided': 'Du willst sie nicht vorgeschlagen bekommen',
@@ -185,6 +187,7 @@ export const ru: RuTranslation<typeof en> = {
   'planner.sets.first': 'Впервые: меньше подходов, чтобы подобрать рабочий вес',
 
   'planner.held.paused': 'На паузе из-за ограничения',
+  'planner.held.unoffered': 'Нагружает сустав, который вы бережёте: войдёт в план, когда вы сделаете это упражнение или включите его в ограничении',
   'planner.held.waiting': 'Ждёт, пока вернутся жимы на грудь',
   'planner.held.missing': 'В этом зале его нет',
   'planner.held.avoided': 'Вы просили его не предлагать',

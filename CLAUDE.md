@@ -294,7 +294,10 @@ migration that is tested.
   a stand-in that loads the joint less, or dropped) and medium is careful where the user already does
   it, but nothing brings new medium work in (a stand-in, Replace, a Focus pick, Sometimes, grip chips,
   `notOffered()`) until the user chose careful or allowed for it; the sheet lists those as replacements
-  to switch on. Careful asks for care on high and medium. Per-exercise choices win. Chest work is never
+  to switch on. The week plan, made afresh each week, reads "already does it" as done since the pause
+  began or in the `IN_USE_DAYS` (28) before (`LimitState.inUse`, `notPlanned()`): planned careful, as a
+  main lift and in `leadTurns()` too; other medium work added by hand is held with its own reason
+  (`unoffered`), not as paused. Careful asks for care on high and medium. Per-exercise choices win. Chest work is never
   low on the shoulder: only presses that stop short of the end of the range are medium; a user's own
   chest exercise reads as high. Careful never adds weight; reps climb to the top of the range at most.
   A paused exercise added by hand gets the same care. A region is paused only when nothing allowed

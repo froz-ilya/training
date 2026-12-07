@@ -76,7 +76,10 @@
   {:else}
     <div class="content-in">
       <div class="section first">
-        <div class="section-title">{t('progress.body')}</div>
+        <div class="section-title body-title">
+          <span>{t('progress.body')}</span>
+          <span class="period">{t('progress.body.period')}</span>
+        </div>
         <BodyBalance load={data.value.body} />
       </div>
 
@@ -94,7 +97,7 @@
         <p class="muted small note">{t('progress.overviewNote')}</p>
       </div>
 
-      <!-- The careful note about lifts and protein; the weekly protein and creatine charts are on Body. -->
+      <!-- The careful note about lifts and protein; the weekly protein and creatine charts are on Weight (`/body`). -->
       <ProgressNutrition views={data.value.views} />
 
       {#if data.value.groups.length}
@@ -198,6 +201,19 @@
   }
   .note {
     margin: 8px 4px 0;
+  }
+  /* The period drops under the title when the language runs long on a narrow phone. */
+  .body-title {
+    flex-wrap: wrap;
+    column-gap: 10px;
+    row-gap: 2px;
+  }
+  .period {
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
   }
   .body {
     flex: 1;

@@ -1,6 +1,6 @@
 import type { RuTranslation, Translation } from './translation';
 
-/** The Body tab: weight, protein and creatine at a glance. */
+/** The Weight tab (`/body`): weight, protein and creatine at a glance. */
 export const en = {
   'body.settings': 'Protein and creatine settings',
   'body.weight.all': 'All weigh-ins',

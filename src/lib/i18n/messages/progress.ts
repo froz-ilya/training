@@ -2,7 +2,8 @@ import type { RuTranslation, Translation } from './translation';
 
 /** The Progress tab and the exercise page. */
 export const en = {
-  'progress.body': 'Muscle balance',
+  'progress.body': 'Sets per muscle',
+  'progress.body.period': '4-week average',
   'progress.body.front': 'Front',
   'progress.body.back': 'Back',
   'progress.body.status.less': 'Less',
@@ -144,7 +145,8 @@ export const en = {
 } as const;
 
 export const de: Translation<typeof en> = {
-  'progress.body': 'Muskelbalance',
+  'progress.body': 'Sätze pro Muskel',
+  'progress.body.period': 'Schnitt der letzten 4 Wochen',
   'progress.body.front': 'Vorne',
   'progress.body.back': 'Hinten',
   'progress.body.status.less': 'Weniger',
@@ -286,7 +288,8 @@ export const de: Translation<typeof en> = {
 };
 
 export const ru: RuTranslation<typeof en> = {
-  'progress.body': 'Баланс мышц',
+  'progress.body': 'Подходы на мышцу',
+  'progress.body.period': 'в среднем за 4 недели',
   'progress.body.front': 'Спереди',
   'progress.body.back': 'Сзади',
   'progress.body.status.less': 'Меньше',

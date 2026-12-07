@@ -8,7 +8,7 @@
     { path: '/', label: 'shell.tab.today', icon: 'M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12' },
     { path: '/history', label: 'shell.tab.history', icon: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4' },
     { path: '/progress', label: 'shell.tab.progress', icon: 'M4 20V4M4 20h16M8 15l3-4 3 2 5-6' },
-    { path: '/body', label: 'shell.tab.body', icon: 'M12 11a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0' },
+    { path: '/body', label: 'shell.tab.body', icon: 'M7 3h10a4 4 0 014 4v10a4 4 0 01-4 4H7a4 4 0 01-4-4V7a4 4 0 014-4zM8 11a4 4 0 018 0zM12 11l1.5-2' },
     {
       path: '/settings',
       label: 'shell.tab.settings',

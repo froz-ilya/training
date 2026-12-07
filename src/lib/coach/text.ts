@@ -98,6 +98,10 @@ function mainReason(s: Suggestion): string {
       return date
         ? t('coach.reason.afterBreakSame.dated', { days: tn('common.days', days), date })
         : t('coach.reason.afterBreakSame', { days: tn('common.days', days) });
+    case 'afterBreakRange':
+      return date
+        ? t('coach.reason.afterBreakRange.dated', { days: tn('common.days', days), date, low, high })
+        : t('coach.reason.afterBreakRange', { days: tn('common.days', days), low, high });
     case 'climbBack': {
       const old = fmtSet({ ...before!, seconds: 0 }, load);
       return date ? t('coach.reason.climbBack.dated', { last, before: old, date }) : t('coach.reason.climbBack', { last, before: old });

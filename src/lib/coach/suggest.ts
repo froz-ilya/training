@@ -10,6 +10,7 @@ import {
   repRange,
   topSet,
   typicalGap,
+  weightAtReps,
   weightStep,
   type PriorWork,
   type Session,
@@ -37,6 +38,8 @@ export type ReasonCode =
   | 'afterBreakReps'
   | 'afterBreakTime'
   | 'afterBreakSame'
+  /** After a break, below the range last time: lighter, at the range's low. */
+  | 'afterBreakRange'
   | 'climbBack'
   | 'maintain'
   | 'noIncrease'
@@ -217,6 +220,21 @@ export function settledSessions(history: Session[], today: string, expectedGapDa
 }
 
 /** Reasons that ask for more than last time, which pain or a later slot then hold back. */
+/**
+ * A break's numbers kept within the rep range, for weighted sets. Reps below the range come up to its
+ * low at the weight that gives the same estimate there (weightAtReps(), rounded down to a step), so
+ * the cut stays a cut; when no lighter weight can be loaded they stay as they were. Reps above the
+ * range come down to its high at the same weight. Bodyweight reps with nothing added and timed work
+ * are left alone: they progress past the range.
+ */
+function withinRange(set: SessionSet, low: number, high: number, load: Load, body: number, step: number): { weightKg: number; reps: number } {
+  if (load === 'time' || set.weightKg <= 0) return { weightKg: set.weightKg, reps: set.reps };
+  if (set.reps > high) return { weightKg: set.weightKg, reps: high };
+  if (set.reps >= low) return { weightKg: set.weightKg, reps: set.reps };
+  const weightKg = weightAtReps(set, low, load, body, step);
+  return weightKg === null ? { weightKg: set.weightKg, reps: set.reps } : { weightKg, reps: low };
+}
+
 const asksForMore = (reason: ReasonCode) => reason === 'up' || reason === 'moreReps' || reason === 'hold' || reason === 'climbBack';
 
 /** A plan stays at the height the set was done at, and adds nothing when it has none. */
@@ -299,6 +317,7 @@ function workPlan(
   step: number,
   repDrop: number,
   count: number,
+  repGain = 0,
 ): SetPlan[] {
   // Focus's extras go by its own plan, so the usual sets are planned from the usual ones.
   const sets = doneWork(last).filter((set) => !set.extra || set === lead);
@@ -312,7 +331,8 @@ function workPlan(
     }
     const share = lead.weightKg > 0 ? set.weightKg / lead.weightKg : 1;
     const expected = Math.max(1, set.reps - repDrop);
-    if (share >= 1) return { kind: 'work', weightKg, reps: Math.min(expected, reps), ...carried(set) };
+    // Reps brought up into the range after a break lift the sets at the lead's weight alike.
+    if (share >= 1) return { kind: 'work', weightKg, reps: Math.min(expected + repGain, reps), ...carried(set) };
     return { kind: 'work', weightKg: stepsFrom(weightKg, weightKg * share, step), reps: expected, ...carried(set) };
   });
 }
@@ -387,18 +407,28 @@ export function suggestSets(exercise: Exercise, history: Session[], options: Sug
   let weightKg = top.weightKg;
   let reps = top.reps;
   let repDrop = 0;
+  /** Reps a break brought up into the range, which the other sets at the lead's weight gain too. */
+  let repGain = 0;
   let reason: ReasonCode;
+  /** The numbers from before the break, kept within the range: what the climb back aims for. */
+  const climbTo = before && withinRange(before, low, high, exercise.load, bodyKg(body), step);
 
   if (lighterWeek) {
     ({ weightKg, reps, repDrop } = eased(top, LIGHTER_WEEK, step));
     reason = 'lighterWeek';
   } else if (share !== null) {
     ({ weightKg, reps, repDrop } = eased(top, share, step));
-    reason = weightKg < top.weightKg ? 'afterBreak' : reps < top.reps ? 'afterBreakReps' : 'afterBreakSame';
-  } else if (before && top.weightKg < before.weightKg && top.reps >= before.reps) {
-    // Lost strength comes back faster than it was built: straight back up, a step a session, at the old reps.
-    weightKg = Math.min(top.weightKg + step, before.weightKg);
-    reps = before.reps;
+    // The cut numbers, kept within the range: below it, lighter still at the range's low.
+    const ranged = withinRange({ ...top, weightKg, reps }, low, high, exercise.load, bodyKg(body), step);
+    if (ranged.reps > reps) repGain = ranged.reps - reps;
+    else repDrop = Math.max(repDrop, Math.ceil(reps - ranged.reps));
+    ({ weightKg, reps } = ranged);
+    reason = repGain > 0 ? 'afterBreakRange' : weightKg < top.weightKg ? 'afterBreak' : reps < top.reps ? 'afterBreakReps' : 'afterBreakSame';
+  } else if (climbTo && top.weightKg < climbTo.weightKg && top.reps >= climbTo.reps) {
+    // Lost strength comes back faster than it was built: straight back up, a step a session, at the
+    // old reps, or at the range's low at the same effort when the old reps were below it.
+    weightKg = Math.min(top.weightKg + step, climbTo.weightKg);
+    reps = climbTo.reps;
     reason = 'climbBack';
   } else if (setting?.goal === 'maintain') {
     reason = 'maintain';
@@ -483,10 +513,10 @@ export function suggestSets(exercise: Exercise, history: Session[], options: Sug
 
   // The user's own count wins over habit.
   const usual = setting?.workSets ?? usualWorkSets(history);
-  const work = workPlan(last, top, weightKg, reps, step, repDrop, fewerSets ? Math.max(1, usual - 1) : usual);
+  const work = workPlan(last, top, weightKg, reps, step, repDrop, fewerSets ? Math.max(1, usual - 1) : usual, repGain);
   const warm = warmUps(last, weightKg, top.weightKg, step, exercise.compound, top.level);
   const muscle = reason === 'earlierWork' ? { muscle: priorWork?.muscle } : {};
-  const climbing = reason === 'climbBack' && before ? { before: { weightKg: before.weightKg, reps: before.reps } } : {};
+  const climbing = reason === 'climbBack' && climbTo ? { before: { weightKg: climbTo.weightKg, reps: climbTo.reps } } : {};
   const joint = reason === 'careful' ? { joint: careful } : {};
   return { weightKg, reps, sets: [...warm, ...work], reason, params: { ...params, target: reps, ...muscle, ...climbing, ...joint, ...cap, fewerSets: work.length < usual } };
 }

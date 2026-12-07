@@ -162,8 +162,12 @@ migration that is tested.
   taps the exception, and only done sets count. `level` is copied too, and reps are never compared
   across levels, because whether higher is easier depends on the exercise.
 - Breaks: the cut grows with time away (src/lib/coach/suggest.ts, `BREAKS`). When other exercises kept the
-  muscle trained, half the cut goes, but the muscle's own rest still counts in full. After a break the
-  weight climbs a step a session back to the old numbers, then normal progression takes over.
+  muscle trained, half the cut goes, but the muscle's own rest still counts in full. Weighted reps stay
+  within the range: below it, they come up to its low at the weight with the same Epley estimate,
+  rounded down to a step (`weightAtReps()`; none lighter to load keeps the reps), and above it they come
+  down to its high. Bodyweight reps with nothing added and timed work keep the plain cut. After a break
+  the weight climbs a step a session back to the old numbers, held to the range the same way, then
+  normal progression takes over. A first time from a sibling keeps reps within the range the same way.
 - Body weight: `bodyWeights` holds one weigh-in a day (src/lib/bodyWeight.ts). An exercise's chart and
   records read each session at that day's weight. Status, suggestions, new bests and the logger's marks
   hold every session at the latest weight, kept in `settings.bodyWeightKg`, so a swing on the scales

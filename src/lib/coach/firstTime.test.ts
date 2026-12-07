@@ -60,6 +60,9 @@ describe('a first time from a family sibling', () => {
     expect(high.reps).toBe(top);
     const low3 = first('neutral-grip-cable-row', done('seated-cable-row', '2031-03-05', [[50, 3]]))!;
     expect(low3.reps).toBe(low);
+    // Up to the range's low at the same effort, as after a break: 50 × 3 is about 45 × 6, rounded down.
+    expect(low3.weightKg).toBe(45);
+    expect(low3.sets.every((set) => set.weightKg === 45 && set.reps === low)).toBe(true);
     const failed = done('seated-cable-row', '2031-03-05', [[50, 8]]).map((set) => ({ ...set, failure: true }));
     expect(first('neutral-grip-cable-row', failed)!.sets.some((set) => set.failure)).toBe(false);
   });

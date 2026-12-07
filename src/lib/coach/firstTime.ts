@@ -2,7 +2,7 @@ import { gripOf, siblings } from '../catalog/families';
 import { daysBetween } from '../dates';
 import { splitsByGym } from '../machines';
 import type { Exercise, ExerciseSettings, WorkoutSet } from '../types';
-import { isMeasured, leadSet, repRange, typicalGap, weightStep, type Session } from './strength';
+import { bodyKg, isMeasured, leadSet, repRange, typicalGap, weightAtReps, weightStep, type Session } from './strength';
 import { breakShare, type SetPlan, type Suggestion } from './suggest';
 
 /** A done set, as the coach reads every exercise's work. */
@@ -16,6 +16,8 @@ export interface FirstTimeOptions {
   setting?: ExerciseSettings;
   /** The target machine's heaviest weight: nothing is planned above it. */
   maxKg?: number;
+  /** The user's body weight, for a bodyweight exercise's added weight. */
+  body?: number;
   /**
    * Whether a sibling's set was at the gym the exercise is done at now. Read only for machines, cables
    * and Smith machines (`splitsByGym()`): free weights are the same at every gym.
@@ -73,12 +75,13 @@ export function startingSibling(
  * A first time of an exercise never done on any machine, from a family sibling's latest session: its
  * lead work weight, never more. Time away cuts it as a break would (BREAKS in suggest.ts, rounded down
  * to the weight step), and the machine's cap holds it. Reps as the sibling did them, kept within the
- * exercise's range, for `count` work sets, no warm-ups and no failure mark. It's a starting point for
+ * exercise's range as after a break: below it, the range's low at the weight that gives the same
+ * estimate there (weightAtReps(), rounded down to a step), for `count` work sets, no warm-ups and no failure mark. It's a starting point for
  * finding a working weight, and the reason says so. Null when no sibling fits, or the sibling's sets
  * have a level (levels mean nothing across exercises): then nothing is guessed, as before.
  */
 export function firstTimeStart(exercise: Exercise, work: readonly DoneSet[], exercises: Map<string, Exercise>, options: FirstTimeOptions): Suggestion | null {
-  const { today, count, setting, maxKg, atGym } = options;
+  const { today, count, setting, maxKg, atGym, body } = options;
   const sibling = startingSibling(exercise, work, exercises, atGym);
   const lead = sibling && leadSet(sibling.session);
   if (!sibling || !lead || lead.level !== undefined) return null;
@@ -86,12 +89,16 @@ export function firstTimeStart(exercise: Exercise, work: readonly DoneSet[], exe
   const days = daysBetween(sibling.session.date, today);
   const share = breakShare(days, typicalGap(sibling.dates)) ?? 1;
   let weightKg = lead.weightKg;
+  const step = weightStep(exercise, [sibling.session], setting);
   if (share < 1 && weightKg > 0) {
-    const step = weightStep(exercise, [sibling.session], setting);
     weightKg = Math.max(0, Math.round(Math.floor((weightKg * share) / step + 1e-9) * step * 1000) / 1000);
   }
-  if (maxKg !== undefined && maxKg > 0) weightKg = Math.min(weightKg, maxKg);
   const timed = exercise.load === 'time';
+  // Reps below the range come up to its low at the same effort, so the weight goes down with them;
+  // with no lighter weight to load, the reps go up at this one, as before.
+  const lighter = !timed && lead.reps < low ? weightAtReps({ ...lead, weightKg }, low, exercise.load, bodyKg(body), step) : null;
+  if (lighter !== null) weightKg = lighter;
+  if (maxKg !== undefined && maxKg > 0) weightKg = Math.min(weightKg, maxKg);
   const reps = timed ? 0 : Math.min(Math.max(lead.reps, low), high);
   const seconds = timed ? (lead.seconds ?? 0) : undefined;
   const set: SetPlan = { kind: 'work', weightKg, reps, ...(seconds !== undefined && { seconds }) };

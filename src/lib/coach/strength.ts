@@ -102,6 +102,23 @@ export function estimateSet(set: SessionSet, load: Load, body: number): number {
   return weight * (1 + Math.min(set.reps, cap) / 30);
 }
 
+/**
+ * The weight that gives `set`'s estimate at `reps` instead (Epley, as estimateSet()), rounded down
+ * to a `step` from the set's own weight, so it's always one the user can load and never heavier than
+ * the same effort. For a bodyweight exercise it's the added weight. Null for timed work, or when that
+ * leaves no lighter weight to load: nothing to take off, or less than nothing added.
+ */
+export function weightAtReps(set: SessionSet, reps: number, load: Load, body: number, step: number): number | null {
+  if (load === 'time' || set.weightKg <= 0 || reps <= 0 || step <= 0) return null;
+  const estimate = estimateSet(set, load, body);
+  const cap = load === 'body' ? BODYWEIGHT_REP_CAP : REP_CAP;
+  const raw = estimate / (1 + Math.min(reps, cap) / 30) - (load === 'body' ? body : 0);
+  const steps = Math.ceil((set.weightKg - raw) / step - 1e-9);
+  const weightKg = Math.round((set.weightKg - steps * step) * 1000) / 1000;
+  const lowest = load === 'body' ? 0 : step;
+  return weightKg < set.weightKg && weightKg >= lowest ? weightKg : null;
+}
+
 /** A light set under this share of the session's best estimate was well short of that day's effort. */
 export const RAMP_SHARE = 0.9;
 

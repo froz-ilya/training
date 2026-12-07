@@ -305,6 +305,7 @@ function buildView(
           count: setCount(setting, allSessions, undefined, true).sets,
           setting,
           maxKg,
+          body,
           // Machines and cables only from the gym this one is at: another gym is another stack.
           atGym: (set) => {
             const sibling = others.exercises.get(set.exerciseId);
@@ -1123,7 +1124,7 @@ function pairingNote(reason: PairingReason, exercises: Map<string, Exercise>, to
 }
 
 /** Reasons the plan holds back today, which a set more would go against. */
-const HOLDS_BACK: readonly ReasonCode[] = ['pain', 'careful', 'lighterWeek', 'afterBreak', 'afterBreakReps', 'afterBreakTime', 'afterBreakSame', 'climbBack'];
+const HOLDS_BACK: readonly ReasonCode[] = ['pain', 'careful', 'lighterWeek', 'afterBreak', 'afterBreakReps', 'afterBreakTime', 'afterBreakSame', 'afterBreakRange', 'climbBack'];
 
 /**
  * A Focus set more goes only where the plan isn't easing off, and not where the stored sets or the user

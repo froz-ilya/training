@@ -2,25 +2,26 @@
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
   import WeekNutritionRows from '../components/nutrition/WeekNutritionRows.svelte';
-  import NextWorkoutCard, { type WorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
-  import { loadWeek, loadWeekPlan } from '../lib/coach/data';
+  import WeekStrip from '../components/coach/WeekStrip.svelte';
+  import { nextWorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
+  import { loadNextWorkout, loadSlotDraft, loadWeek, loadWeekPlan } from '../lib/coach/data';
   import { isEmptyWeek } from '../lib/coach/planView';
   import { regionList } from '../lib/coach/planText';
   import { fmtDate } from '../lib/dates';
-  import { activeWorkout, createFromPlan, planForEditing } from '../lib/db/repo';
+  import { activeWorkout, createFromPlan } from '../lib/db/repo';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
   import { go } from '../lib/router.svelte';
   import { settings } from '../lib/settings.svelte';
   import { today } from '../lib/today.svelte';
   import { typeTitle } from '../lib/workout/title';
-  import type { StripDay } from '../lib/coach/week';
   import type { BodyRegion } from '../lib/types';
 
   /*
    * Неделя: this calendar week, Monday to Sunday (src/lib/coach/week.ts). Nothing on it is stored.
    * The mode chip is the only place the coach's mode shows; it opens Настройка плана. Plan mode adds
-   * the week's slots (План недели); the next-workout card is then the next slot, with the one start.
+   * the week's slots (План недели). The full next-workout card is Today's; here one row names the
+   * next workout and starts it as the card would, so «Затем на этой неделе» still has its anchor.
    */
   const data = live(() => loadWeek());
   // Null in History mode. Settings aren't in the tables the query follows, so they're its input.
@@ -31,6 +32,10 @@
   const view = $derived(data.value);
 
   const mode = $derived(settings.planMode);
+  /** The count Today's week strip and the next-workout card go by: Plan mode against the plan's core slots. */
+  const progress = $derived(mode === 'plan' && weekPlan.value === undefined ? undefined : view && (plan ? { done: view.progress.done, total: plan.state.slots.filter((slot) => slot.core).length } : view.progress));
+  /** The next workout's name, as the row shows it; none with nothing to start. */
+  const nextTitle = $derived(mode === 'plan' ? (plan?.upNext && typeTitle(plan.upNext.groups, [])) : view?.next && typeTitle(view.next.groups, view.next.partners));
   const range = $derived(
     view ? t('week.range', { from: fmtDate(view.strip[0].date, { day: 'numeric', month: 'short' }), to: fmtDate(view.strip[6].date, { day: 'numeric', month: 'short' }) }) : '',
   );
@@ -45,18 +50,23 @@
       : (plan?.state.short ?? []).map((s) => ({ region: s.region, short: Math.max(1, Math.round(s.sets)) })),
   );
 
-  function dayLabel(day: StripDay): string {
-    const name = fmtDate(day.date, { weekday: 'long', day: 'numeric', month: 'long' });
-    if (day.today) return t(day.trained ? 'week.day.todayTrained' : 'week.day.today', { day: name });
-    return day.trained ? t('week.day.trained', { day: name }) : name;
-  }
+  let starting = $state(false);
 
-  async function startDraft(draft: WorkoutDraft) {
-    go(`/workout/${await createFromPlan(draft, 'active')}`);
-  }
-
-  async function editDraft(draft: WorkoutDraft) {
-    go(`/workout/${await planForEditing(draft)}`);
+  /** Starts what the next-workout card would: the plan's next slot, or the rotation's next workout. */
+  async function startNext() {
+    if (starting) return;
+    starting = true;
+    try {
+      if (mode === 'plan') {
+        const draft = plan?.upNext && (await loadSlotDraft(plan.upNext.letter));
+        if (draft) go(`/workout/${await createFromPlan(draft, 'active')}`);
+      } else {
+        const next = await loadNextWorkout();
+        if (next) go(`/workout/${await createFromPlan(nextWorkoutDraft(next), 'active')}`);
+      }
+    } finally {
+      starting = false;
+    }
   }
 </script>
 
@@ -66,27 +76,18 @@
   {#if view}
     <div class="content-in stack">
       <div class="top">
-        <span class="progress">
-          {view.progress.done < view.progress.total
-            ? t('coach.week.progress', { done: view.progress.done, total: view.progress.total })
-            : tn('coach.week.count', view.progress.done)}
-        </span>
+        {#if progress}
+          <span class="progress">
+            {progress.done < progress.total ? t('coach.week.progress', { done: progress.done, total: progress.total }) : tn('coach.week.count', progress.done)}
+          </span>
+        {/if}
         <button class="chip mode" aria-label={t('week.mode.chip', { mode: t(`week.mode.${mode}`) })} onclick={() => go('/plan-setup')}>
           {t(`week.mode.${mode}`)}<Icon name="chevron" size={14} />
         </button>
       </div>
 
       <div class="card strip-card">
-        <ol class="strip" aria-label={t('week.strip')}>
-          {#each view.strip as day (day.date)}
-            <li class="day" class:trained={day.trained} class:today={day.today} class:ahead={day.ahead} aria-label={dayLabel(day)}>
-              <span class="weekday" aria-hidden="true">{fmtDate(day.date, { weekday: 'short' })}</span>
-              <span class="num" aria-hidden="true">
-                {#if day.trained}<Icon name="check" size={16} />{:else}{fmtDate(day.date, { day: 'numeric' })}{/if}
-              </span>
-            </li>
-          {/each}
-        </ol>
+        <WeekStrip days={view.strip} />
         <!-- Protein and creatine next to the week, never feeding it (docs/plan-nutrition.md, N4). -->
         <WeekNutritionRows dates={view.strip.map((day) => day.date)} today={today.date} />
       </div>
@@ -125,8 +126,14 @@
           </div>
         {/if}
       {/if}
-      {#if active.value === null}
-        <NextWorkoutCard onstart={startDraft} onedit={editDraft} weekLink={false} />
+      {#if active.value === null && nextTitle}
+        <div class="card next">
+          <span class="grow">
+            <span class="muted small">{t('coach.next.title')}</span>
+            <span class="next-title">{nextTitle}</span>
+          </span>
+          <button class="btn btn-primary" disabled={starting} onclick={startNext}><Icon name="play" size={18} />{t('common.start')}</button>
+        </div>
       {/if}
       {#if mode === 'history' && view.ahead.length}
         <p class="muted small note">{t('week.then', { types: view.ahead.map((type) => typeTitle(type.groups, type.partners)).join(' → ') })}</p>
@@ -214,54 +221,20 @@
   .strip-card {
     padding: 10px 8px;
   }
-  .strip {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 4px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
+  .next {
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
-  .day {
+  .next .grow {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
   }
-  .weekday {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--muted);
-    text-transform: capitalize;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 100%;
-  }
-  .num {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-  }
-  .ahead .num {
-    color: var(--muted);
-  }
-  .trained .num {
-    background: var(--accent);
-    color: var(--on-tone);
-  }
-  .today .num {
-    box-shadow: inset 0 0 0 2px var(--accent);
-  }
-  .today .weekday {
-    color: var(--accent);
-  }
-  .today.trained .num {
-    box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+  .next-title {
+    font-family: var(--font-display);
+    font-size: 17px;
+    font-weight: 800;
+    overflow-wrap: anywhere;
   }
   .resume {
     display: flex;

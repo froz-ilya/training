@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PLAN } from '../settings.svelte';
 import type { PlanSettings } from '../types';
 import type { PlannedWeek, PlanOption, PlanSlot } from './planner';
-import { canStart, coverBars, fitLevers, optionNeeds, isEmptyWeek, isLocked, nextSlot, slotCount, slotSets, toggleLock } from './planView';
+import { canStart, coverBars, fitLevers, optionNeeds, isEmptyWeek, isLocked, nextSlot, slotCount, slotSets, toggleLock, upNextSlot } from './planView';
 import type { SlotState, WeekState } from './weekPlan';
 
 // Invented options and plans: only the fields these functions read matter.
@@ -139,6 +139,14 @@ describe('locks and slots', () => {
     expect(nextSlot(s)?.letter).toBe('B');
     expect(nextSlot(state(['done'], undefined))).toBeUndefined();
     expect(s.slots.map(canStart)).toEqual([false, true, true, false]);
+  });
+
+  it('offers the next slot, or the first other one with something to do when the next is empty', () => {
+    const state = (slots: SlotState[], next?: string): WeekState => ({ week: '2026-03-02', option: 0, slots, next, extra: [], daysLeft: 3, short: [] });
+    const full = (letter: string, status: SlotState['status']): SlotState => ({ ...slot(letter, [item('x')]), status });
+    expect(upNextSlot(state([full('A', 'done'), full('B', 'next'), full('C', 'open')], 'B'))?.letter).toBe('B');
+    expect(upNextSlot(state([full('A', 'done'), { ...slot('B'), status: 'next' }, full('C', 'closed'), full('D', 'open')], 'B'))?.letter).toBe('D');
+    expect(upNextSlot(state([full('A', 'done'), full('B', 'missed')]))).toBeUndefined();
   });
 });
 

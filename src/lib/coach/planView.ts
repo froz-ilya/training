@@ -133,3 +133,9 @@ export function nextSlot(state: WeekState): SlotState | undefined {
 
 /** A slot that can still be started: not done, missed or closed. */
 export const canStart = (slot: SlotState) => slot.status === 'next' || slot.status === 'open';
+
+/** The slot the next-workout card offers: the week's next one, unless it has nothing left to do; then the first other slot that has. */
+export function upNextSlot(state: WeekState): SlotState | undefined {
+  const upNext = nextSlot(state);
+  return upNext?.items.length ? upNext : state.slots.find((slot) => canStart(slot) && slot.items.length);
+}

@@ -38,10 +38,10 @@ import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPl
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
 import { lastWeekCarry, planMinutesPerSet, planWeek, pointsRoomFor, rankForSlot, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek, type PlannerInput, type ReplaceFit } from './planner';
 import { firstTimeStart } from './firstTime';
-import { canStart, isEmptyWeek, nextSlot, slotCount, slotSets } from './planView';
+import { canStart, isEmptyWeek, slotCount, slotSets, upNextSlot } from './planView';
 import { sometimesState } from './sometimes';
 import { weekState, type DoneWorkout, type SlotState, type WeekState } from './weekPlan';
-import { regionWeek, weekStrip, type RegionWeekRow, type StripDay } from './week';
+import { regionWeek, weekGlance, weekStrip, type RegionWeekRow, type StripDay, type WeekGlance } from './week';
 import {
   choseFewer,
   derivedSets,
@@ -1347,12 +1347,14 @@ export interface WeekView {
   progress: WeekProgress;
   /** Sets this week per region against its range; ignored regions left out. */
   regions: RegionWeekRow[];
+  /** The rotation's next type (History mode's next workout); none with nothing to plan. */
+  next?: TypeName;
   /** The types the rotation expects after the next workout, before next Monday. */
   ahead: TypeName[];
 }
 
-export async function loadWeek(): Promise<WeekView> {
-  const today = toISODate();
+/** What the week's sets per region read from: the finished history, without running the rotation. */
+async function weekRegions(today: string) {
   const [{ sets, workouts }, stored, exercises, training, notes] = await Promise.all([
     finishedSets(),
     readStored(),
@@ -1360,19 +1362,42 @@ export async function loadWeek(): Promise<WeekView> {
     loadTraining(),
     db.exerciseNotes.toArray(),
   ]);
-  const dates = [...workouts.values()].map((w) => w.date);
   const rotation = toRotation(sets, workouts);
   const limits = limitsToday(stored, exercises, today, sets, notes);
+  const regions = regionWeek(weekSets(rotation, exercises, today), settings.regionGoals, limits.regions);
+  return { sets, workouts, stored, exercises, training, rotation, limits, regions, dates: [...workouts.values()].map((w) => w.date) };
+}
+
+export async function loadWeek(): Promise<WeekView> {
+  const today = toISODate();
+  const { sets, workouts, stored, exercises, training, rotation, limits, regions, dates } = await weekRegions(today);
   const gear = gearAt(stored, exercises, sets, workouts, today);
   const coach = coachGoals(settings.planMode, settings.regionGoals);
   const plan = planNextType(rotation, exercises, { today, perWeek: training.perWeek }, {}, coach.goals, notWanted(stored, gear), sometimesIds(stored.settings), limits, gear.maybe, coach.picks);
-  const ahead = (plan?.aheadThisWeek ?? []).map((key): TypeName => ({ key, groups: typeGroups(key), partners: plan!.partners[key] ?? [] }));
+  const typeName = (key: string): TypeName => ({ key, groups: typeGroups(key), partners: plan!.partners[key] ?? [] });
   return {
     strip: weekStrip(today, dates),
     progress: weekProgress(dates, today, training.perWeek),
-    regions: regionWeek(weekSets(rotation, exercises, today), settings.regionGoals, limits.regions),
-    ahead,
+    regions,
+    ...(plan && { next: typeName(plan.key) }),
+    ahead: (plan?.aheadThisWeek ?? []).map(typeName),
   };
+}
+
+/**
+ * Today's week strip, without running the rotation. Plan mode reads the week's plan; `plan` is the
+ * one the next-workout card already loaded (`PlanNext.glance`), so the plan isn't built twice.
+ */
+export async function loadWeekStrip(plan?: WeekGlance): Promise<WeekGlance> {
+  if (plan) return plan;
+  const today = toISODate();
+  const week = settings.planMode === 'plan' ? await loadWeekPlan() : null;
+  if (week) {
+    const done = await db.workouts.where('date').aboveOrEqual(weekStart(today)).filter((w) => w.status === 'done').toArray();
+    return weekGlance(today, done.map((w) => w.date), { plan: week.state });
+  }
+  const { training, regions, dates } = await weekRegions(today);
+  return weekGlance(today, dates, { perWeek: training.perWeek, regions });
 }
 
 /** What the week's plan shows in Plan mode (phase 5). Nothing in it is stored but the user's choices. */
@@ -1387,6 +1412,8 @@ export interface WeekPlanView {
   reps: Map<string, RepRange>;
   /** The usual workout's difficulty points the week was planned with (`usualPoints()`). */
   usualPoints: number;
+  /** The slot the next-workout card offers (`upNextSlot()`), named as its «Или» chips are; none when there's nothing to start. */
+  upNext?: { letter: string; core: boolean; groups: MuscleGroup[] };
 }
 
 /**
@@ -1490,7 +1517,8 @@ export async function loadWeekPlan(): Promise<WeekPlanView | null> {
     const exercise = exercises.get(item.exerciseId);
     if (exercise && !reps.has(exercise.id)) reps.set(exercise.id, repRange(exercise, stored.settings.get(exercise.id), sessions.get(exercise.id)));
   }
-  return { planned, state, choices, reps, usualPoints: points };
+  const upNext = upNextSlot(state);
+  return { planned, state, choices, reps, usualPoints: points, ...(upNext && { upNext: { letter: upNext.letter, core: upNext.core, groups: slotGroups(upNext.items, exercises) } }) };
 }
 
 /** One exercise of a slot as it would start now: the plan's item with the coach's sets. */
@@ -1612,6 +1640,8 @@ export interface PlanNext {
   empty: boolean;
   /** This week's workouts against the plan's core slots. */
   week: WeekProgress;
+  /** The week at a glance, for Today's week strip (`loadWeekStrip()`). */
+  glance: WeekGlance;
   /** Every exercise, for the exercises a reason names (a swap's or a headroom pick's original). */
   known: ReadonlyMap<string, Exercise>;
   /** Work that wasn't the plan's rebuilt the rest of the week (`WeekState.replanned`). */
@@ -1621,7 +1651,7 @@ export interface PlanNext {
 }
 
 /**
- * The next workout in Plan mode: the week's next slot (`nextSlot()`), or the open one `letter` the
+ * The next workout in Plan mode: the week's next slot (`upNextSlot()`), or the open one `letter` the
  * user tapped. Its items carry the planner's reasons. Null in History mode, whose card is the
  * rotation's (`loadNextWorkout()`).
  */
@@ -1631,21 +1661,20 @@ export async function loadPlanNext(letter?: string): Promise<PlanNext | null> {
   const [exercises, { workouts }] = await Promise.all([exerciseMap(), finishedSets()]);
   const today = toISODate();
   const { state } = plan;
-  const core = state.slots.filter((slot) => slot.core).length;
-  const week = weekProgress([...workouts.values()].map((w) => w.date), today, core);
+  const glance = weekGlance(today, [...workouts.values()].map((w) => w.date), { plan: state });
+  const week = glance.progress;
   const empty = isEmptyWeek(plan.planned);
   const startable = state.slots.filter((slot) => canStart(slot) && slot.items.length);
-  const upNext = nextSlot(state);
-  // The week's next slot, unless it has nothing left to do: then the first other slot that has.
-  const chosen = (letter !== undefined ? startable.find((slot) => slot.letter === letter) : undefined) ?? (upNext?.items.length ? upNext : startable[0]);
+  const chosen = (letter !== undefined ? startable.find((slot) => slot.letter === letter) : undefined) ?? upNextSlot(state);
   const replanned = !!state.replanned;
   const short = replanned ? state.short.map((s) => s.region) : [];
-  if (!chosen || empty) return { empty, week, known: exercises, replanned, short };
+  if (!chosen || empty) return { empty, week, glance, known: exercises, replanned, short };
   const list = await slotExercises(chosen);
   const named = (id: string) => exercises.get(id);
   return {
     empty,
     week,
+    glance,
     known: exercises,
     replanned,
     short,

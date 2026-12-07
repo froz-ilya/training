@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { regionWeek, weekStrip } from './week';
+import { regionWeek, weekGlance, weekStrip } from './week';
+import type { SlotState, WeekState } from './weekPlan';
 
 describe('weekStrip', () => {
   it('runs Monday to Sunday of today’s week, with the days trained and today', () => {
@@ -58,5 +59,43 @@ describe('regionWeek', () => {
 
   it('uses Maintain’s lower range', () => {
     expect(regionWeek(new Map([['lats', 3]]), { lats: 'maintain' }, new Set()).find((r) => r.region === 'lats')).toMatchObject({ range: { low: 3, high: 10 }, state: 'within' });
+  });
+});
+
+describe('weekGlance', () => {
+  // A Wednesday; invented workouts. Two on Monday count as two, as the next-workout card counts them.
+  const today = '2026-03-04';
+  const dates = ['2026-03-01', '2026-03-02', '2026-03-02', '2026-03-04'];
+  const slot = (letter: string, status: SlotState['status'], core = true) => ({ letter, core, status }) as SlotState;
+
+  it('counts Plan mode against the core slots and leaves closed slots out', () => {
+    const plan: Pick<WeekState, 'slots' | 'short'> = {
+      slots: [slot('A', 'done'), slot('B', 'done'), slot('C', 'next'), slot('D', 'missed'), slot('E', 'open', false), slot('F', 'closed', false)],
+      short: [{ region: 'biceps', sets: 3 }, { region: 'calves', sets: 2, lastWeek: true }],
+    };
+    const glance = weekGlance(today, dates, { plan });
+    expect(glance.progress).toMatchObject({ done: 3, total: 4 });
+    expect(glance.slots).toEqual([
+      { letter: 'A', core: true, status: 'done' },
+      { letter: 'B', core: true, status: 'done' },
+      { letter: 'C', core: true, status: 'next' },
+      { letter: 'D', core: true, status: 'missed' },
+      { letter: 'E', core: false, status: 'open' },
+    ]);
+    expect(glance.short).toEqual(['biceps', 'calves']);
+    expect(glance.strip.filter((d) => d.trained).map((d) => d.date)).toEqual(['2026-03-02', '2026-03-04']);
+  });
+
+  it('counts History mode against the usual week and names only Focus regions that are short', () => {
+    const regions = regionWeek(new Map([['chest', 4], ['biceps', 12], ['triceps', 0]]), { chest: 'focus', biceps: 'focus', calves: 'focus' }, new Set(['calves']));
+    const glance = weekGlance(today, dates, { perWeek: 4, regions });
+    expect(glance.progress).toMatchObject({ done: 3, total: 4 });
+    expect(glance.slots).toEqual([]);
+    // Triceps is short but not a Focus goal; calves is paused, so never short.
+    expect(glance.short).toEqual(['chest']);
+  });
+
+  it('reads an empty plan week as a plain count', () => {
+    expect(weekGlance(today, [], { plan: { slots: [], short: [] } }).progress).toMatchObject({ done: 0, total: 0 });
   });
 });

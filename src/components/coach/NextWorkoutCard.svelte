@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import type { NextWorkout } from '../../lib/coach/data';
   import type { SetPlan } from '../../lib/coach/suggest';
   import type { BodyRegion, Exercise, Joint } from '../../lib/types';
 
@@ -8,11 +9,30 @@
     /** Plan mode: the week plan's slot it comes from, stored on the workout. */
     slot?: string;
   }
+
+  /**
+   * An exercise lives in a workout through its sets, so one with no history starts with empty sets:
+   * as many as worked out from the week (`startSets`, src/lib/coach/volume.ts), else one. A family
+   * sibling's numbers fill them in when one fits (`first`).
+   */
+  const FIRST_SET: SetPlan = { kind: 'work', weightKg: 0, reps: 0 };
+
+  /** History mode's next workout as it starts: what the card's Start creates. */
+  export function nextWorkoutDraft(plan: NextWorkout): WorkoutDraft {
+    return {
+      exercises: plan.exercises.map((e) => ({
+        exerciseId: e.exercise.id,
+        sets: e.sets.length ? e.sets : (e.first ?? Array.from({ length: e.startSets ?? 1 }, () => FIRST_SET)),
+        ...(e.machineId && { machineId: e.machineId }),
+      })),
+    };
+  }
 </script>
 
 <script lang="ts">
   import Icon, { type IconName } from '../Icon.svelte';
-  import { loadAllowOffers, loadNextWorkout, loadPlanNext, loadSkippedRotation, type AllowOffer, type NextSlot, type NextWorkout, type PlanNext, type TypeName } from '../../lib/coach/data';
+  import { loadAllowOffers, loadNextWorkout, loadPlanNext, loadSkippedRotation, type AllowOffer, type NextSlot, type PlanNext, type TypeName } from '../../lib/coach/data';
+  import type { WeekGlance } from '../../lib/coach/week';
   import { heldText, reasonText, regionList } from '../../lib/coach/planText';
   import { settings } from '../../lib/settings.svelte';
   import type { NextPick } from '../../lib/coach/next';
@@ -29,14 +49,15 @@
   /**
    * The workout the user's rotation points to; in Plan mode, the week plan's next slot, with the
    * other open slots to switch to and each exercise's reason from the planner. `onstart` starts it as it is; `onedit`, when given,
-   * opens the same draft for changes first. Shows nothing for someone with no history. The week line
-   * opens the Week screen, unless `weekLink` is false (on that screen itself).
+   * opens the same draft for changes first. Shows nothing for someone with no history. Where the week
+   * stands is Today's week strip; in Plan mode `onglance` hands it the week the card loaded, null in
+   * History mode, so the plan isn't built twice.
    */
   let {
     onstart,
     onedit,
-    weekLink = true,
-  }: { onstart: (draft: WorkoutDraft) => void; onedit?: (draft: WorkoutDraft) => void; weekLink?: boolean } = $props();
+    onglance,
+  }: { onstart: (draft: WorkoutDraft) => void; onedit?: (draft: WorkoutDraft) => void; onglance?: (glance: WeekGlance | null) => void } = $props();
 
   let next = $state<NextWorkout | null>(null);
   /** With nothing planned: the types a limitation skips, all of them, to pick one by hand. */
@@ -73,6 +94,7 @@
       const [paused, allow] = await Promise.all([plan || ahead ? [] : loadSkippedRotation(), loadAllowOffers()]);
       if (stale) return;
       planNext = ahead;
+      onglance?.(ahead?.glance ?? null);
       next = plan;
       allPaused = paused;
       offers = allow;
@@ -92,23 +114,6 @@
   }
 
   const workSets = (sets: SetPlan[]) => sets.filter((set) => set.kind === 'work').length;
-
-  /**
-   * An exercise lives in a workout through its sets, so one with no history starts with empty sets:
-   * as many as worked out from the week (`startSets`, src/lib/coach/volume.ts), else one. A family
-   * sibling's numbers fill them in when one fits (`first`).
-   */
-  const FIRST_SET: SetPlan = { kind: 'work', weightKg: 0, reps: 0 };
-
-  function draft(plan: NextWorkout): WorkoutDraft {
-    return {
-      exercises: plan.exercises.map((e) => ({
-        exerciseId: e.exercise.id,
-        sets: e.sets.length ? e.sets : (e.first ?? Array.from({ length: e.startSets ?? 1 }, () => FIRST_SET)),
-        ...(e.machineId && { machineId: e.machineId }),
-      })),
-    };
-  }
 
   const TYPE_REASON_KEYS = {
     usual: 'coach.next.type.usual',
@@ -251,17 +256,11 @@
 {#if planNext?.slot}
   {@const slot = planNext.slot}
   {@const careful = carefulLines(slot.exercises)}
-  {@const weekLine = planNext.week.done < planNext.week.total ? t('coach.week.progress', { done: planNext.week.done, total: planNext.week.total }) : tn('coach.week.count', planNext.week.done)}
   <section class="card next">
     <div class="plan">
       <div class="head">
         <span class="muted small">{t(slot.core ? 'coach.next.slot' : 'coach.next.slotReserve', { letter: slot.letter })}</span>
         {#if slot.groups.length}<h2>{typeTitle(slot.groups, [])}</h2>{/if}
-        {#if weekLink}
-          <a class="muted small week week-link" href="#/week" aria-label={`${weekLine}. ${t('week.open')}`}>{weekLine}<Icon name="chevron" size={14} /></a>
-        {:else}
-          <span class="muted small week">{weekLine}</span>
-        {/if}
       </div>
       <ul class="exercises">
         {#each slot.exercises as item (item.exercise.id)}
@@ -340,17 +339,11 @@
   {@const moved = movedLines(plan.moved)}
   {@const notes = plan.sometimes || plan.leftOut.length || plan.added.length || plan.focus.length || plan.extraSets.length || plan.focusHeld || plan.standIns.length || plan.skippedTypes.length || plan.lightDay || moved.length || offers.length || careful.length || limited.length || plan.pairing.length}
   {@const switches = [plan.otherTypes, plan.otherVariants].filter((options) => options.length).length}
-  {@const weekLine = plan.week.done < plan.week.total ? t('coach.week.progress', { done: plan.week.done, total: plan.week.total }) : tn('coach.week.count', plan.week.done)}
   <section class="card next">
     <div class="plan">
       <div class="head">
         <span class="muted small">{t('coach.next.title')}</span>
         {#if plan.groups.length}<h2>{typeTitle(plan.groups, plan.partners)}</h2>{/if}
-        {#if weekLink}
-          <a class="muted small week week-link" href="#/week" aria-label={`${weekLine}. ${t('week.open')}`}>{weekLine}<Icon name="chevron" size={14} /></a>
-        {:else}
-          <span class="muted small week">{weekLine}</span>
-        {/if}
       </div>
       <ul class="exercises">
         {#each plan.exercises as item (item.exercise.id)}
@@ -366,9 +359,9 @@
         {/each}
       </ul>
       <div class="actions">
-        <button class="btn btn-primary" disabled={switching} onclick={() => onstart(draft(plan))}><Icon name="play" size={18} />{t('common.start')}</button>
+        <button class="btn btn-primary" disabled={switching} onclick={() => onstart(nextWorkoutDraft(plan))}><Icon name="play" size={18} />{t('common.start')}</button>
         {#if onedit}
-          <button class="btn" disabled={switching} onclick={() => onedit?.(draft(plan))}>{t('coach.next.edit')}</button>
+          <button class="btn" disabled={switching} onclick={() => onedit?.(nextWorkoutDraft(plan))}>{t('coach.next.edit')}</button>
         {/if}
       </div>
     </div>
@@ -497,19 +490,6 @@
     font-weight: 900;
     line-height: 30px;
     overflow-wrap: anywhere;
-  }
-  .week {
-    margin-left: auto;
-  }
-  /* A tap target as tall as a row, without making the head any taller. */
-  .week-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    min-height: 44px;
-    margin-block: -12px;
-    color: var(--muted);
-    text-decoration: none;
   }
   .exercises {
     list-style: none;

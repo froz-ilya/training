@@ -178,12 +178,16 @@ migration that is tested.
   `settings.customTags`. A session with an off-day tag doesn't count against an exercise, but a new
   best in it still counts, and `pain` blocks an increase at the next session.
 - Modes (`settings.planMode`, src/lib/coach/mode.ts): derived silently from Focus goals, shown only as
-  the chip on the Week screen (`/week`, reached from the next-workout card's week line), which opens
-  Plan setup (`/plan-setup`). History mode freezes Focus through `coachGoals()`: no new exercises, a set
+  the chip on the Week screen (`/week`, reached from Today's week strip), which opens
+  Plan setup (`/plan-setup`). Today's week strip (`loadWeekStrip()`, `weekGlance()` in
+  src/lib/coach/week.ts) shows the days, the count the card goes by (Plan mode: core slots), the slots
+  in Plan mode and one line of what's short; in Plan mode it takes the card's `PlanNext.glance`, never
+  building the plan twice. Week shares the days row (WeekStrip.svelte) and names the next workout in one
+  row with Start; the full card is Today's only. History mode freezes Focus through `coachGoals()`: no new exercises, a set
   more only for small muscles (`SMALL`); the Progress goal picker says so for any other Focus muscle and
   offers the switch. Plan mode (`MODE_GATING.plan` on) takes the next workout from the week plan
-  (src/lib/coach/planner.ts, weekPlan.ts): `loadPlanNext()` gives Today's card and the Week screen the
-  next slot, one Start, the other open slots as «Или: …», each exercise with the planner's reason.
+  (src/lib/coach/planner.ts, weekPlan.ts): `loadPlanNext()` gives Today's card the
+  next slot (`upNextSlot()`), one Start, the other open slots as «Или: …», each exercise with the planner's reason.
   Focus doesn't run there (no picks, no set more); the planner fills the goals, and limitations, caps,
   gear, families, set counts and pairing apply inside it. The goal picker's hints, Week's short lines
   (`WeekState.short`) and the card follow the plan in that mode, never Focus's text.

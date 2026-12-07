@@ -14,8 +14,6 @@ export const en = {
   'workout.importHistory': 'Import history',
   'workout.repeat': 'Repeat',
   'workout.repeatNamed': 'Repeat {name}',
-  'workout.thisWeek.one': '{n} workout in the last 7 days',
-  'workout.thisWeek.other': '{n} workouts in the last 7 days',
 
   'workout.addExercise': 'Add exercise',
   'workout.addSet': 'Add set',
@@ -144,8 +142,6 @@ export const de: Translation<typeof en> = {
   'workout.importHistory': 'Verlauf importieren',
   'workout.repeat': 'Wiederholen',
   'workout.repeatNamed': '{name} wiederholen',
-  'workout.thisWeek.one': '{n} Training in den letzten 7 Tagen',
-  'workout.thisWeek.other': '{n} Trainings in den letzten 7 Tagen',
 
   'workout.addExercise': 'Übung hinzufügen',
   'workout.addSet': 'Satz hinzufügen',
@@ -274,10 +270,6 @@ export const ru: RuTranslation<typeof en> = {
   'workout.importHistory': 'Импортировать историю',
   'workout.repeat': 'Повторить',
   'workout.repeatNamed': 'Повторить: {name}',
-  'workout.thisWeek.one': '{n} тренировка за последние 7 дней',
-  'workout.thisWeek.few': '{n} тренировки за последние 7 дней',
-  'workout.thisWeek.many': '{n} тренировок за последние 7 дней',
-  'workout.thisWeek.other': '{n} тренировки за последние 7 дней',
 
   'workout.addExercise': 'Добавить упражнение',
   'workout.addSet': 'Добавить подход',

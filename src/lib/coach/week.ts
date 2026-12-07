@@ -3,9 +3,11 @@ import { fromISODate, toISODate } from '../dates';
 import type { BodyRegion, RegionGoal } from '../types';
 import { regionRange, type SetRange } from './balance';
 import type { RegionSets } from './focus';
+import { weekProgress, type WeekProgress } from './frequency';
 import { weekStart } from './summary';
+import type { SlotStatus, WeekState } from './weekPlan';
 
-/** What the Week screen (src/routes/Week.svelte) reads: nothing in it is stored. */
+/** What the Week screen (src/routes/Week.svelte) and Today's week strip read: nothing in it is stored. */
 
 const DAYS_IN_WEEK = 7;
 
@@ -66,4 +68,41 @@ export function regionWeek(week: RegionSets, goals: Partial<Record<BodyRegion, R
   });
   const rank = (row: RegionWeekRow) => (row.goal === 'focus' ? 0 : 1);
   return rows.sort((a, b) => rank(a) - rank(b));
+}
+
+/** A week-plan slot as Today's week strip shows it: done, next, still to do, or no day left. */
+export interface GlanceSlot {
+  letter: string;
+  core: boolean;
+  status: Exclude<SlotStatus, 'closed'>;
+}
+
+/** Today's week strip: the days, the count the next-workout card goes by, and what's short. */
+export interface WeekGlance {
+  strip: StripDay[];
+  progress: WeekProgress;
+  /** Plan mode: the week's slots in order, closed ones left out (not needed). Empty in History mode. */
+  slots: GlanceSlot[];
+  /** Plan mode: what the week stays short of (`WeekState.short`); History mode: Focus regions short so far. */
+  short: BodyRegion[];
+}
+
+/**
+ * The week at a glance. Plan mode (`plan` given) counts against the plan's core slots, as the
+ * next-workout card does; History mode against the user's usual workouts a week, with the Focus
+ * regions `regions` (regionWeek()) reads short.
+ */
+export function weekGlance(
+  today: string,
+  trainedDates: string[],
+  from: { plan: Pick<WeekState, 'slots' | 'short'> } | { perWeek: number; regions: readonly RegionWeekRow[] },
+): WeekGlance {
+  const strip = weekStrip(today, trainedDates);
+  if ('plan' in from) {
+    const slots = from.plan.slots.flatMap((slot): GlanceSlot[] => (slot.status === 'closed' ? [] : [{ letter: slot.letter, core: slot.core, status: slot.status }]));
+    const core = from.plan.slots.filter((slot) => slot.core).length;
+    return { strip, progress: weekProgress(trainedDates, today, core), slots, short: from.plan.short.map((s) => s.region) };
+  }
+  const short = from.regions.filter((row) => row.goal === 'focus' && row.state === 'short').map((row) => row.region);
+  return { strip, progress: weekProgress(trainedDates, today, from.perWeek), slots: [], short };
 }

@@ -167,7 +167,7 @@ migration that is tested.
   rounded down to a step (`weightAtReps()`; none lighter to load keeps the reps), and above it they come
   down to its high. Bodyweight reps with nothing added and timed work keep the plain cut. After a break
   the weight climbs a step a session back to the old numbers, held to the range the same way, then
-  normal progression takes over. A first time from a sibling keeps reps within the range the same way.
+  normal progression takes over; the set-count signals (`settledSessions()`) read from that same target. A first time from a sibling keeps reps within the range the same way.
 - Body weight: `bodyWeights` holds one weigh-in a day (src/lib/bodyWeight.ts). An exercise's chart and
   records read each session at that day's weight. Status, suggestions, new bests and the logger's marks
   hold every session at the latest weight, kept in `settings.bodyWeightKg`, so a swing on the scales

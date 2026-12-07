@@ -3,7 +3,7 @@ import type { ExerciseSettings, Load, StallRecord } from '../types';
 import type { SetRange } from './balance';
 import { MAX_WORK_SETS } from './plateau';
 import { doneWork, leadSet, type Session } from './strength';
-import { FIRST_TIME_SETS, settledSessions, usualWorkSets } from './suggest';
+import { FIRST_TIME_SETS, settledSessions, usualWorkSets, type ClimbRange } from './suggest';
 
 export { FIRST_TIME_SETS };
 
@@ -93,6 +93,8 @@ export interface SignalInput {
   /** The latest set-count choice: the reading starts again after it. */
   since?: string;
   expectedGapDays?: number;
+  /** The rep range a climb back after a break is held to (`climbRange()`), as the suggestions hold it. */
+  climb?: ClimbRange;
 }
 
 export interface Signals {
@@ -121,8 +123,8 @@ export function looksEasy(session: Session): boolean {
 }
 
 /** The comparable sessions the signals read: settled after a break, after the latest choice, no off days or pain. */
-export function signalSessions({ sessions, today, offDay, since, expectedGapDays }: SignalInput): Session[] {
-  const settled = settledSessions(sessions, today, expectedGapDays).filter((s) => (since === undefined || s.date > since) && doneWork(s).length);
+export function signalSessions({ sessions, today, offDay, since, expectedGapDays, climb }: SignalInput): Session[] {
+  const settled = settledSessions(sessions, today, expectedGapDays, climb).filter((s) => (since === undefined || s.date > since) && doneWork(s).length);
   const latest = settled[settled.length - 1];
   // An off day or pain in the latest session says nothing about the count, and the latest has to be in.
   if (!latest || offDay(latest) || latest.pain) return [];

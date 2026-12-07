@@ -34,7 +34,7 @@ import { doneAt, gearFromHistory, gymGear, ruledOut, workoutsAt, type GymGear } 
 import { GEAR_IDS, gearOf, type GearId } from '../catalog/gear';
 import { gymOf } from '../gyms';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type RepRange, type Session, type SessionSet, type StrengthPoint } from './strength';
-import { BREAK_MIN_DAYS, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
+import { BREAK_MIN_DAYS, climbRange, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
 import { lastWeekCarry, planMinutesPerSet, planWeek, pointsRoomFor, rankForSlot, usualPoints, type HeldWhy, type PlanItem, type PlannedWeek, type PlannerInput, type ReplaceFit } from './planner';
 import { firstTimeStart } from './firstTime';
@@ -371,6 +371,7 @@ function volumeView(
     failureUser: training.failureUser,
     since: latestSetChoice(records)?.date,
     expectedGapDays: training.expectedGapDays,
+    climb: climbRange(exercise, compared, setting, settings.bodyWeightKg),
   });
   const place = skewed ? undefined : placeOf(exercise, training.load);
   // A choice since the latest session already answered the stall.

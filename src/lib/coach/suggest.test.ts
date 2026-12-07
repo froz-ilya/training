@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { setUiLang } from '../i18n.svelte';
 import type { Exercise, ExerciseSettings } from '../types';
 import type { Session } from './strength';
-import { suggestSets } from './suggest';
+import { climbRange, settledSessions, suggestSets } from './suggest';
 import { reasonText } from './text';
 
 // Invented exercises and numbers.
@@ -107,5 +107,25 @@ describe('a break keeps the reps within the range', () => {
     expect(s.weightKg).toBe(60);
     expect(s.reps).toBe(10);
     expect(s.params.before).toEqual({ weightKg: 62.5, reps: 10 });
+  });
+});
+
+describe('the climb back settles at the in-range target', () => {
+  // Invented: 62.5 × 4 before a break, at 8–12 reps, is about 55 × 8.
+  const back = [session('2032-05-28', [50, 8]), session('2032-06-04', [52.5, 8]), session('2032-06-11', [55, 8]), session('2032-06-18', [55, 9])];
+
+  it('reads the sessions from the one that reaches the in-range target, as the suggestions do', () => {
+    const history = [...weekly([62.5, 4]), ...back];
+    const range = climbRange(curl, history, setting);
+    expect(settledSessions(history, '2032-06-25', 0, range).map((s) => s.date)).toEqual(['2032-06-11', '2032-06-18']);
+    // The suggestions have stopped climbing there too.
+    expect(suggestSets(curl, history.slice(0, -1), { today: '2032-06-18', setting })!.reason).toBe('moreReps');
+    // Without the range it still waits for the old 62.5 kg.
+    expect(settledSessions(history, '2032-06-25')).toEqual([]);
+  });
+
+  it('still waits for the old weight when the old reps were within the range', () => {
+    const history = [...weekly([62.5, 10]), session('2032-05-28', [57.5, 10]), session('2032-06-04', [60, 10]), session('2032-06-11', [62.5, 10])];
+    expect(settledSessions(history, '2032-06-18', 0, climbRange(curl, history, setting)).map((s) => s.date)).toEqual(['2032-06-11']);
   });
 });

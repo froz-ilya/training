@@ -292,6 +292,9 @@
               {#if planNext.short.length}
                 {@render note('target', t('planner.replannedShort', { regions: regionList(planNext.short) }))}
               {/if}
+              {#if planNext.shortLastWeek.length}
+                {@render note('target', t('planner.replannedShortLastWeek', { regions: regionList(planNext.shortLastWeek) }))}
+              {/if}
             {/if}
             {#each slot.held as held (held.exercise.id)}
               {@render note('minus', t('coach.next.slot.held', { name: nameOf(held.exercise), why: heldText(held.why) }))}
@@ -322,6 +325,9 @@
       <p class="paused-text">{planNext.empty ? t('freq.empty.title') : t('coach.next.slot.weekDone')}</p>
       {#if planNext.short.length}
         <p class="muted small">{t('planner.replannedShort', { regions: regionList(planNext.short) })}</p>
+      {/if}
+      {#if planNext.shortLastWeek.length}
+        <p class="muted small">{t('planner.replannedShortLastWeek', { regions: regionList(planNext.shortLastWeek) })}</p>
       {/if}
     </div>
     <div class="tray inline">

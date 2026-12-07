@@ -42,13 +42,21 @@
   /**
    * Regions short this week. History mode: Focus regions, which Focus no longer fills. Plan mode: what
    * the week stays short of after what's done and the workouts still planned (weekState()), so a
-   * line never promises work the plan doesn't have.
+   * line never promises work the plan doesn't have. `short` is this week's own part, `carry` what last
+   * week left short (`WeekState.short`'s `carry`), so the range on the region's row and its line agree.
    */
-  const short = $derived<{ region: BodyRegion; short: number }[]>(
+  const short = $derived<{ region: BodyRegion; short: number; carry: number }[]>(
     mode === 'history'
-      ? (view?.regions ?? []).filter((row) => row.goal === 'focus' && row.state === 'short')
-      : (plan?.state.short ?? []).map((s) => ({ region: s.region, short: Math.max(1, Math.round(s.sets)) })),
+      ? (view?.regions ?? []).filter((row) => row.goal === 'focus' && row.state === 'short').map((row) => ({ region: row.region, short: row.short, carry: 0 }))
+      : (plan?.state.short ?? []).map((s) => ({ region: s.region, short: Math.max(0, Math.round(s.sets) - (s.carry ?? 0)), carry: s.carry ?? 0 })),
   );
+  /** One full sentence per region: this week's own, own plus last week's, or last week's alone. */
+  function shortLine(row: { region: BodyRegion; short: number; carry: number }): string {
+    const region = t(`exercises.region.${row.region}`);
+    if (!row.carry) return tn('week.short', row.short, { region });
+    if (!row.short) return tn('week.short.lastWeek', row.carry, { region });
+    return tn('week.short.withCarry', row.short, { region, carry: fmtNumber(row.carry) });
+  }
 
   let starting = $state(false);
 
@@ -165,7 +173,7 @@
       {#if short.length}
         <ul class="short">
           {#each short as row (row.region)}
-            <li class="small">{tn('week.short', row.short, { region: t(`exercises.region.${row.region}`) })}</li>
+            <li class="small">{shortLine(row)}</li>
           {/each}
         </ul>
         <p class="muted small note">{t(mode === 'history' ? 'week.short.hint' : plan?.state.short.every((s) => s.lastWeek) ? 'week.short.lastWeekHint' : 'week.short.planHint')}</p>

@@ -13,7 +13,7 @@
   import { normalizePlan, saveSettings, settings } from '../lib/settings.svelte';
   import { showToast } from '../lib/ui/dialogs.svelte';
   import type { PlanItem } from '../lib/coach/planner';
-  import type { SlotState } from '../lib/coach/weekPlan';
+  import { carriedRegions, splitShort, type SlotState } from '../lib/coach/weekPlan';
   import type { Exercise, PlanEdit, PlanLock } from '../lib/types';
 
   /*
@@ -30,8 +30,13 @@
 
   const option = $derived(view ? view.planned.options[view.state.option] : undefined);
   const empty = $derived(view ? isEmptyWeek(view.planned) : false);
-  /** Regions whose target this week includes what last week left short (`RegionTarget.carry`). */
-  const carried = $derived(view ? view.planned.targets.filter((target) => target.carry && target.need > 0).map((target) => target.region) : []);
+  /**
+   * Regions the plan actually added work for last week's carry (`PlanItem.carried`), never just ones
+   * whose target has a carry: a carry the plan found no room for shows in the short lines instead.
+   */
+  const carried = $derived(view ? carriedRegions(view.state) : []);
+  /** What the week stays short of: of its own target, and only of last week's carry (`splitShort()`). */
+  const shortOf = $derived(view ? splitShort(view.state.short) : { own: [], lastWeek: [] });
   /** Why a reserve closed while the week is still short (`SlotState.closedWhy`). */
   const CLOSED_WHY = { noDay: 'planner.slot.closedNoDay', later: 'planner.slot.closedLater', nothingFits: 'planner.slot.closedNothingFits' } as const;
 
@@ -207,8 +212,11 @@
         {#if view.state.replanned}
           <p class="muted small note">{t('planner.replanned')}</p>
         {/if}
-        {#if view.state.short.length}
-          <p class="muted small note">{t('weekPlan.short', { regions: regionList(view.state.short.map((s) => s.region)) })}</p>
+        {#if shortOf.own.length}
+          <p class="muted small note">{t('weekPlan.short', { regions: regionList(shortOf.own) })}</p>
+        {/if}
+        {#if shortOf.lastWeek.length}
+          <p class="muted small note">{t('weekPlan.shortLastWeek', { regions: regionList(shortOf.lastWeek) })}</p>
         {/if}
         {#if view.state.short.some((s) => s.none)}
           <p class="muted small note">{t('weekPlan.shortNone', { regions: regionList(view.state.short.filter((s) => s.none).map((s) => s.region)) })}</p>

@@ -104,11 +104,13 @@ export interface WeekState {
   /** Days left this week to train on, today included unless a workout was done today. */
   daysLeft: number;
   /**
-   * What the week stays short of, after what's done and what's still to come. `lastWeek`: all of it is
-   * what last week left short (`RegionTarget.carry`). `none`: nothing can be planned for it now
-   * (`noOptionFor()`): the gym, the user's choices or a limitation keep every exercise for it out.
+   * What the week stays short of, after what's done and what's still to come. `carry`: how much of
+   * `sets` is what last week left short (`RegionTarget.carry`); the week's own target is filled first,
+   * so what stays short is the carry's before it's the week's own. `lastWeek`: all of it is the
+   * carry's. `none`: nothing can be planned for it now (`noOptionFor()`): the gym, the user's choices
+   * or a limitation keep every exercise for it out.
    */
-  short: { region: BodyRegion; sets: number; lastWeek?: true; none?: true }[];
+  short: { region: BodyRegion; sets: number; carry?: number; lastWeek?: true; none?: true }[];
   /** Work that wasn't the plan's rebuilt the slots still to do (`replanSlots()`). */
   replanned?: true;
 }
@@ -473,7 +475,8 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
   const carry = new Map(planned.targets.map((t) => [t.region, t.carry ?? 0]));
   const short: WeekState['short'] = BODY_REGIONS.flatMap((region) => {
     const sets = Math.floor(left(region) + 1e-9);
-    return need.get(region)! > 0 && sets >= SHORT_MIN ? [{ region, sets, ...(sets <= carry.get(region)! && { lastWeek: true as const }) }] : [];
+    const carried = Math.min(sets, carry.get(region)!);
+    return need.get(region)! > 0 && sets >= SHORT_MIN ? [{ region, sets, ...(carried > 0 && { carry: carried }), ...(sets <= carried && { lastWeek: true as const }) }] : [];
   }).sort((a, b) => b.sets - a.sets || BODY_REGIONS.indexOf(a.region) - BODY_REGIONS.indexOf(b.region));
   if (short.length && input.replan) {
     const none = new Set(noOptionFor({ ...input.replan, today }));
@@ -482,4 +485,21 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
   // Closed with nothing short: simply not needed this week.
   if (!short.length) for (const slot of slots) delete slot.closedWhy;
   return { week, option, slots, ...(first && { next: first.letter }), extra, daysLeft, short, ...(replanned && { replanned: true as const }) };
+}
+
+/**
+ * What the week stays short of (`WeekState.short`), split so the carry is never passed off as this
+ * week's own: `own` has the regions still short of this week's own target, `lastWeek` the ones short
+ * only of what last week left (`lastWeek`).
+ */
+export function splitShort(short: WeekState['short']): { own: BodyRegion[]; lastWeek: BodyRegion[] } {
+  return { own: short.filter((s) => !s.lastWeek).map((s) => s.region), lastWeek: short.filter((s) => s.lastWeek).map((s) => s.region) };
+}
+
+/**
+ * Regions the plan actually added work for last week's carry (`PlanItem.carried`) in a slot that isn't
+ * closed. A region whose target has a carry the plan found no room for isn't one: it shows as short.
+ */
+export function carriedRegions(state: Pick<WeekState, 'slots'>): BodyRegion[] {
+  return [...new Set(state.slots.flatMap((slot) => (slot.status === 'closed' ? [] : slot.items.flatMap((item) => (item.carried ? [item.carried] : [])))))];
 }

@@ -4,12 +4,12 @@ import { CATALOG } from '../catalog/exercises';
 import { regionsOf } from '../catalog/regions';
 import { stressOn } from '../catalog/joints';
 import { catalogs } from '../i18n/messages';
-import type { Exercise } from '../types';
+import type { BodyRegion, Exercise } from '../types';
 import { NO_GEAR } from './gym';
 import { limitState, NO_LIMITS } from './limits';
 import type { RotationWorkout } from './next';
 import { MAX_SLOT_EXERCISES, noOptionFor, planWeek, POINTS_ROOM, slotCappedPoints, smallIsolation, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
-import { chosenOption, weekState, type DoneWorkout, type WeekPlanInput } from './weekPlan';
+import { carriedRegions, chosenOption, splitShort, weekState, type DoneWorkout, type WeekPlanInput } from './weekPlan';
 
 /** All data here is invented. */
 const exercises = new Map<string, Exercise>(CATALOG.map((e) => [e.id, e]));
@@ -82,6 +82,47 @@ describe('a rare region through the week', () => {
       expect(s.short.map((x) => x.region)).not.toContain('calves');
     }
     expect(seen).toEqual(new Set([true, false]));
+  });
+});
+
+describe('last week’s carry in what stays short', () => {
+  // Invented: last week left chest 3 and calves 2 short.
+  const carry = new Map<BodyRegion, number>([['chest', 3], ['calves', 2]]);
+  const stateFor = (maxMinutes: number) => {
+    const plan = planned({ carry, maxMinutes });
+    return { plan, s: weekState({ today: MONDAY, exercises, planned: plan, workouts: before, minutesPerSet: 3, maxMinutes, usualPoints: 10 }) };
+  };
+
+  it('says how much of each short region is the carry’s, which stays short before the week’s own', () => {
+    const { plan, s } = stateFor(40);
+    for (const entry of s.short) {
+      const target = plan.targets.find((t) => t.region === entry.region)!;
+      expect(entry.carry ?? 0).toBe(Math.min(entry.sets, target.carry ?? 0));
+      expect(!!entry.lastWeek).toBe(entry.carry === entry.sets);
+    }
+    // Short of both: the week's own part and the carry are told apart.
+    const calves = s.short.find((x) => x.region === 'calves')!;
+    expect(calves.carry).toBe(2);
+    expect(calves.sets).toBeGreaterThan(2);
+    // Short only of the carry.
+    expect(s.short.find((x) => x.region === 'chest')).toMatchObject({ carry: 2, sets: 2, lastWeek: true });
+    // No carry, no `carry`.
+    expect(s.short.filter((x) => !carry.has(x.region)).every((x) => x.carry === undefined)).toBe(true);
+    expect(splitShort(s.short).lastWeek).toEqual(['chest']);
+    expect(splitShort(s.short).own).toContain('calves');
+    expect(splitShort(s.short).own).not.toContain('chest');
+  });
+
+  it('names a carried region only when the plan added work for its carry', () => {
+    // Too little time: the targets carry it, but nothing in the plan is for it, so it's only short.
+    const tight = stateFor(40);
+    expect(tight.plan.targets.filter((t) => t.carry).map((t) => t.region).sort()).toEqual(['calves', 'chest']);
+    expect(carriedRegions(tight.s)).toEqual([]);
+    // Room for it: the regions whose carry got planned work.
+    const roomy = stateFor(90);
+    const regions = carriedRegions(roomy.s);
+    expect(regions.length).toBeGreaterThan(0);
+    for (const region of regions) expect(roomy.s.slots.some((slot) => slot.items.some((item) => item.carried === region))).toBe(true);
   });
 });
 

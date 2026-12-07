@@ -5,7 +5,7 @@ import { regionRange, type SetRange } from './balance';
 import type { RegionSets } from './focus';
 import { weekProgress, type WeekProgress } from './frequency';
 import { weekStart } from './summary';
-import type { SlotStatus, WeekState } from './weekPlan';
+import { splitShort, type SlotStatus, type WeekState } from './weekPlan';
 
 /** What the Week screen (src/routes/Week.svelte) and Today's week strip read: nothing in it is stored. */
 
@@ -83,8 +83,13 @@ export interface WeekGlance {
   progress: WeekProgress;
   /** Plan mode: the week's slots in order, closed ones left out (not needed). Empty in History mode. */
   slots: GlanceSlot[];
-  /** Plan mode: what the week stays short of (`WeekState.short`); History mode: Focus regions short so far. */
+  /**
+   * Plan mode: what the week stays short of its own target (`WeekState.short`, `splitShort()`);
+   * History mode: Focus regions short so far.
+   */
   short: BodyRegion[];
+  /** Plan mode: regions short only of what last week left (`lastWeek`), said apart. Empty in History mode. */
+  lastWeek: BodyRegion[];
 }
 
 /**
@@ -101,8 +106,9 @@ export function weekGlance(
   if ('plan' in from) {
     const slots = from.plan.slots.flatMap((slot): GlanceSlot[] => (slot.status === 'closed' ? [] : [{ letter: slot.letter, core: slot.core, status: slot.status }]));
     const core = from.plan.slots.filter((slot) => slot.core).length;
-    return { strip, progress: weekProgress(trainedDates, today, core), slots, short: from.plan.short.map((s) => s.region) };
+    const { own, lastWeek } = splitShort(from.plan.short);
+    return { strip, progress: weekProgress(trainedDates, today, core), slots, short: own, lastWeek };
   }
   const short = from.regions.filter((row) => row.goal === 'focus' && row.state === 'short').map((row) => row.region);
-  return { strip, progress: weekProgress(trainedDates, today, from.perWeek), slots: [], short };
+  return { strip, progress: weekProgress(trainedDates, today, from.perWeek), slots: [], short, lastWeek: [] };
 }

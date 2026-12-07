@@ -40,7 +40,7 @@ import { lastWeekCarry, planMinutesPerSet, planWeek, pointsRoomFor, rankForSlot,
 import { firstTimeStart } from './firstTime';
 import { canStart, isEmptyWeek, slotCount, slotSets, upNextSlot } from './planView';
 import { sometimesState } from './sometimes';
-import { weekState, type DoneWorkout, type SlotState, type WeekState } from './weekPlan';
+import { splitShort, weekState, type DoneWorkout, type SlotState, type WeekState } from './weekPlan';
 import { regionWeek, weekGlance, weekStrip, type RegionWeekRow, type StripDay, type WeekGlance } from './week';
 import {
   choseFewer,
@@ -1646,8 +1646,10 @@ export interface PlanNext {
   known: ReadonlyMap<string, Exercise>;
   /** Work that wasn't the plan's rebuilt the rest of the week (`WeekState.replanned`). */
   replanned: boolean;
-  /** What the week will still be short of by Sunday after the rebuild, the furthest short first. */
+  /** What the week will still be short of by Sunday after the rebuild, of its own target, the furthest short first. */
   short: BodyRegion[];
+  /** Short by Sunday only of what last week left (`splitShort()`), said apart. */
+  shortLastWeek: BodyRegion[];
 }
 
 /**
@@ -1667,8 +1669,8 @@ export async function loadPlanNext(letter?: string): Promise<PlanNext | null> {
   const startable = state.slots.filter((slot) => canStart(slot) && slot.items.length);
   const chosen = (letter !== undefined ? startable.find((slot) => slot.letter === letter) : undefined) ?? upNextSlot(state);
   const replanned = !!state.replanned;
-  const short = replanned ? state.short.map((s) => s.region) : [];
-  if (!chosen || empty) return { empty, week, glance, known: exercises, replanned, short };
+  const { own: short, lastWeek: shortLastWeek } = replanned ? splitShort(state.short) : { own: [], lastWeek: [] };
+  if (!chosen || empty) return { empty, week, glance, known: exercises, replanned, short, shortLastWeek };
   const list = await slotExercises(chosen);
   const named = (id: string) => exercises.get(id);
   return {
@@ -1678,6 +1680,7 @@ export async function loadPlanNext(letter?: string): Promise<PlanNext | null> {
     known: exercises,
     replanned,
     short,
+    shortLastWeek,
     slot: {
       letter: chosen.letter,
       core: chosen.core,

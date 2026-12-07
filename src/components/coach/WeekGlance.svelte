@@ -45,6 +45,9 @@
   {#if glance.short.length}
     <span class="short">{t('week.glance.short', { regions: regionList(glance.short) })}</span>
   {/if}
+  {#if glance.lastWeek.length}
+    <span class="short">{t('week.glance.lastWeek', { regions: regionList(glance.lastWeek) })}</span>
+  {/if}
   <span class="sr-only">{t('week.open')}</span>
 </a>
 

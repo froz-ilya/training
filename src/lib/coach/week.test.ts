@@ -82,7 +82,9 @@ describe('weekGlance', () => {
       { letter: 'D', core: true, status: 'missed' },
       { letter: 'E', core: false, status: 'open' },
     ]);
-    expect(glance.short).toEqual(['biceps', 'calves']);
+    // Calves are short only of last week's carry: said apart, never as this week's own.
+    expect(glance.short).toEqual(['biceps']);
+    expect(glance.lastWeek).toEqual(['calves']);
     expect(glance.strip.filter((d) => d.trained).map((d) => d.date)).toEqual(['2026-03-02', '2026-03-04']);
   });
 
@@ -93,6 +95,7 @@ describe('weekGlance', () => {
     expect(glance.slots).toEqual([]);
     // Triceps is short but not a Focus goal; calves is paused, so never short.
     expect(glance.short).toEqual(['chest']);
+    expect(glance.lastWeek).toEqual([]);
   });
 
   it('reads an empty plan week as a plain count', () => {

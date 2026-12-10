@@ -134,9 +134,11 @@
     used = null;
   }
 
-  // Another exercise in this place has its own numbers: the old one's "Use" isn't taken back here.
+  // Another exercise here has its own numbers, and a moved card's sets have new places: neither takes
+  // an old "Use" back.
   $effect.pre(() => {
     void entry.exerciseId;
+    void entry.entry;
     untrack(() => (used = null));
   });
 

@@ -5,6 +5,7 @@
  *   <li transition:fly={{ y: 8, duration: dur(MOTION.fast), easing: easeOut }}>
  *   <div transition:collapse>
  */
+import type { AnimationConfig } from 'svelte/animate';
 import type { TransitionConfig } from 'svelte/transition';
 
 const query = typeof window !== 'undefined' ? window.matchMedia('(prefers-reduced-motion: reduce)') : undefined;
@@ -68,5 +69,19 @@ export function collapse(node: HTMLElement, { duration = MOTION.base }: { durati
     duration: ms,
     easing: easeOut,
     css: (t) => `height: ${t * height}px; opacity: ${t}`,
+  };
+}
+
+/**
+ * animate:shift for cards that trade places: a move only. Svelte's flip also scales, which squashes
+ * a card whose height changed on the way.
+ */
+export function shift(_node: Element, { from, to }: { from: DOMRect; to: DOMRect }, { duration = MOTION.slow }: { duration?: number } = {}): AnimationConfig {
+  const x = from.left - to.left;
+  const y = from.top - to.top;
+  return {
+    duration: x || y ? dur(duration) : 0,
+    easing: easeOut,
+    css: (_t, u) => `transform: translate(${u * x}px, ${u * y}px)`,
   };
 }

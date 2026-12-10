@@ -1,6 +1,5 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { flip } from 'svelte/animate';
   import { fade } from 'svelte/transition';
   import Header from '../components/Header.svelte';
   import Icon from '../components/Icon.svelte';
@@ -53,12 +52,12 @@
   import { getExercise, nameOf } from '../lib/exercises.svelte';
   import { t, tn } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
-  import { collapse, dur, easeOut, MOTION, reducedMotion } from '../lib/motion';
+  import { collapse, dur, easeOut, MOTION, reducedMotion, shift } from '../lib/motion';
   import { go, replace, route } from '../lib/router.svelte';
   import { settings as appSettings } from '../lib/settings.svelte';
   import type { ActionItem } from '../lib/ui/dialogs.svelte';
   import { chooseAction, confirmAction, promptText, showToast, ui, undoToast } from '../lib/ui/dialogs.svelte';
-  import { groupEntries, nextOpenSet, type Entry } from '../lib/workout/entries';
+  import { cardKeeper, groupEntries, nextOpenSet, type Entry } from '../lib/workout/entries';
   import { workoutTitle } from '../lib/workout/title';
   import { fmtMinutes, workoutMinutes } from '../lib/workout/format';
   import { stillPending, withPending, type PendingSets } from '../lib/workout/pending';
@@ -161,6 +160,8 @@
   let pending = $state.raw<PendingSets>({});
   const details = $derived(withPending(data.value?.details ?? [], pending));
   const entries = $derived(details.map((d) => d.entry));
+  const keysOf = cardKeeper();
+  const cardKeys = $derived(keysOf(entries));
   const logging = $derived(workout?.status === 'active');
   const backTo = $derived(workout?.status === 'done' ? '/history' : '/');
   const title = $derived(
@@ -287,8 +288,8 @@
   }
 
   let scrolled = false;
-  /** The card of the set last selected, to know when the page moves on from one just finished. */
-  let selectedEntry: number | undefined;
+  /** The set last selected, to know when the page moves on from a card just finished. */
+  let selectedBefore: string | undefined;
   /** Where the next card comes to rest under the one that folded, which stays in sight above it. */
   const NEXT_CARD_TOP = 84;
 
@@ -320,9 +321,10 @@
     const instant = reducedMotion() || !scrolled;
     scrolled = true;
     const [left, entry] = untrack(() => {
-      const previous = entries.find((e) => e.entry === selectedEntry);
-      const next = entries.find((e) => e.sets.some((s) => s.id === setId))?.entry;
-      selectedEntry = next;
+      const of = (id: string | undefined) => entries.find((e) => e.sets.some((s) => s.id === id));
+      const previous = of(selectedBefore);
+      const next = of(setId)?.entry;
+      selectedBefore = setId;
       return [previous && previous.entry !== next && previous.sets.every((s) => s.done), next] as const;
     });
     void tick().then(() => {
@@ -520,11 +522,51 @@
     if (choice) void save(setEntryMachine(id, detail.entry.entry, choice.primary ? undefined : choice.key));
   }
 
+  /** The card being moved, and where it and the others were on screen before. */
+  let moving = $state.raw<{ key: number; node: HTMLElement; top: number; tops: [HTMLElement, number][] } | null>(null);
+  const order = $derived(cardKeys.join());
+  let movedFrom = '';
+
+  function move(index: number, direction: -1 | 1) {
+    const cards = [...document.querySelectorAll<HTMLElement>('.exercises > div')];
+    const tops = cards.map((card): [HTMLElement, number] => [card, card.getBoundingClientRect().top]);
+    if (tops[index]) moving = { key: cardKeys[index]!, node: tops[index][0], top: tops[index][1], tops };
+    return save(moveExercise(id, details[index]!.entry.entry, direction));
+  }
+
+  /*
+   * Once the cards are in their new places they slide there from where they were, while the page
+   * follows the moved one frame by frame, so its neighbour is what's seen going past. At the top or
+   * bottom of the page, where it can't follow, the card slides instead. The extra frames take in
+   * lines that reload for the new places. animate: stays out of a move: it loses the old places when
+   * the list updates more than once in one go, as a move does, and would then work against this.
+   */
+  $effect(() => {
+    const now = order;
+    untrack(() => {
+      const held = moving;
+      if (!held || now === movedFrom) return void (movedFrom = now);
+      movedFrom = now;
+      for (const [card, was] of held.tops) {
+        const by = was - card.getBoundingClientRect().top;
+        if (by && dur(MOTION.slow)) card.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: MOTION.slow, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
+      }
+      const until = performance.now() + dur(MOTION.slow) + 150;
+      const step = () => {
+        if (!held.node.isConnected) return;
+        window.scrollBy(0, held.node.getBoundingClientRect().top - held.top);
+        if (performance.now() < until) requestAnimationFrame(step);
+        else if (moving === held) moving = null;
+      };
+      requestAnimationFrame(step);
+    });
+  });
+
   function exerciseMenu(detail: (typeof details)[number], index: number) {
     const { entry, exercise, settings } = detail;
     const items: ActionItem[] = [];
-    if (index > 0) items.push({ label: t('workout.moveUp'), run: () => save(moveExercise(id, entry.entry, -1)) });
-    if (index < details.length - 1) items.push({ label: t('workout.moveDown'), run: () => save(moveExercise(id, entry.entry, 1)) });
+    if (index > 0) items.push({ label: t('workout.moveUp'), run: () => move(index, -1) });
+    if (index < details.length - 1) items.push({ label: t('workout.moveDown'), run: () => move(index, 1) });
     if (settings?.machineSetting || detail.current?.row?.setting || (exercise && splitsByGym(exercise))) {
       items.push({ label: t('workout.machineSetting'), icon: 'edit', run: () => editMachine(detail) });
     }
@@ -652,9 +694,10 @@
     {/if}
 
     <div class="exercises" class:unseen={!settled}>
-      {#each details as detail, index (detail.entry.entry)}
+      {#each details as detail, index (cardKeys[index])}
         <div
-          animate:flip={{ duration: dur(MOTION.base), easing: easeOut }}
+          class:moving={moving?.key === cardKeys[index]}
+          animate:shift={{ duration: moving ? 0 : MOTION.slow }}
           transition:fade={{ duration: dur(MOTION.fast), easing: easeOut }}
         >
           <ExerciseCard
@@ -834,6 +877,11 @@
   /* Where a card stops when the page scrolls to it. */
   .exercises :global(section.exercise) {
     scroll-margin-top: calc(var(--safe-top) + 8px);
+  }
+  /* The card being moved passes over the one it trades places with. */
+  .exercises > .moving {
+    position: relative;
+    z-index: 1;
   }
   /* Takes its room but isn't seen while the screen is still filling in; then fades in. */
   .exercises,

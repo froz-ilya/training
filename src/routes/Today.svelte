@@ -6,7 +6,7 @@
   import LimitsToday from '../components/limits/LimitsToday.svelte';
   import NutritionCard from '../components/nutrition/NutritionCard.svelte';
   import { fmtDate, toISODate } from '../lib/dates';
-  import { activeWorkout, createFromPlan, createWorkout, finishedWorkouts, planForEditing, repeatWorkout, summarize } from '../lib/db/repo';
+  import { activeWorkout, createFromPlan, createWorkout, finishedWorkouts, planForEditing, summarize } from '../lib/db/repo';
   import { db } from '../lib/db/schema';
   import { t } from '../lib/i18n.svelte';
   import { loadWeekStrip } from '../lib/coach/data';
@@ -17,14 +17,12 @@
   import { workoutTitle } from '../lib/workout/title';
   import type { Workout } from '../lib/types';
 
-  const RECENT = 5;
-
   const data = live(async () => {
     const active = await activeWorkout();
     const activeSets = active ? await db.sets.where('workoutId').equals(active.id).toArray() : [];
-    const [planned, recent] = await Promise.all([db.workouts.where('status').equals('planned').toArray(), finishedWorkouts(RECENT)]);
-    const shown = [...(active ? [active] : []), ...planned, ...recent];
-    return { active, activeSets, planned, recent, summaries: await summarize(shown.map((w) => w.id)) };
+    const [planned, latest] = await Promise.all([db.workouts.where('status').equals('planned').toArray(), finishedWorkouts(1)]);
+    const shown = [...(active ? [active] : []), ...planned];
+    return { active, activeSets, planned, hasHistory: latest.length > 0, summaries: await summarize(shown.map((w) => w.id)) };
   });
 
   /**
@@ -70,15 +68,11 @@
   async function editDraft(draft: WorkoutDraft) {
     go(`/workout/${await planForEditing(draft)}`);
   }
-
-  async function repeat(workout: Workout) {
-    go(`/workout/${await repeatWorkout(workout.id)}`);
-  }
 </script>
 
 {#snippet weekGlance()}
   <!-- Someone with no workouts yet gets the import prompt below instead. -->
-  {#if glance.value && data.value?.recent.length}<WeekGlanceCard glance={glance.value} />{/if}
+  {#if glance.value && data.value?.hasHistory}<WeekGlanceCard glance={glance.value} />{/if}
 {/snippet}
 
 <div class="page">
@@ -86,6 +80,8 @@
 
   {#if data.value}
     <div class="screen" class:unseen={!settled}>
+      <!-- Where the week stands comes first, above whatever today holds. -->
+      <div class="week">{@render weekGlance()}</div>
       <div class="stack limits"><LimitsToday /></div>
       {#if active}
         <a class="hero pressable" href="#/workout/{active.id}">
@@ -94,11 +90,9 @@
           <span class="muted">{t('workout.progressLine', { done: doneSets, total: allSets })}</span>
           <span class="btn btn-primary btn-block btn-lg">{t('workout.resume')}</span>
         </a>
-        {#if glance.value && data.value.recent.length}<div class="after-hero">{@render weekGlance()}</div>{/if}
       {:else}
         <div class="stack">
           <NextWorkoutCard onstart={startDraft} onedit={editDraft} onglance={(week) => (cardGlance = week)} onready={() => (cardReady = true)} />
-          {@render weekGlance()}
           <button class="btn btn-block btn-lg" onclick={startEmpty}>
             <Icon name="plus" size={22} />
             {t('workout.new')}
@@ -122,26 +116,7 @@
         </section>
       {/if}
 
-      {#if data.value.recent.length}
-        <section class="section">
-          <h2 class="section-title">{t('workout.recent')}</h2>
-          <div class="list">
-            {#each data.value.recent as workout (workout.id)}
-              <div class="list-item recent">
-                <a class="grow open" href="#/workout/{workout.id}">
-                  <span class="title">{titleOf(workout)}</span>
-                  <span class="sub">{fmtDate(workout.date)}</span>
-                </a>
-                {#if !active}
-                  <button class="icon-btn" aria-label={t('workout.repeatNamed', { name: titleOf(workout) })} onclick={() => repeat(workout)}>
-                    <Icon name="refresh" />
-                  </button>
-                {/if}
-              </div>
-            {/each}
-          </div>
-        </section>
-      {:else if !active}
+      {#if !data.value.hasHistory && !active}
         <div class="empty">
           <p>{t('workout.none')}</p>
           <p class="small">{t('workout.noneHint')}</p>
@@ -200,20 +175,7 @@
     flex: 1;
     min-width: 0;
   }
-  .after-hero {
-    margin-top: 12px;
-  }
-  .recent {
-    padding-top: 0;
-    padding-bottom: 0;
-  }
-  .open {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    min-height: 54px;
-    padding: 9px 0;
-    color: inherit;
-    text-decoration: none;
+  .week:not(:empty) {
+    margin-bottom: 12px;
   }
 </style>

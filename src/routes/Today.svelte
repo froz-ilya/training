@@ -42,6 +42,18 @@
   );
 
   const active = $derived(data.value?.active);
+  /*
+   * The next-workout card is worked out after the rest is read, and would push everything under it
+   * down as it came. So the screen shows once it's there, with the week strip; after SETTLE_MS, as is.
+   */
+  const SETTLE_MS = 1500;
+  let cardReady = $state(false);
+  let late = $state(false);
+  $effect(() => {
+    const timer = setTimeout(() => (late = true), SETTLE_MS);
+    return () => clearTimeout(timer);
+  });
+  const settled = $derived(late || (!!data.value && (!!active || cardReady) && glance.value !== undefined));
   const doneSets = $derived(data.value?.activeSets.filter((s) => s.done).length ?? 0);
   const allSets = $derived(data.value?.activeSets.length ?? 0);
 
@@ -73,7 +85,7 @@
   <Header title={t('shell.tab.today')} subtitle={fmtDate(toISODate(), { weekday: 'long', day: 'numeric', month: 'long' })} />
 
   {#if data.value}
-    <div class="content-in">
+    <div class="screen" class:unseen={!settled}>
       <div class="stack limits"><LimitsToday /></div>
       {#if active}
         <a class="hero pressable" href="#/workout/{active.id}">
@@ -85,7 +97,7 @@
         {#if glance.value && data.value.recent.length}<div class="after-hero">{@render weekGlance()}</div>{/if}
       {:else}
         <div class="stack">
-          <NextWorkoutCard onstart={startDraft} onedit={editDraft} onglance={(week) => (cardGlance = week)} />
+          <NextWorkoutCard onstart={startDraft} onedit={editDraft} onglance={(week) => (cardGlance = week)} onready={() => (cardReady = true)} />
           {@render weekGlance()}
           <button class="btn btn-block btn-lg" onclick={startEmpty}>
             <Icon name="plus" size={22} />
@@ -141,6 +153,15 @@
 </div>
 
 <style>
+  /* Takes its room unseen while it fills in, then fades in as one. */
+  .screen {
+    transition: opacity var(--dur) var(--ease);
+  }
+  .screen.unseen {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
+  }
   /* Only takes room when there's a limitation or a hint to show. */
   .limits:not(:empty) {
     margin-bottom: 12px;

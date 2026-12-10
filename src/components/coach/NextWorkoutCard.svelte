@@ -57,7 +57,14 @@
     onstart,
     onedit,
     onglance,
-  }: { onstart: (draft: WorkoutDraft) => void; onedit?: (draft: WorkoutDraft) => void; onglance?: (glance: WeekGlance | null) => void } = $props();
+    onready,
+  }: {
+    onstart: (draft: WorkoutDraft) => void;
+    onedit?: (draft: WorkoutDraft) => void;
+    onglance?: (glance: WeekGlance | null) => void;
+    /** The card has taken its first shape (or has nothing to show). */
+    onready?: () => void;
+  } = $props();
 
   let next = $state<NextWorkout | null>(null);
   /** With nothing planned: the types a limitation skips, all of them, to pick one by hand. */
@@ -100,6 +107,7 @@
       offers = allow;
       shown = pick;
       shownSlot = slot;
+      onready?.();
     })();
     return () => {
       stale = true;

@@ -399,11 +399,13 @@
   /** Another grip of the same movement in the exercise's place: its own numbers, in as many sets as before. */
   function swapGrip(detail: (typeof details)[number], nextId: string) {
     const entry = detail.entry.entry;
+    // A tap on these rows still on screen belongs to the grip being left.
+    const here = new Set(detail.entry.sets.map((s) => s.id));
+    pending = Object.fromEntries(Object.entries(pending).filter(([setId]) => !here.has(setId)));
     return save(replaceAsPlanned(id, entry, nextId, { keepCount: true }), async (snapshot) => {
       const next = await getExercise(nextId);
+      // The rows keep their ids and their number, so the selected set stays selected and the page stays put.
       undoToast(t('workout.gripSwapped', { name: next ? nameOf(next) : '' }), snapshot);
-      const sets = await db.sets.where('workoutId').equals(id).toArray();
-      if (logging) openSetId = groupEntries(sets).find((e) => e.entry === entry)?.sets.find((s) => !s.done)?.id ?? null;
     });
   }
 

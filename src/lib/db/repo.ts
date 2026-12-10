@@ -765,13 +765,25 @@ export function replaceExercise(workoutId: string, entry: number, exerciseId: st
     const rows = planned?.length
       ? planRows({ ...base, machineId: (await startingPoint(workout, base)).machineId }, planned)
       : await startingSets(workout, { ...base, done: false });
-    const added = keepCount ? asMany(rows, sets) : rows;
+    const added = inPlaceOf(keepCount ? asMany(rows, sets) : rows, sets);
     await db.sets.bulkDelete(sets.map((s) => s.id));
     await db.exerciseNotes.bulkDelete(removed.map((n) => n.id));
     await db.sets.bulkAdd(added);
     await touch(workoutId);
-    return { workouts: [], sets, notes: removed, added: added.map((s) => s.id) };
+    // Undo puts the old rows back and removes only the ids that weren't theirs.
+    const had = new Set(sets.map((s) => s.id));
+    return { workouts: [], sets, notes: removed, added: added.map((s) => s.id).filter((id) => !had.has(id)) };
   });
+}
+
+/**
+ * `rows` under the ids of the sets they replace, warm-ups for warm-ups and work for work, so the rows
+ * on screen change in place and an undo taken later overwrites them instead of adding to them.
+ */
+function inPlaceOf(rows: WorkoutSet[], old: WorkoutSet[]): WorkoutSet[] {
+  const ids = (kind: SetKind) => old.filter((s) => s.kind === kind).sort((a, b) => a.order - b.order).map((s) => s.id);
+  const free = { warmup: ids('warmup'), work: ids('work') };
+  return rows.map((row) => ({ ...row, id: free[row.kind].shift() ?? row.id }));
 }
 
 /**

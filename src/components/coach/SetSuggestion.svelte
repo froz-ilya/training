@@ -15,6 +15,7 @@
   import { isApplied } from '../../lib/workout/applied';
   import type { WorkoutSet } from '../../lib/types';
   import Icon from '../Icon.svelte';
+  import { collapse, MOTION } from '../../lib/motion';
   import { reasonText } from '../../lib/coach/text';
   import { t } from '../../lib/i18n.svelte';
   import { fmtPlanned } from '../workout/display';
@@ -50,10 +51,25 @@
   } = $props();
 
   const keyOf = () => `${exerciseId}\n${position ?? ''}\n${machine ?? ''}`;
-  let view = $state<ExerciseView | null>(untrack(() => seen.get(keyOf()) ?? null));
-  if (untrack(() => seen.has(keyOf()))) untrack(() => onready?.());
   let expanded = $state(false);
   let capOpen = $state(false);
+  let view = $state<ExerciseView | null>(untrack(() => seen.get(keyOf()) ?? null));
+  /** What `view` was read for. Until another exercise's is in, the old line holds its place. */
+  let viewKey = $state(untrack(keyOf));
+  const stale = $derived(viewKey !== keyOf());
+  /** The line animates only once the card has changed exercise: on opening it's simply there. */
+  let swapped = $state(false);
+  const first = untrack(() => exerciseId);
+  $effect.pre(() => {
+    if (exerciseId !== first) swapped = true;
+    void exerciseId;
+    untrack(() => {
+      expanded = capOpen = false;
+      const known = seen.get(keyOf());
+      if (known !== undefined) [view, viewKey] = [known, keyOf()];
+    });
+  });
+  if (untrack(() => seen.has(keyOf()))) untrack(() => onready?.());
 
   /** Changes only when something the view is read from does (suggestionInputs()). */
   let inputs = $state<string>();
@@ -79,6 +95,7 @@
         if (!current) return;
         seen.set(key, v);
         view = v;
+        viewKey = key;
         onready?.();
       },
       (e) => (console.error(e), onready?.()),
@@ -98,13 +115,13 @@
 </script>
 
 {#if suggestion}
-  <div class="suggestion">
+  <div class="suggestion" transition:collapse={{ duration: swapped ? MOTION.base : 0 }}>
     <div class="line">
       <b>{t('coach.suggest.today')} <span class="set">{fmtPlanned({ ...suggestion, level }, load)}</span></b>
       {#if onapply && applied && onundo}
-        <button class="apply" onclick={onundo}>{t('common.undo')}</button>
+        <button class="apply" disabled={stale} onclick={onundo}>{t('common.undo')}</button>
       {:else if onapply}
-        <button class="apply" class:applied disabled={applied} onclick={() => suggestion && view && onapply?.(suggestion, view)}>
+        <button class="apply" class:applied disabled={applied || stale} onclick={() => suggestion && view && onapply?.(suggestion, view)}>
           {#if applied}<Icon name="check" size={16} />{/if}
           {t(applied ? 'coach.suggest.applied' : 'coach.suggest.apply')}
         </button>

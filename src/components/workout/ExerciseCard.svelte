@@ -112,7 +112,11 @@
   /** Scrolls the grips row, and only it, to the current one. */
   function showCurrent(chip: HTMLElement) {
     const row = chip.parentElement;
-    if (row) row.scrollLeft = chip.offsetLeft - row.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
+    if (!row) return;
+    // A chip just tapped is in view already: the row stays under the thumb.
+    const left = chip.offsetLeft - row.offsetLeft;
+    if (left >= row.scrollLeft && left + chip.offsetWidth <= row.scrollLeft + row.clientWidth) return;
+    row.scrollLeft = left - (row.clientWidth - chip.offsetWidth) / 2;
   }
 
   /** Set for a moment after a suggestion is used, to show which numbers it put in. */
@@ -129,6 +133,12 @@
     onundo?.(used.snapshot);
     used = null;
   }
+
+  // Another exercise in this place has its own numbers: the old one's "Use" isn't taken back here.
+  $effect.pre(() => {
+    void entry.exerciseId;
+    untrack(() => (used = null));
+  });
 
   function use(suggestion: Suggestion, view: ExerciseView) {
     const done = doneIds;
@@ -296,7 +306,7 @@
 
   {#if !folded}
   <div class="body" transition:collapse>
-  <p class="context">
+  <p class="context history">
     {#if last}
       {t('workout.lastDate', { date: lastDate(last.date) })}
     {:else if last === null}
@@ -308,9 +318,6 @@
       <button type="button" class="machine" onclick={onmachine}>{settings.machineSetting}</button>
     {/if}
   </p>
-  {#if machine && onpickmachine && onaddmachine && onrenamemachine}
-    <MachinePicker {machine} onpick={onpickmachine} onadd={onaddmachine} onrename={onrenamemachine} onsetting={onmachine} />
-  {/if}
   {#if gripMembers.length}
     <div class="grips" role="group" aria-label={t('workout.grips')}>
       {#each gripMembers as member (member.exerciseId)}
@@ -322,6 +329,9 @@
       {/each}
     </div>
   {/if}
+  {#if machine && onpickmachine && onaddmachine && onrenamemachine}
+    <MachinePicker {machine} onpick={onpickmachine} onadd={onaddmachine} onrename={onrenamemachine} onsetting={onmachine} />
+  {/if}
   {#if cardNotes.length}
     <div class="card-notes" transition:collapse><NoteChips notes={cardNotes} onedit={() => onnote()} /></div>
   {/if}
@@ -332,9 +342,7 @@
   {/if}
 
   {#if onsuggest}
-    {#key `${entry.exerciseId}:${position}:${machineKey}`}
-      <SetSuggestion exerciseId={entry.exerciseId} {position} machine={machineKey} sets={entry.sets} onapply={use} onundo={canUndo ? undo : undefined} {onready} />
-    {/key}
+    <SetSuggestion exerciseId={entry.exerciseId} {position} machine={machineKey} sets={entry.sets} onapply={use} onundo={canUndo ? undo : undefined} {onready} />
   {/if}
 
   <div class="sets" class:filled class:time={load === 'time'} class:checkable class:levels>
@@ -534,6 +542,10 @@
     font-size: 12.5px;
     line-height: 1.3;
     color: var(--muted);
+  }
+  /* Keeps its line while another exercise's last time loads. */
+  .history {
+    min-height: 1.3em;
   }
   .sep {
     margin: 0 2px;

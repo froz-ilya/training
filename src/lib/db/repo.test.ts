@@ -463,6 +463,22 @@ describe('replacing an exercise', () => {
     expect((await setsOf(id)).map((s) => s.id).sort()).toEqual(before.map((s) => s.id).sort());
   });
 
+  it('keeps the rows in a swap, so an older undo can’t add a second set of them', async () => {
+    const work = (weightKg: number) => Array.from({ length: 3 }, () => ({ kind: 'work' as const, weightKg, reps: 10 }));
+    const id = await createFromPlan({ exercises: [{ exerciseId: 'lat-pulldown', sets: work(50) }] }, 'active');
+    const ids = async () => (await setsOf(id)).map((s) => s.id).sort();
+    const before = await ids();
+
+    const applied = await applyPlan(id, 0, work(55));
+    await replaceExercise(id, 0, 'leg-press', work(100), true);
+    expect(await ids()).toEqual(before);
+
+    // The suggestion's own undo, taken after the swap: back to the first exercise, three sets.
+    await restoreSnapshot(applied);
+    const sets = await setsOf(id);
+    expect(sets.map((s) => [s.exerciseId, s.weightKg])).toEqual(Array(3).fill(['lat-pulldown', 50]));
+  });
+
   it('never replaces an exercise with work already done', async () => {
     const id = await createFromPlan({ exercises: [{ exerciseId: 'hip-adductor', sets: [{ kind: 'work', weightKg: 40, reps: 12 }] }] }, 'active');
     const [set] = await setsOf(id);

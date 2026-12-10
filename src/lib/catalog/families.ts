@@ -48,13 +48,12 @@ export const FAMILIES: Family[] = [
     ['chin-up', 'underhand'],
     ['neutral-grip-pull-up', 'neutral'],
   ]),
+  // Grips on the cable station only: a pulldown machine, selectorized or plate-loaded, is another exercise.
   family('pulldown', [
     ['lat-pulldown', 'wide'],
     ['close-grip-pulldown', 'close'],
     ['neutral-grip-pulldown', 'neutral'],
     ['underhand-pulldown', 'underhand'],
-    ['selectorized-pulldown', 'machine'],
-    ['machine-pulldown', 'plateLoaded'],
   ]),
   family('cable-row', [
     ['seated-cable-row', 'vBar'],

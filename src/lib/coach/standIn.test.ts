@@ -181,7 +181,7 @@ it('offers the same kind of lift for an exercise with no main region of its own'
 });
 
 describe('families', () => {
-  const PULLDOWNS = ['close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown', 'selectorized-pulldown', 'machine-pulldown'];
+  const PULLDOWNS = ['close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown'];
   const options = (id: string, avoid: Set<string> = NONE, done: string[] = [], joints: Joint[] = []) =>
     replacementOptions(catalog.get(id)!, catalog, avoid, NONE, done, 20, NONE, joints).map((o) => o.exercise.id);
 
@@ -217,11 +217,10 @@ describe('families', () => {
   it('puts the grips easiest on a limited joint first in Replace, and moves nothing else', () => {
     const plain = options('lat-pulldown');
     const limited = options('lat-pulldown', NONE, [], ['shoulder']);
-    expect(limited.slice(0, 3).sort()).toEqual(['close-grip-pulldown', 'neutral-grip-pulldown', 'underhand-pulldown']);
-    expect(limited.slice(3, 5).sort()).toEqual(['machine-pulldown', 'selectorized-pulldown']);
+    expect(limited.slice(0, PULLDOWNS.length).sort()).toEqual([...PULLDOWNS].sort());
     expect(limited.slice(PULLDOWNS.length)).toEqual(plain.slice(PULLDOWNS.length));
     // An elbow limitation puts the underhand grip last of the cable ones.
-    expect(options('lat-pulldown', NONE, [], ['elbow']).indexOf('underhand-pulldown')).toBeGreaterThan(2);
+    expect(options('lat-pulldown', NONE, [], ['elbow']).indexOf('underhand-pulldown')).toBe(PULLDOWNS.length - 1);
   });
 
   it('leaves an exercise without a family as it was, limitation or not', () => {

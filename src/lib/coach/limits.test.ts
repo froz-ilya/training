@@ -174,8 +174,8 @@ describe('stand-ins for a paused exercise', () => {
   it('take less stress on the paused joint first, after shared regions', () => {
     const done = ['close-grip-pulldown', 'machine-pulldown'];
     const avoid = new Set(['lat-pulldown']);
-    // The latest comes first when nothing else tells them apart.
-    expect(findStandIn(get('lat-pulldown'), exercises, avoid, new Set(), done)?.exerciseId).toBe('machine-pulldown');
+    // Another grip comes before another exercise, however recent that one is.
+    expect(findStandIn(get('lat-pulldown'), exercises, avoid, new Set(), done)?.exerciseId).toBe('close-grip-pulldown');
     expect(findStandIn(get('lat-pulldown'), exercises, avoid, new Set(), done, { joint: 'shoulder' })).toEqual({
       exerciseId: 'close-grip-pulldown',
       instead: 'lat-pulldown',

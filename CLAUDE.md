@@ -277,7 +277,9 @@ migration that is tested.
   this week's plan, those are ranked by the week first (`rankForSlot()`, see Modes). It also sets how the replaced
   exercise comes back in plans, the same Suggest / Sometimes / Don't suggest as its page.
 - Grip chips swap the same movement, so they keep the card's number of warm-ups and work sets
-  (`keepCount`), with the new grip's numbers. Replace from the menu takes the planned count.
+  (`keepCount`), with the new grip's numbers. Replace from the menu takes the planned count. Both put the
+  new sets under the old ones' ids (`inPlaceOf()`), so rows change in place without moving the card, and
+  an older undo overwrites them instead of adding a second lot.
 - Set counts (src/lib/coach/volume.ts): the user's own `workSets`, else their usual, else worked out
   from the week for something new. Something never done (on any machine) gets `FIRST_TIME_SETS` (2) at
   most, in Plan and History mode alike, to find a working weight; no set more goes on it. A first

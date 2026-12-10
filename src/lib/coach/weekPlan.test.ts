@@ -259,25 +259,14 @@ describe('through the week', () => {
     for (const slot of s.slots) expect(slot.status === 'closed').toBe(false);
   });
 
-  it('the next workout puts what worked hard yesterday last, with why', () => {
+  it('the next workout keeps its order after hard work yesterday: main lifts stay first', () => {
     const [a, b] = slotsOf(THREE);
     // Yesterday, started from A, with leg presses on top: the quads are still recovering today.
     const yesterday: DoneWorkout = { ...doing(a, MONDAY, 'x1', 'A') };
     yesterday.workSets = { ...yesterday.workSets, 'leg-press': 4 };
     const s = state(day(1), [yesterday]);
     expect(s.next).toBe('B');
-    const next = s.slots[1];
-    const recovering = next.items.filter((item) => item.reason.code === 'recovering');
-    const rest = next.items.filter((item) => item.reason.code !== 'recovering');
-    expect(recovering.length).toBeGreaterThan(0);
-    expect(rest.length).toBeGreaterThan(0);
-    expect(next.items).toEqual([...rest, ...recovering]);
-    for (const item of recovering) {
-      expect(item.reason).toMatchObject({ days: 1 });
-      expect(regionsOf(get(item.exerciseId)).main).toContain((item.reason as { region: string }).region);
-    }
-    expect(recovering.map((item) => item.exerciseId)).toContain('barbell-squat');
-    expect(new Set(next.items.map((item) => item.exerciseId))).toEqual(new Set(b.items.map((item) => item.exerciseId)));
+    expect(s.slots[1].items.map((item) => item.exerciseId)).toEqual(b.items.map((item) => item.exerciseId));
   });
 
   it('is the same for the same inputs, whatever order the workouts come in', () => {
@@ -334,7 +323,7 @@ describe('through the week', () => {
     for (const slot of s.slots) {
       for (const item of slot.items) {
         const code = item.reason.code;
-        const key = code === 'short' || code === 'recovering' ? `planner.reason.${code}.other` : code === 'sometimes' ? 'planner.reason.sometimes' : `planner.reason.${code}`;
+        const key = code === 'short' ? `planner.reason.${code}.other` : code === 'sometimes' ? 'planner.reason.sometimes' : `planner.reason.${code}`;
         for (const lang of ['en', 'de', 'ru'] as const) expect(catalogs[lang][key as keyof typeof catalogs.en]).toBeTruthy();
       }
     }

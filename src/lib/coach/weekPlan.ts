@@ -2,9 +2,8 @@ import { difficultyPoints } from '../catalog/difficulty';
 import { BODY_REGIONS, regionsOf, weightOf } from '../catalog/regions';
 import { daysBetween, fromISODate, toISODate } from '../dates';
 import type { BodyRegion, Exercise, PlanWeek } from '../types';
-import { lastMainWork } from './focus';
 import type { RotationWorkout } from './next';
-import { chainLoad, isSpineLift, MAX_SPINE_LIFTS, PAIR_REST_DAYS, recoveringRegions } from './pairing';
+import { isSpineLift, MAX_SPINE_LIFTS } from './pairing';
 import { firstTimeCredit, MAX_SLOT_EXERCISES, noOptionFor, MINUTES_ROUND, POINTS_ROOM, replanSlots, SHORT_MIN, slotCappedPoints, slotRegions, USERS, worthTheTrip, type PlanItem, type PlannedWeek, type PlannerInput, type PlanSlot } from './planner';
 import { weekStart } from './summary';
 import { SESSION_REGION_SETS } from './volume';
@@ -307,30 +306,6 @@ function replanRest(rest: SlotState[], done: DoneWorkout[], doneWork: Sets, inpu
   }
 }
 
-/** What's still recovering from the last PAIR_REST_DAYS goes last in the next workout, with why. */
-function recoveringLast(next: SlotState, before: DoneWorkout[], input: WeekPlanInput): void {
-  const { exercises, today } = input;
-  const load = recoveringRegions(chainLoad(before, exercises, today));
-  const lastMain = lastMainWork(before, exercises as Map<string, Exercise>);
-  const recovering = (region: BodyRegion): number | undefined => {
-    const heavy = load.get(region)?.days;
-    if (heavy !== undefined) return heavy;
-    const last = lastMain.get(region);
-    const days = last === undefined ? undefined : daysBetween(last, today);
-    return days !== undefined && days > 0 && days < PAIR_REST_DAYS ? days : undefined;
-  };
-  const stay: PlanItem[] = [];
-  const last: PlanItem[] = [];
-  for (const item of next.items) {
-    const exercise = exercises.get(item.exerciseId);
-    const region = exercise && regionsOf(exercise).main.find((r) => recovering(r) !== undefined);
-    if (!region) stay.push(item);
-    else last.push(USERS.includes(item.reason.code) ? item : { ...item, reason: { code: 'recovering', region, days: recovering(region)! } });
-  }
-  // Only when something else can go first: a day of nothing but recovering work keeps its order.
-  if (stay.length && last.length) next.items = [...stay, ...last];
-}
-
 /**
  * Where the week stands: each slot done or not, the next one, and the rest as the week's actual work
  * leaves them. Deterministic: the same inputs give the same state, whatever order they came in.
@@ -468,7 +443,6 @@ function stateOf(input: WeekPlanInput, started: Map<string, PlanItem[]>): WeekSt
   const first = next ?? (daysLeft > 0 ? slots.find((s) => s.status === 'open') : undefined);
   if (first) {
     first.status = 'next';
-    recoveringLast(first, sorted.filter((w) => w.date < today), input);
   }
   for (const slot of slots) if (slot.status !== 'done') retotal(slot, input);
 

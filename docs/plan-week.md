@@ -1414,10 +1414,8 @@ range meets the goals, never past 6), or for `n = plan.pinned` alone when the co
 - Reserve slots refill from the week's actual shortfall: they keep only items for a region still short
   after what's done and the core slots still to come, as `'topUp'`. One with nothing left, or with no
   day left for it, is closed: doing more than planned closes the reserve early.
-- At workout time the next slot puts last what's recovering: a region worked hard under
-  `PAIR_REST_DAYS` ago (`chainLoad()`, at least `HEAVY_HELPER_SETS`) or whose last main work
-  (`lastMainWork()`) was then, with reason `'recovering'`. A slot of nothing but such work keeps its
-  order. It isn't moved to a later slot, and `'spineAfter'` stays a plan-time rule (`spineAllows()`).
+- At workout time the next slot keeps its planned order, main lifts first, whatever was worked hard
+  yesterday. `'spineAfter'` stays a plan-time rule (`spineAllows()`).
 - A new week starts clean from its own targets; nothing carries over.
 - Each exercise's weights and sets come from `buildView()`/`suggestSets()` as now, so progression,
   breaks, careful holds and caps are the same in both modes (5.3 wires the card).
@@ -1484,7 +1482,7 @@ src/lib/i18n/messages/planner.ts. Step 5.1 gives `'mainLift' { region }`, `'focu
 `'short' { region, sets }` ("back is 4 sets short this week"), `'topUp' { region }` (reserve),
 `'headroom' { instead }`, `'sometimes' { last? }`, `'rare' { region }` and `'locked'`. Step 5.2 adds `'added'`,
 `'swapped' { instead }` (the user's edits), `'moved' { region, from }` (a missed slot's main lift,
-`from` its letter) and `'recovering' { region, days }` ("quads worked hard 1 day ago", plural keys).
+`from` its letter).
 `careful` (joint) and `maybe` are flags on the item, not reasons; the set source is `setSource`
 (`planner.sets.*`: your choice / your usual / worked out from the week), and a set more is
 `extraSets` with `extraFor`. There's no `'standIn'`: the planner picks from what's allowed rather
@@ -1548,7 +1546,7 @@ and never promise a result.
   Sunday-night workout, a week started on Saturday). Checks: each region within its goal's range in a
   week that went as planned and never past its top; no reserve day light, no core day under a
   limitation's light day; nothing paused, waiting or missing planned or done; on two days in a row
-  what's recovering goes last; the same inputs give the same weeks. `SIM_REPORT=1` prints the weekly
+  the same inputs give the same weeks. `SIM_REPORT=1` prints the weekly
   totals. Every planned day, core and reserve, and every day's next slot as the week left it (a
   reserve top-up, a missed slot's lifts moved in) passes `worthTheTrip()`; `daySets` stays the
   history's; each region moves at most 3 sets between plain weeks.

@@ -7,9 +7,7 @@ import type { BodyRegion, Exercise, Limitation, RegionGoal } from '../types';
 import { regionRange } from './balance';
 import { NO_GEAR, type GymGear } from './gym';
 import { limitState, NO_LIMITS, type LimitState } from './limits';
-import { lastMainWork } from './focus';
 import { MIN_LIGHT_EXERCISES, type RotationWorkout } from './next';
-import { chainLoad, PAIR_REST_DAYS, recoveringRegions } from './pairing';
 import { MAX_SLOT_EXERCISES, planWeek, POINTS_ROOM, slotRegions, worthTheTrip, type PlannedWeek } from './planner';
 import type { Session } from './strength';
 import { weekState, type DoneWorkout, type WeekState } from './weekPlan';
@@ -254,7 +252,7 @@ describe.each(PEOPLE)('eight weeks following the plan: $name', (person) => {
       for (const state of week.states) {
         const next = state.slots.find((slot) => slot.letter === state.next);
         if (!next) continue;
-        // Moved lifts may since read as recovering: they're the ones a missed slot planned.
+        // Moved lifts are the ones a missed slot planned.
         const missed = new Set(state.slots.filter((slot) => slot.status === 'missed').flatMap((slot) => slot.items.map((item) => item.exerciseId)));
         const moved = next.items.flatMap((item) => (item.reason.code === 'moved' || missed.has(item.exerciseId) ? regionsOf(exercises.get(item.exerciseId)!).main : []));
         expect(next.items.length, `${week.monday} ${next.letter}`).toBeGreaterThanOrEqual(MIN_LIGHT_EXERCISES);
@@ -287,27 +285,6 @@ describe.each(PEOPLE)('eight weeks following the plan: $name', (person) => {
     }
   });
 
-  it('never loads a chain hard on two days in a row: what is still recovering goes last', () => {
-    const all = weeks.flatMap((w) => w.workouts);
-    for (const [i, workout] of all.entries()) {
-      const before = all.slice(0, i).filter((w) => daysBetween(w.date, workout.date) === 1);
-      if (!before.length) continue;
-      // As weekState() reads it: worked hard as a helper or main, or main work under PAIR_REST_DAYS ago.
-      const recovering = recoveringRegions(chainLoad(before, exercises, workout.date));
-      const earlier = all.slice(0, i);
-      const lastMain = lastMainWork(earlier, exercises);
-      const tiredRegion = (region: BodyRegion) => {
-        const last = lastMain.get(region);
-        return recovering.has(region) || (last !== undefined && daysBetween(last, workout.date) > 0 && daysBetween(last, workout.date) < PAIR_REST_DAYS);
-      };
-      const tired = workout.order.map((id) => regionsOf(exercises.get(id)!).main.some(tiredRegion));
-      // Every exercise for a recovering region comes after every one that isn't, unless the day has nothing else.
-      if (tired.every(Boolean)) continue;
-      const firstTired = tired.indexOf(true);
-      if (firstTired >= 0) expect(tired.slice(firstTired).every(Boolean), `${workout.date}: ${workout.order.join(', ')}`).toBe(true);
-    }
-  });
-
   it('is deterministic', () => {
     const again = simulate(person);
     expect(again.map((w) => w.workouts.map((x) => [x.date, x.order, x.workSets]))).toEqual(weeks.map((w) => w.workouts.map((x) => [x.date, x.order, x.workSets])));
@@ -326,7 +303,7 @@ describe('the weeks the events change', () => {
     expect(next.items.some((item) => item.reason.code === 'moved')).toBe(true);
   });
 
-  it('a Sunday-night workout is followed by a Monday that puts recovering work last', () => {
+  it('a Sunday-night workout is followed by Monday’s workout as usual', () => {
     const sunday = weeks.find((w) => w.event === 'sunday')!;
     expect(sunday.workouts.at(-1)!.date).toBe(addDays(sunday.monday, 6));
     const monday = weeks[weeks.indexOf(sunday) + 1];

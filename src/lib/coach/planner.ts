@@ -355,8 +355,7 @@ export type PlanReason =
   | { code: 'moved'; region: BodyRegion; from: string }
   /** A region on goal 'rare', not trained in RARE_DAYS: its now-and-then exercise. */
   | { code: 'rare'; region: BodyRegion }
-  /** Last in the workout: `region` was worked hard `days` ago (weekPlan.ts). */
-  | { code: 'recovering'; region: BodyRegion; days: number };
+  /** Last in the workout: `region` was worked hard `days` ago (weekPlan.ts). */;
 
 export interface PlanItem {
   exerciseId: string;

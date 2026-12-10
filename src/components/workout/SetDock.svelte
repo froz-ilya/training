@@ -150,8 +150,7 @@
       <button
         type="button"
         class="btn btn-primary done"
-        aria-pressed={set.done}
-        aria-label={set.done ? t('workout.uncheckSet') : t('workout.checkSet')}
+        aria-label={t('workout.checkSet')}
         onclick={oncheck}
       >
         <Icon name="check" size={24} />

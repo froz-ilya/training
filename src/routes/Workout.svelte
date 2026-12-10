@@ -474,6 +474,12 @@
     return save(written);
   }
 
+  /** The dock's check only ever marks a set done; on one already done it just moves on. Rows do both. */
+  function checkFromDock(set: WorkoutSet) {
+    if (!set.done) return toggleCheck(set);
+    openSetId = nextOpenSet(entries, set.id)?.id ?? null;
+  }
+
   function dropSet(set: WorkoutSet, entry: Entry) {
     const message = entry.sets.length === 1 ? t('workout.exerciseRemoved') : t('workout.setRemoved');
     return save(removeSet(set.id), (snapshot) => undoToast(message, snapshot));
@@ -713,7 +719,7 @@
           checkable={logging}
           {rest}
           onchange={(changes) => void save(changeSet(set, changes))}
-          oncheck={() => toggleCheck(set)}
+          oncheck={() => checkFromDock(set)}
           onremove={() => dropSet(set, detail.entry)}
           oncomment={() => openNote(detail, set)}
           onclose={() => (openSetId = null)}

@@ -1,8 +1,16 @@
+<script lang="ts" module>
+  import type { ExerciseView as Seen } from '../../lib/coach/data';
+
+  /** The last view per exercise, place and machine: a card shown again has its line at once, so nothing below it moves. */
+  const seen = new Map<string, Seen | null>();
+</script>
+
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { liveQuery } from 'dexie';
   import CapSheet from './CapSheet.svelte';
   import VolumeHint from './VolumeHint.svelte';
-  import { loadExerciseView, type ExerciseView } from '../../lib/coach/data';
+  import { loadExerciseView, suggestionInputs, type ExerciseView } from '../../lib/coach/data';
   import type { Suggestion } from '../../lib/coach/suggest';
   import { reasonText } from '../../lib/coach/text';
   import { t } from '../../lib/i18n.svelte';
@@ -24,19 +32,35 @@
     onapply,
   }: { exerciseId: string; position?: number; machine?: string; onapply?: (suggestion: Suggestion, view: ExerciseView) => void } = $props();
 
-  let view = $state<ExerciseView | null>(null);
+  const keyOf = () => `${exerciseId}\n${position ?? ''}\n${machine ?? ''}`;
+  let view = $state<ExerciseView | null>(untrack(() => seen.get(keyOf()) ?? null));
   let expanded = $state(false);
   let capOpen = $state(false);
 
+  /** Changes only when something the view is read from does (suggestionInputs()). */
+  let inputs = $state<string>();
   $effect(() => {
     const id = exerciseId;
-    const place = position;
-    const on = machine;
-    const sub = liveQuery(() => loadExerciseView(id, place, on)).subscribe({
-      next: (v) => (view = v),
+    const sub = liveQuery(() => suggestionInputs(id)).subscribe({
+      next: (v) => (inputs = v),
       error: (e) => console.error(e),
     });
     return () => sub.unsubscribe();
+  });
+
+  $effect(() => {
+    if (inputs === undefined) return;
+    const id = exerciseId;
+    const place = position;
+    const on = machine;
+    // A newer load wins, whichever finishes first.
+    let current = true;
+    const key = untrack(keyOf);
+    loadExerciseView(id, place, on).then(
+      (v) => current && (seen.set(key, v), (view = v)),
+      (e) => console.error(e),
+    );
+    return () => (current = false);
   });
 
   /** Beside the logger the reason stays short; on its own there's room to read it. */

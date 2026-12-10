@@ -92,14 +92,22 @@
   } = $props();
 
   /**
-   * Other grips of the movement (src/lib/catalog/families.ts), while nothing of this one is done.
-   * The current one always shows; with no other grip to offer, there are no chips.
+   * Other grips of the movement (src/lib/catalog/families.ts). The current one always shows; with no
+   * other grip to offer, there are no chips. Once a set is done the others can't be picked, but they
+   * keep their place, so the sets under a thumb don't move.
    */
+  const gripsLocked = $derived(entry.sets.some((s) => s.done));
   const gripMembers = $derived.by(() => {
-    const family = ongrip && !entry.sets.some((s) => s.done) ? familyOf(entry.exerciseId) : undefined;
+    const family = ongrip ? familyOf(entry.exerciseId) : undefined;
     const members = family?.members.filter((m) => m.exerciseId === entry.exerciseId || !gripsHidden?.has(m.exerciseId)) ?? [];
     return members.length > 1 ? members : [];
   });
+
+  /** Scrolls the grips row, and only it, to the current one. */
+  function showCurrent(chip: HTMLElement) {
+    const row = chip.parentElement;
+    if (row) row.scrollLeft = chip.offsetLeft - row.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
+  }
 
   const load = $derived(exercise?.load ?? 'weight');
   const levels = $derived(!!exercise?.levels);
@@ -155,8 +163,13 @@
 
   /** The heading shows what's being read during a workout; warm-ups stay one tap away. */
   let warmupsChoice = $state<boolean | null>(null);
+  /** Open with warm-ups to do, and not folded away under the user once they're done. */
+  let warmupsOpened = $state(false);
+  $effect.pre(() => {
+    if (checkable && warmups.some((s) => !s.done)) warmupsOpened = true;
+  });
   const warmupsShown = $derived(
-    warmups.some((s) => s.id === openSetId) || (warmupsChoice ?? (checkable && warmups.some((s) => !s.done))),
+    warmups.some((s) => s.id === openSetId) || (warmupsChoice ?? warmupsOpened),
   );
 
   /** A new row opens from no height, so it needs scrolling into view again once it's full size. */
@@ -248,9 +261,9 @@
     <div class="grips" role="group" aria-label={t('workout.grips')}>
       {#each gripMembers as member (member.exerciseId)}
         {#if member.exerciseId === entry.exerciseId}
-          <span class="chip grip current" aria-current="true">{t(`exercises.grip.${member.grip}`)}</span>
+          <span class="chip grip current" aria-current="true" {@attach showCurrent}>{t(`exercises.grip.${member.grip}`)}</span>
         {:else}
-          <button type="button" class="chip grip" onclick={() => ongrip?.(member.exerciseId)}>{t(`exercises.grip.${member.grip}`)}</button>
+          <button type="button" class="chip grip" disabled={gripsLocked} onclick={() => ongrip?.(member.exerciseId)}>{t(`exercises.grip.${member.grip}`)}</button>
         {/if}
       {/each}
     </div>
@@ -262,9 +275,6 @@
     <p class="context order">
       {t('workout.orderChanged', { now: String(position), then: String(last.position) })}{#if later}. {t('workout.laterNote')}{/if}
     </p>
-  {/if}
-  {#if trend?.fatigued}
-    <p class="context">{earlierWorkText(trend.fatigued)}</p>
   {/if}
 
   {#if onsuggest}
@@ -309,6 +319,9 @@
       {@render row(set)}
     {/each}
   </div>
+  {#if trend?.fatigued}
+    <p class="context">{earlierWorkText(trend.fatigued)}</p>
+  {/if}
   {#if entry.sets.some((s) => s.failure)}<p class="context legend">{t('exercise.failureLegend')}</p>{/if}
 
   <div class="foot">
@@ -324,16 +337,23 @@
 </section>
 
 <style>
-  /* One chip per grip, each a full 44px target; they wrap at phone width. */
+  /* One chip per grip, each a full 44px target, in one row that scrolls sideways: the card is no taller for more grips. */
   .grips {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0 8px;
+    flex-shrink: 0;
+    gap: 8px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
     margin-bottom: 4px;
   }
+  .chip.grip:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
   .chip.grip {
+    flex-shrink: 0;
     min-height: 44px;
-    margin-block: 0 4px;
     border: 0;
     color: var(--text);
     font: inherit;
@@ -354,6 +374,8 @@
     padding: 8px 10px 4px;
   }
   .head {
+    /* As tall as with the trend badge, which comes with the first set done. */
+    min-height: 42px;
     display: flex;
     align-items: center;
     gap: 8px;

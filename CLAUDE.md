@@ -172,6 +172,20 @@ migration that is tested.
   records read each session at that day's weight. Status, suggestions, new bests and the logger's marks
   hold every session at the latest weight, kept in `settings.bodyWeightKg`, so a swing on the scales
   never reads as a change in strength.
+- Workout time and rest: a workout's start and end are edited in its details (src/lib/workout/times.ts);
+  both fall on its date, and an earlier end is after midnight. The logger's rest line counts from the
+  last set checked off, is silent and lives only in localStorage (src/lib/workout/rest.ts): rest is
+  never stored with a set, so sets entered afterwards skew nothing. After a restart on `/`, the app
+  goes back to the workout it was showing (src/lib/workout/resume.ts).
+- Logger speed: a tap never waits for the database. Set changes show at once
+  (src/lib/workout/pending.ts), and each card's suggestion reloads only when `suggestionInputs()`
+  (src/lib/coach/data.ts) changes, never on a set's weight, reps or check in an open workout: it reads
+  the whole history, and writes queue behind it. Anything new that `loadExerciseView()` reads goes in
+  `suggestionInputs()` too.
+- Logger layout stays put: nothing above a set appears, disappears or changes height from checking it
+  off. Grip chips are one sideways-scrolling row and stay, disabled, once a set is done; open warm-ups
+  don't fold themselves; a line that comes with done sets goes under the sets. The page scrolls only
+  when the next row is out of view, bringing its card to the top.
 - Workout summary (`/summary/:id`, src/lib/coach/data.ts): shown after finishing and from a past
   workout's menu. Nothing in it is stored. Each exercise card is one row. Changes come from
   `compareExercise()` and new bests from `newBests()`, the same rules as the logger's marks and

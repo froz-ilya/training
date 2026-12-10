@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { route, isKnownRoute, isTabRoot } from './lib/router.svelte';
+  import { route, go, isKnownRoute, isTabRoot } from './lib/router.svelte';
+  import { db } from './lib/db/schema';
+  import { lastWorkoutId, savePath } from './lib/workout/resume';
   import { online } from './lib/online.svelte';
   import { checkBackupReminder } from './lib/backupReminder';
   import { t } from './lib/i18n.svelte';
@@ -73,6 +75,17 @@
     nutrition: Nutrition,
     'nutrition-settings': NutritionSettings,
   } as const;
+
+  // A restart while the app was hidden goes back to the workout being logged. Read before the effect
+  // below records this launch's screen.
+  const resumeId = lastWorkoutId();
+  onMount(async () => {
+    if (!resumeId || route.path !== '/') return;
+    const workout = await db.workouts.get(resumeId);
+    // Not if the user has moved on while this was being read.
+    if (workout?.status === 'active' && route.path === '/') go(`/workout/${resumeId}`);
+  });
+  $effect(() => savePath(route.path));
 
   // Backup reminder pop-up (waits for the first screen and any workout; once per launch).
   onMount(checkBackupReminder);

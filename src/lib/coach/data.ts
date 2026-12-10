@@ -697,6 +697,40 @@ export async function loadPriorWork(exerciseId: string, workoutId: string, entry
 }
 
 /**
+ * Everything stored that loadExerciseView() reads for `id`, as one string, and nothing a tap in the
+ * logger changes: of an open workout only which exercises and sets it holds, never weights, reps or
+ * checks. Reading a view goes through the whole history, once per card, and a write has to wait for
+ * it; so the logger's suggestion line follows this instead and loads only when it changes.
+ */
+export async function suggestionInputs(id: string): Promise<string> {
+  const [done, open, notes, ...tables] = await Promise.all([
+    db.workouts.where('status').equals('done').toArray(),
+    db.workouts.where('status').anyOf('active', 'planned').toArray(),
+    db.exerciseNotes.where('exerciseId').equals(id).toArray(),
+    db.exerciseSettings.toArray(),
+    db.baselines.toArray(),
+    db.stallRecords.toArray(),
+    db.limitations.toArray(),
+    db.gyms.toArray(),
+    db.machines.toArray(),
+    db.customExercises.toArray(),
+    db.settings.toArray(),
+  ]);
+  const sets = await db.sets
+    .where('workoutId')
+    .anyOf(open.map((w) => w.id))
+    .toArray();
+  return JSON.stringify([
+    // A finished workout's every change bumps its updatedAt.
+    done.map((w) => [w.id, w.updatedAt]),
+    open.map((w) => [w.id, w.status, w.date, w.gymId]),
+    sets.map((s) => [s.id, s.exerciseId, s.entry, s.order, s.kind, s.reps > 0 || (s.seconds ?? 0) > 0, s.machineId]),
+    notes,
+    tables,
+  ]);
+}
+
+/**
  * One exercise, for its page, or for a place in a workout when `position` is given. `machine` is
  * the machine to read (src/lib/machines.ts); by default the one of the latest session at the gym
  * the user trains at now.

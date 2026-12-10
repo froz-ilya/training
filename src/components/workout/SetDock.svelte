@@ -1,11 +1,13 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import NumberStepper from './NumberStepper.svelte';
+  import RestTimer from './RestTimer.svelte';
   import { t } from '../../lib/i18n.svelte';
   import { MOTION, slideUp } from '../../lib/motion';
   import { fmtCompact } from './display';
   import type { SessionSet } from '../../lib/coach/strength';
   import type { Load, WorkoutSet } from '../../lib/types';
+  import type { Rest } from '../../lib/workout/rest';
 
   /**
    * The controls for the selected set. They sit in one place at the bottom of the screen, so the
@@ -22,6 +24,7 @@
     levels,
     step,
     checkable,
+    rest,
     onchange,
     oncheck,
     onremove,
@@ -38,6 +41,8 @@
     levels: boolean;
     step: number;
     checkable: boolean;
+    /** The set the user is resting after; none outside a workout being logged. */
+    rest: Rest | null;
     onchange: (changes: Changes) => void;
     oncheck: () => void;
     onremove: () => void;
@@ -75,6 +80,7 @@
       <b>{warmup ? t('workout.warmup') : t('workout.setNumber', { n: number })}</b>
       · {previous ? `${title} · ${fmtCompact(previous, load)}` : title}
     </span>
+    <RestTimer {rest} />
     <button type="button" class="icon-btn remove" aria-label={t('workout.removeSet')} onclick={onremove}>
       <Icon name="trash" size={20} />
     </button>

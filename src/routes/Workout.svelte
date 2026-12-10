@@ -10,6 +10,7 @@
   import ExercisePicker from '../components/workout/ExercisePicker.svelte';
   import NoteSheet, { type NoteTarget } from '../components/notes/NoteSheet.svelte';
   import SetDock from '../components/workout/SetDock.svelte';
+  import RestTimer from '../components/workout/RestTimer.svelte';
   import { stepFor } from '../components/workout/display';
   import type { MachineInfo } from '../components/workout/MachinePicker.svelte';
   import { pairSets } from '../lib/coach/compare';
@@ -58,6 +59,10 @@
   import { chooseAction, confirmAction, promptText, showToast, ui, undoToast } from '../lib/ui/dialogs.svelte';
   import { groupEntries, nextOpenSet, type Entry } from '../lib/workout/entries';
   import { workoutTitle } from '../lib/workout/title';
+  import { fmtMinutes, workoutMinutes } from '../lib/workout/format';
+  import { stillPending, withPending, type PendingSets } from '../lib/workout/pending';
+  import { readRest, writeRest, type Rest } from '../lib/workout/rest';
+  import { clockTime, timeChanges } from '../lib/workout/times';
   import { creatineRun, slotToLog, tapSlot } from '../lib/nutrition/creatine';
   import { applyCreatineTap, timeOf } from '../lib/nutrition/store';
   import { slotLabel } from '../lib/nutrition/text';
@@ -151,7 +156,9 @@
   }
 
   const workout = $derived(data.value?.workout);
-  const details = $derived(data.value?.details ?? []);
+  /** Taps on sets not yet back from the database (src/lib/workout/pending.ts). */
+  let pending = $state.raw<PendingSets>({});
+  const details = $derived(withPending(data.value?.details ?? [], pending));
   const entries = $derived(details.map((d) => d.entry));
   const logging = $derived(workout?.status === 'active');
   const backTo = $derived(workout?.status === 'done' ? '/history' : '/');
@@ -164,6 +171,22 @@
       ),
     ),
   );
+
+  $effect(() => {
+    const stored = data.value?.details.flatMap((d) => d.entry.sets) ?? [];
+    untrack(() => (pending = stillPending(pending, stored)));
+  });
+
+  /** A change to a set: on screen now, stored right after. */
+  function changeSet(set: WorkoutSet, changes: PendingSets[string]) {
+    // A past workout's numbers are shown as worked out from the stored ones, so it waits for them.
+    if (logging) pending = { ...pending, [set.id]: { ...pending[set.id], ...changes } };
+    return updateSet(set.id, changes).catch((error) => {
+      const { [set.id]: _failed, ...rest } = pending;
+      pending = rest;
+      throw error;
+    });
+  }
 
   /** Last time per exercise and machine; only reloaded when those change, not on every set. */
   let last = $state<Record<string, Performance | null>>({});
@@ -231,14 +254,23 @@
     };
   }
 
-  /** The selected row stays in view above the dock. */
+  /**
+   * The selected row stays in view above the dock. A row already in view leaves the page where it is;
+   * one that isn't takes its whole card to the top when both fit, so the next sets of that exercise
+   * need no further scrolling.
+   */
   $effect(() => {
     const setId = openSetId;
     if (!setId) return;
     void tick().then(() => {
-      document
-        .querySelector(`[data-set="${CSS.escape(setId)}"]`)
-        ?.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      const row = document.querySelector<HTMLElement>(`[data-set="${CSS.escape(setId)}"]`);
+      const card = row?.closest('section');
+      if (!row || !card) return;
+      const clear = parseFloat(getComputedStyle(row).scrollMarginBottom) || 0;
+      const { top, bottom } = row.getBoundingClientRect();
+      if (top >= 0 && bottom <= window.innerHeight - clear) return;
+      const fits = bottom - card.getBoundingClientRect().top <= window.innerHeight - clear;
+      (fits ? card : row).scrollIntoView({ block: fits ? 'start' : 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
     });
   });
 
@@ -339,11 +371,22 @@
     return save(addSet(id, entry.entry), (setId) => (openSetId = setId));
   }
 
+  let lastRest = $state.raw<Rest | null>(readRest(id));
+  const rest = $derived(logging ? lastRest : null);
+
+  /** The rest starts over at each set checked off; unchecking that set takes it back. */
+  function restAfter(set: WorkoutSet, done: boolean) {
+    if (!done && lastRest?.setId !== set.id) return;
+    lastRest = done ? { workoutId: id, setId: set.id, at: Date.now() } : null;
+    writeRest(lastRest);
+  }
+
   function toggleCheck(set: WorkoutSet) {
     const done = !set.done;
-    return save(updateSet(set.id, { done }), () => {
-      if (done) openSetId = nextOpenSet(entries, set.id)?.id ?? null;
-    });
+    const written = changeSet(set, { done });
+    if (logging) restAfter(set, done);
+    if (done) openSetId = nextOpenSet(entries, set.id)?.id ?? null;
+    return save(written);
   }
 
   function dropSet(set: WorkoutSet, entry: Entry) {
@@ -557,6 +600,10 @@
       {/each}
     </div>
 
+    {#if !selected && rest}
+      <div class="resting"><RestTimer {rest} /></div>
+    {/if}
+
     <div class="bar" class:sticky={workout.status !== 'done' && !selected}>
       <button class="btn add" aria-label={t('workout.addExercise')} onclick={() => openPicker(null)}>
         <Icon name="plus" size={24} />
@@ -577,7 +624,8 @@
           {set}
           {...dockProps(set, detail)}
           checkable={logging}
-          onchange={(changes) => void save(updateSet(set.id, changes))}
+          {rest}
+          onchange={(changes) => void save(changeSet(set, changes))}
           oncheck={() => toggleCheck(set)}
           onremove={() => dropSet(set, detail.entry)}
           oncomment={() => openNote(detail, set)}
@@ -616,6 +664,42 @@
             />
           {/key}
         </div>
+        {#if workout.status !== 'planned'}
+          {@const minutes = workoutMinutes(workout)}
+          <div>
+            <div class="times">
+              {#key failedSaves}
+                <div class="field">
+                  <label for="workout-start">{t('workout.start')}</label>
+                  <input
+                    id="workout-start"
+                    class="input"
+                    type="time"
+                    value={clockTime(workout.startedAt)}
+                    onchange={(e) => void save(updateWorkout(id, timeChanges(workout, 'start', e.currentTarget.value)))}
+                  />
+                </div>
+                {#if workout.status === 'done'}
+                  <div class="field">
+                    <label for="workout-end">{t('workout.end')}</label>
+                    <input
+                      id="workout-end"
+                      class="input"
+                      type="time"
+                      value={clockTime(workout.finishedAt)}
+                      onchange={(e) => void save(updateWorkout(id, timeChanges(workout, 'end', e.currentTarget.value)))}
+                    />
+                  </div>
+                {/if}
+              {/key}
+            </div>
+            {#if minutes !== null}
+              <p class="muted small">{t('workout.duration', { time: fmtMinutes(minutes) })}</p>
+            {:else if workout.startedAt !== undefined && workout.finishedAt !== undefined}
+              <p class="muted small">{t('workout.durationIgnored')}</p>
+            {/if}
+          </div>
+        {/if}
         <div class="field">
           <label for="workout-note">{t('workout.note')}</label>
           <textarea
@@ -653,6 +737,10 @@
   .note {
     margin: 0 4px 12px;
     white-space: pre-wrap;
+  }
+  /* Where a card stops when the page scrolls to it. */
+  .exercises :global(section.exercise) {
+    scroll-margin-top: calc(var(--safe-top) + 8px);
   }
   .exercises {
     display: flex;
@@ -692,6 +780,25 @@
     flex-direction: column;
     gap: 14px;
     padding-bottom: 12px;
+  }
+  .times {
+    display: flex;
+    gap: 10px;
+  }
+  .times > .field {
+    flex: 1;
+    min-width: 0;
+  }
+  .times .input {
+    width: 100%;
+  }
+  .times + p {
+    margin: 6px 0 0;
+  }
+  .resting {
+    display: flex;
+    justify-content: center;
+    margin-top: 12px;
   }
   .details .input {
     font-size: 16px;

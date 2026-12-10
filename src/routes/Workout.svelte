@@ -14,7 +14,8 @@
   import { stepFor } from '../components/workout/display';
   import type { MachineInfo } from '../components/workout/MachinePicker.svelte';
   import { pairSets } from '../lib/coach/compare';
-  import { applySuggestion, loadPositionCost, replaceAsPlanned, unsuggestedAt } from '../lib/coach/data';
+  import { applySuggestion, loadPositionCost, replaceAsPlanned, unsuggestedAt, type ExerciseView } from '../lib/coach/data';
+  import type { Suggestion } from '../lib/coach/suggest';
   import { bodyKg } from '../lib/coach/strength';
   import { fmtDate } from '../lib/dates';
   import { today as clock } from '../lib/today.svelte';
@@ -188,6 +189,29 @@
     });
   }
 
+  /*
+   * Opening: the cards fill in from several reads (last time, each suggestion line, the grips). They're
+   * laid out unseen and shown once those are in, so nothing moves under the eye or a thumb. After
+   * SETTLE_MS they show whatever has arrived.
+   */
+  const SETTLE_MS = 1500;
+  let lastLoaded = $state(false);
+  let gripsLoaded = $state(false);
+  let linesReady = $state.raw<ReadonlySet<number>>(new Set());
+  let settled = $state(false);
+  const lineReady = (entry: number) => {
+    if (!settled && !linesReady.has(entry)) linesReady = new Set([...linesReady, entry]);
+  };
+  $effect(() => {
+    if (settled || !workout || !lastLoaded) return;
+    // A past workout has no suggestion lines and no grip chips to wait for.
+    if (workout.status === 'done' || (gripsLoaded || !logging) && details.every((d) => linesReady.has(d.entry.entry) || d.entry.sets.every((s) => s.done))) settled = true;
+  });
+  $effect(() => {
+    const timer = setTimeout(() => (settled = true), SETTLE_MS);
+    return () => clearTimeout(timer);
+  });
+
   /** Last time per exercise and machine; only reloaded when those change, not on every set. */
   let last = $state<Record<string, Performance | null>>({});
   const lastKey = (detail: { entry: Entry; machine?: string }) => `${detail.entry.exerciseId}\n${detail.machine ?? ''}`;
@@ -202,13 +226,21 @@
         const [ex, machine] = key.split('\n');
         return [key, await lastPerformance(ex, { before, excludeWorkoutId: id, machine: machine || undefined })] as const;
       }),
-    ).then((rows) => (last = Object.fromEntries(rows)));
+    ).then((rows) => {
+      last = Object.fromEntries(rows);
+      lastLoaded = true;
+    });
   });
 
   /** Grips the chips leave out: what the coach doesn't suggest at this workout's gym today. */
   let unsuggested = $state<Set<string>>(new Set());
   $effect(() => {
-    if (logging) void unsuggestedAt(id).then((found) => (unsuggested = found));
+    if (logging) {
+      void unsuggestedAt(id).then((found) => {
+        unsuggested = found;
+        gripsLoaded = true;
+      });
+    }
   });
   /** Grips the chips leave out for one exercise: those and what's already in the workout. */
   const gripsHidden = $derived(new Set([...unsuggested, ...entries.map((e) => e.exerciseId)]));
@@ -254,6 +286,28 @@
     };
   }
 
+  let scrolled = false;
+  /** The card of the set last selected, to know when the page moves on from one just finished. */
+  let selectedEntry: number | undefined;
+  /** Where the next card comes to rest under the one that folded, which stays in sight above it. */
+  const NEXT_CARD_TOP = 84;
+
+  /**
+   * Moves the page so `card` goes from where it is to NEXT_CARD_TOP, a frame at a time. The card above
+   * is folding meanwhile, so the two read as one motion and nothing jumps.
+   */
+  function glide(card: HTMLElement) {
+    const from = card.getBoundingClientRect().top;
+    const length = dur(MOTION.slow);
+    const started = performance.now();
+    const step = (now: number) => {
+      const done = length ? Math.min(1, (now - started) / length) : 1;
+      window.scrollBy(0, card.getBoundingClientRect().top - (from + (NEXT_CARD_TOP - from) * easeOut(done)));
+      if (done < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
   /**
    * The selected row stays in view above the dock. A row already in view leaves the page where it is;
    * one that isn't takes its whole card to the top when both fit, so the next sets of that exercise
@@ -261,16 +315,26 @@
    */
   $effect(() => {
     const setId = openSetId;
-    if (!setId) return;
+    // The first scroll waits for the cards to take their size, and goes straight there.
+    if (!setId || !settled) return;
+    const instant = reducedMotion() || !scrolled;
+    scrolled = true;
+    const [left, entry] = untrack(() => {
+      const previous = entries.find((e) => e.entry === selectedEntry);
+      const next = entries.find((e) => e.sets.some((s) => s.id === setId))?.entry;
+      selectedEntry = next;
+      return [previous && previous.entry !== next && previous.sets.every((s) => s.done), next] as const;
+    });
     void tick().then(() => {
       const row = document.querySelector<HTMLElement>(`[data-set="${CSS.escape(setId)}"]`);
       const card = row?.closest('section');
       if (!row || !card) return;
+      if (left && logging && entry !== undefined) return glide(card);
       const clear = parseFloat(getComputedStyle(row).scrollMarginBottom) || 0;
       const { top, bottom } = row.getBoundingClientRect();
       if (top >= 0 && bottom <= window.innerHeight - clear) return;
       const fits = bottom - card.getBoundingClientRect().top <= window.innerHeight - clear;
-      (fits ? card : row).scrollIntoView({ block: fits ? 'start' : 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      (fits ? card : row).scrollIntoView({ block: fits ? 'start' : 'nearest', behavior: instant ? 'auto' : 'smooth' });
     });
   });
 
@@ -332,10 +396,10 @@
     });
   }
 
-  /** Another grip of the same movement in the exercise's place, with the sets it would get if planned there. */
+  /** Another grip of the same movement in the exercise's place: its own numbers, in as many sets as before. */
   function swapGrip(detail: (typeof details)[number], nextId: string) {
     const entry = detail.entry.entry;
-    return save(replaceAsPlanned(id, entry, nextId), async (snapshot) => {
+    return save(replaceAsPlanned(id, entry, nextId, { keepCount: true }), async (snapshot) => {
       const next = await getExercise(nextId);
       undoToast(t('workout.gripSwapped', { name: next ? nameOf(next) : '' }), snapshot);
       const sets = await db.sets.where('workoutId').equals(id).toArray();
@@ -365,6 +429,25 @@
         if (logging) openSetId = groupEntries(sets).find((e) => e.entry === entry)?.sets.find((s) => !s.done)?.id ?? null;
       });
     });
+  }
+
+  /**
+   * Runs a change to a card's sets as a whole: a suggestion used, or taken back. The set being logged
+   * there moves to the card's first one to do, which can be a warm-up just added; without this the
+   * dock closes when its set is one taken out.
+   */
+  function rewrite<T>(entry: Entry, write: Promise<T>): Promise<T | undefined> {
+    const here = entry.sets.some((s) => s.id === openSetId);
+    return write.then(
+      async (result) => {
+        if (logging && here) {
+          const sets = await db.sets.where('workoutId').equals(id).toArray();
+          openSetId = groupEntries(sets).find((e) => e.entry === entry.entry)?.sets.find((s) => !s.done)?.id ?? openSetId;
+        }
+        return result;
+      },
+      (error) => (saveFailed(error), undefined),
+    );
   }
 
   function newSet(entry: Entry) {
@@ -560,7 +643,7 @@
       </button>
     {/if}
 
-    <div class="exercises content-in">
+    <div class="exercises" class:unseen={!settled}>
       {#each details as detail, index (detail.entry.entry)}
         <div
           animate:flip={{ duration: dur(MOTION.base), easing: easeOut }}
@@ -587,12 +670,14 @@
             onpickmachine={(key) => pickMachine(detail, key)}
             onaddmachine={() => void save(addMachineToEntry(id, detail.entry.entry))}
             onrenamemachine={() => renameEntryMachine(detail)}
-            onsuggest={workout.status === 'done' ? undefined : (suggestion, view) => save(applySuggestion(workout.id, detail.entry.entry, suggestion, view))}
+            onsuggest={workout.status === 'done' ? undefined : (suggestion, view) => rewrite(detail.entry, applySuggestion(workout.id, detail.entry.entry, suggestion, view))}
+            onundo={(snapshot) => void rewrite(detail.entry, restoreSnapshot(snapshot))}
             notes={detail.notes}
             offDay={isOffDay(detail.notes, appSettings.customTags)}
             onnote={(set) => openNote(detail, set)}
             ongrip={workout.status === 'done' ? undefined : (nextId) => swapGrip(detail, nextId)}
             {gripsHidden}
+            onready={() => lineReady(detail.entry.entry)}
           />
         </div>
       {:else}
@@ -604,7 +689,7 @@
       <div class="resting"><RestTimer {rest} /></div>
     {/if}
 
-    <div class="bar" class:sticky={workout.status !== 'done' && !selected}>
+    <div class="bar" class:unseen={!settled} class:sticky={workout.status !== 'done' && !selected}>
       <button class="btn add" aria-label={t('workout.addExercise')} onclick={() => openPicker(null)}>
         <Icon name="plus" size={24} />
       </button>
@@ -742,7 +827,20 @@
   .exercises :global(section.exercise) {
     scroll-margin-top: calc(var(--safe-top) + 8px);
   }
+  /* Takes its room but isn't seen while the screen is still filling in; then fades in. */
+  .exercises,
+  .bar {
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+  .exercises.unseen,
+  .bar.unseen {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
+  }
   .exercises {
+    /* The page is moved by hand as cards fold (glide()); the browser mustn't move it too. */
+    overflow-anchor: none;
     display: flex;
     flex-direction: column;
     gap: 10px;

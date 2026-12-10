@@ -184,7 +184,8 @@ migration that is tested.
   `suggestionInputs()` too.
 - Logger layout stays put: nothing above a set appears, disappears or changes height from checking it
   off. Grip chips are one sideways-scrolling row and stay, disabled, once a set is done; open warm-ups
-  don't fold themselves; a line that comes with done sets goes under the sets. The page scrolls only
+  don't fold themselves (a whole exercise does, once its last set is done, as the page moves on to the
+  next one in one motion); cards show only once their lines have loaded; a line that comes with done sets goes under the sets. The page scrolls only
   when the next row is out of view, bringing its card to the top.
 - Workout summary (`/summary/:id`, src/lib/coach/data.ts): shown after finishing and from a past
   workout's menu. Nothing in it is stored. Each exercise card is one row. Changes come from
@@ -275,6 +276,8 @@ migration that is tested.
   region in any kind of lift, then the same kind of lift for the muscle. In Plan mode, for an item of
   this week's plan, those are ranked by the week first (`rankForSlot()`, see Modes). It also sets how the replaced
   exercise comes back in plans, the same Suggest / Sometimes / Don't suggest as its page.
+- Grip chips swap the same movement, so they keep the card's number of warm-ups and work sets
+  (`keepCount`), with the new grip's numbers. Replace from the menu takes the planned count.
 - Set counts (src/lib/coach/volume.ts): the user's own `workSets`, else their usual, else worked out
   from the week for something new. Something never done (on any machine) gets `FIRST_TIME_SETS` (2) at
   most, in Plan and History mode alike, to find a working weight; no set more goes on it. A first

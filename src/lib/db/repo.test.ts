@@ -532,6 +532,18 @@ describe('replacing an exercise', () => {
       expect(back.sets.filter((s) => s.extra)).toHaveLength(1);
     });
 
+    it('keeps the number of sets on a grip swap, with the new grip’s numbers', async () => {
+      const { replaceAsPlanned } = await import('../coach/data');
+      await history(false);
+      const id = await today();
+      const before = (await entryOf(id)).sets;
+
+      await replaceAsPlanned(id, 2, 'leg-press', { keepCount: true });
+      const swapped = (await entryOf(id)).sets;
+      expect(swapped.map((s) => [s.kind, !!s.extra])).toEqual(before.map((s) => [s.kind, !!s.extra]));
+      expect(new Set(swapped.map((s) => s.exerciseId))).toEqual(new Set(['leg-press']));
+    });
+
     it('starts a first time from the sibling, with no set more', async () => {
       const { replaceAsPlanned } = await import('../coach/data');
       await history(false);

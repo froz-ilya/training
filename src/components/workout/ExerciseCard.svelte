@@ -15,7 +15,7 @@
   import { nameOf } from '../../lib/exercises.svelte';
   import { t } from '../../lib/i18n.svelte';
   import { fmtCompact, percentValue, weightHeading } from './display';
-  import type { Performance } from '../../lib/db/repo';
+  import type { Performance, Snapshot } from '../../lib/db/repo';
   import type { Suggestion } from '../../lib/coach/suggest';
   import type { ExerciseView } from '../../lib/coach/data';
   import type { Entry } from '../../lib/workout/entries';
@@ -43,6 +43,8 @@
     onaddmachine,
     onrenamemachine,
     onsuggest,
+    onundo,
+    onready,
     notes,
     offDay,
     onnote,
@@ -78,7 +80,11 @@
     onaddmachine?: () => void;
     onrenamemachine?: () => void;
     /** Given while the workout can still change: applying fills in the unfinished sets. */
-    onsuggest?: (suggestion: Suggestion, view: ExerciseView) => void;
+    onsuggest?: (suggestion: Suggestion, view: ExerciseView) => Promise<Snapshot | undefined>;
+    /** Puts back what using a suggestion changed. */
+    onundo?: (snapshot: Snapshot) => void;
+    /** The suggestion line has loaded; called only where there is one (`onsuggest`). */
+    onready?: () => void;
     /** Comments on this exercise in this workout. */
     notes: ExerciseNote[];
     /** A tag says today doesn't reflect the exercise, so a dip isn't shown as a loss. */
@@ -108,6 +114,41 @@
     const row = chip.parentElement;
     if (row) row.scrollLeft = chip.offsetLeft - row.offsetLeft - (row.clientWidth - chip.offsetWidth) / 2;
   }
+
+  /** Set for a moment after a suggestion is used, to show which numbers it put in. */
+  let filled = $state(false);
+  let filledTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** What the last "Use" changed, and the sets done then: checking one off since keeps it for good. */
+  let used = $state.raw<{ snapshot: Snapshot; done: string } | null>(null);
+  const doneIds = $derived(entry.sets.filter((s) => s.done).map((s) => s.id).join());
+  const canUndo = $derived(!!used && used.done === doneIds);
+
+  function undo() {
+    if (!used) return;
+    onundo?.(used.snapshot);
+    used = null;
+  }
+
+  function use(suggestion: Suggestion, view: ExerciseView) {
+    const done = doneIds;
+    void onsuggest?.(suggestion, view).then((snapshot) => (used = snapshot ? { snapshot, done } : null));
+    filled = true;
+    clearTimeout(filledTimer);
+    filledTimer = setTimeout(() => (filled = false), 900);
+  }
+
+  /**
+   * An exercise with every set done folds to a line of what was done, which opens it again. It stays
+   * open while one of its sets is selected, and opens by itself with a set to do (added, unchecked).
+   */
+  const finished = $derived(checkable && entry.sets.length > 0 && entry.sets.every((s) => s.done));
+  const selectedHere = $derived(entry.sets.some((s) => s.id === openSetId));
+  let reopened = $state(false);
+  $effect.pre(() => {
+    if (!finished) reopened = false;
+  });
+  const folded = $derived(finished && !reopened && !selectedHere);
 
   const load = $derived(exercise?.load ?? 'weight');
   const levels = $derived(!!exercise?.levels);
@@ -242,6 +283,19 @@
     <button type="button" class="icon-btn menu" aria-label={t('workout.more')} onclick={onmenu}><Icon name="more" size={20} /></button>
   </header>
 
+  {#if finished}
+    <button type="button" class="done-line" aria-expanded={!folded} onclick={() => (reopened = folded)}>
+      <span class="chevron" class:open={!folded}><Icon name="chevron" size={14} /></span>
+      <span class="done-text">
+        <b>{t('workout.exerciseDone')}</b>
+        {#if folded}· {(workSets.length ? workSets : entry.sets).map((s) => fmtCompact(s, load)).join(', ')}{/if}
+      </span>
+      <span class="sr">{folded ? t('workout.showSets') : t('workout.hideSets')}</span>
+    </button>
+  {/if}
+
+  {#if !folded}
+  <div class="body" transition:collapse>
   <p class="context">
     {#if last}
       {t('workout.lastDate', { date: lastDate(last.date) })}
@@ -279,11 +333,11 @@
 
   {#if onsuggest}
     {#key `${entry.exerciseId}:${position}:${machineKey}`}
-      <SetSuggestion exerciseId={entry.exerciseId} {position} machine={machineKey} onapply={onsuggest} />
+      <SetSuggestion exerciseId={entry.exerciseId} {position} machine={machineKey} sets={entry.sets} onapply={use} onundo={canUndo ? undo : undefined} {onready} />
     {/key}
   {/if}
 
-  <div class="sets" class:time={load === 'time'} class:checkable class:levels>
+  <div class="sets" class:filled class:time={load === 'time'} class:checkable class:levels>
     <div class="columns" aria-hidden="true">
       <span>{t('workout.col.set')}</span>
       <span>{t('workout.col.last')}</span>
@@ -296,7 +350,8 @@
     </div>
 
     {#if warmups.length}
-      <div class="warmups">
+      <!-- The block grows in as one, at the pace a row leaving the card shrinks, so the card never overshoots. -->
+      <div class="warmups" transition:collapse>
         <button type="button" class="warmups-toggle" aria-expanded={warmupsShown} onclick={toggleWarmups}>
           <span class="chevron" class:open={warmupsShown}><Icon name="chevron" size={14} /></span>
           <span class="warmups-text">
@@ -334,6 +389,8 @@
       {t('notes.add')}
     </button>
   </div>
+  </div>
+  {/if}
 </section>
 
 <style>
@@ -366,6 +423,46 @@
     color: var(--accent-strong);
     box-shadow: inset 0 0 0 1px var(--accent-strong);
     cursor: default;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .sets.filled :global(.row:has(.check:not(.checked)) .value) {
+      animation: filled 900ms var(--ease);
+    }
+  }
+  @keyframes filled {
+    25% {
+      color: var(--accent);
+      transform: scale(1.12);
+    }
+  }
+  .body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .done-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 4px;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .done-line b {
+    color: var(--good-strong);
+  }
+  .done-text {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .exercise {
     display: flex;

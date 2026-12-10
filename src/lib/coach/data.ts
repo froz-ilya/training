@@ -780,8 +780,8 @@ export async function loadExerciseView(id: string, position?: number, machine?: 
  * The replaced exercise's Focus sets more (`extra`) go with its place when they still fit (see
  * keepsExtraSets()), so swapping one exercise for a like one, and back, keeps them.
  */
-export async function replaceAsPlanned(workoutId: string, entry: number, exerciseId: string): Promise<Snapshot> {
-  return replaceExercise(workoutId, entry, exerciseId, (await replacementSets(workoutId, entry, exerciseId)) ?? undefined);
+export async function replaceAsPlanned(workoutId: string, entry: number, exerciseId: string, { keepCount = false } = {}): Promise<Snapshot> {
+  return replaceExercise(workoutId, entry, exerciseId, (await replacementSets(workoutId, entry, exerciseId)) ?? undefined, keepCount);
 }
 
 /** The sets replaceAsPlanned() puts in, or null to start as an added exercise does. */
@@ -827,7 +827,7 @@ function keepsExtraSets(before: Exercise, view: ExerciseView): boolean {
  * limitation): a suggestion that eases off (pain, a break, a lighter week, a last set that adds little,
  * one fewer) or a first time drops the open ones, as Focus wouldn't have planned them. Done sets stay.
  */
-export function applySuggestion(workoutId: string, entry: number, suggestion: Suggestion, view: ExerciseView): Promise<void> {
+export function applySuggestion(workoutId: string, entry: number, suggestion: Suggestion, view: ExerciseView): Promise<Snapshot> {
   // Judged on the suggestion applied, not by identity: `view` may be a reactive copy. With no
   // suggestion of its own, what's shown is a first time's start, which gets no set more.
   const keepExtras = !!view.suggestion && !view.limit && takesMore({ ...view, suggestion });

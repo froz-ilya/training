@@ -12,6 +12,9 @@
   import VolumeHint from './VolumeHint.svelte';
   import { loadExerciseView, suggestionInputs, type ExerciseView } from '../../lib/coach/data';
   import type { Suggestion } from '../../lib/coach/suggest';
+  import { isApplied } from '../../lib/workout/applied';
+  import type { WorkoutSet } from '../../lib/types';
+  import Icon from '../Icon.svelte';
   import { reasonText } from '../../lib/coach/text';
   import { t } from '../../lib/i18n.svelte';
   import { fmtPlanned } from '../workout/display';
@@ -29,11 +32,26 @@
     exerciseId,
     position,
     machine,
+    sets,
     onapply,
-  }: { exerciseId: string; position?: number; machine?: string; onapply?: (suggestion: Suggestion, view: ExerciseView) => void } = $props();
+    onundo,
+    onready,
+  }: {
+    exerciseId: string;
+    position?: number;
+    machine?: string;
+    /** The card's sets, which tell whether the suggestion is already in them. */
+    sets?: WorkoutSet[];
+    onapply?: (suggestion: Suggestion, view: ExerciseView) => void;
+    /** Given while the last use can be taken back. */
+    onundo?: () => void;
+    /** The line is as it will be (or there's none): the screen can show without it moving things later. */
+    onready?: () => void;
+  } = $props();
 
   const keyOf = () => `${exerciseId}\n${position ?? ''}\n${machine ?? ''}`;
   let view = $state<ExerciseView | null>(untrack(() => seen.get(keyOf()) ?? null));
+  if (untrack(() => seen.has(keyOf()))) untrack(() => onready?.());
   let expanded = $state(false);
   let capOpen = $state(false);
 
@@ -57,8 +75,13 @@
     let current = true;
     const key = untrack(keyOf);
     loadExerciseView(id, place, on).then(
-      (v) => current && (seen.set(key, v), (view = v)),
-      (e) => console.error(e),
+      (v) => {
+        if (!current) return;
+        seen.set(key, v);
+        view = v;
+        onready?.();
+      },
+      (e) => (console.error(e), onready?.()),
     );
     return () => (current = false);
   });
@@ -68,6 +91,7 @@
   // Something new shows its start from a family sibling, when one fits.
   const suggestion = $derived(view?.suggestion ?? view?.firstTime ?? null);
   const load = $derived(view?.exercise.load ?? 'weight');
+  const applied = $derived(!!sets && !!suggestion && isApplied(sets, suggestion.sets));
   /** The level sits on the sets, not on the suggestion. */
   const level = $derived(suggestion?.sets.find((s) => s.kind === 'work')?.level);
   const offer = $derived(view?.cap.offer);
@@ -77,8 +101,13 @@
   <div class="suggestion">
     <div class="line">
       <b>{t('coach.suggest.today')} <span class="set">{fmtPlanned({ ...suggestion, level }, load)}</span></b>
-      {#if onapply}
-        <button class="apply" onclick={() => suggestion && view && onapply?.(suggestion, view)}>{t('coach.suggest.apply')}</button>
+      {#if onapply && applied && onundo}
+        <button class="apply" onclick={onundo}>{t('common.undo')}</button>
+      {:else if onapply}
+        <button class="apply" class:applied disabled={applied} onclick={() => suggestion && view && onapply?.(suggestion, view)}>
+          {#if applied}<Icon name="check" size={16} />{/if}
+          {t(applied ? 'coach.suggest.applied' : 'coach.suggest.apply')}
+        </button>
       {/if}
     </div>
     <button class="reason muted small" class:expanded={open} aria-expanded={open} onclick={() => (expanded = !expanded)}>
@@ -117,7 +146,20 @@
     display: inline-block;
     max-width: 100%;
   }
+  .apply.applied {
+    background: none;
+    color: var(--good-strong);
+  }
   .apply {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    /* The same room before and after, so the numbers beside it don't re-wrap. */
+    min-width: 8.5em;
+    transition:
+      background-color var(--dur) var(--ease),
+      color var(--dur) var(--ease);
     flex-shrink: 0;
     min-height: 44px;
     padding: 4px 12px;

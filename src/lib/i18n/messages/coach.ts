@@ -24,6 +24,7 @@ export const en = {
 
   'coach.suggest.today': 'Today',
   'coach.suggest.apply': 'Use',
+  'coach.suggest.applied': 'Applied',
   'coach.next.title': 'Next workout',
   'coach.next.edit': 'Edit',
   'coach.next.first': 'First time',
@@ -219,6 +220,7 @@ export const de: Translation<typeof en> = {
 
   'coach.suggest.today': 'Heute',
   'coach.suggest.apply': 'Übernehmen',
+  'coach.suggest.applied': 'Übernommen',
   'coach.next.title': 'Nächstes Training',
   'coach.next.edit': 'Bearbeiten',
   'coach.next.first': 'Zum ersten Mal',
@@ -416,6 +418,7 @@ export const ru: RuTranslation<typeof en> = {
 
   'coach.suggest.today': 'Сегодня',
   'coach.suggest.apply': 'Применить',
+  'coach.suggest.applied': 'Применено',
   'coach.next.title': 'Следующая тренировка',
   'coach.next.edit': 'Изменить',
   'coach.next.first': 'В первый раз',

@@ -257,12 +257,12 @@ async function fillBlankEntries(workoutId: string, plan: WorkoutPlan): Promise<v
  * entry's Focus sets more (`extra`) stay as many as they are, at the numbers of the suggestion's last
  * work set (applySuggestion() in src/lib/coach/data.ts decides); without it, only the extras `sets` has.
  */
-export function applyPlan(workoutId: string, entry: number, sets: PlannedSet[], { keepExtras = false }: { keepExtras?: boolean } = {}): Promise<void> {
+export function applyPlan(workoutId: string, entry: number, sets: PlannedSet[], { keepExtras = false }: { keepExtras?: boolean } = {}): Promise<Snapshot> {
   return db.transaction('rw', db.workouts, db.sets, async () => {
     const all = await db.sets.where('workoutId').equals(workoutId).toArray();
     const current = all.filter((s) => s.entry === entry).sort((a, b) => a.order - b.order);
     const first = current[0];
-    if (!first) return;
+    if (!first) return { workouts: [], sets: [] };
     const lastWork = sets.filter((s) => s.kind === 'work' && !s.extra).at(-1);
     const extras = current.filter((s) => s.extra).length;
     const wanted = keepExtras && lastWork && extras ? [...sets.filter((s) => !s.extra), ...Array.from({ length: extras }, () => ({ ...lastWork, extra: true }))] : sets;
@@ -287,6 +287,9 @@ export function applyPlan(workoutId: string, entry: number, sets: PlannedSet[], 
     await db.sets.bulkDelete(unfinished.map((s) => s.id));
     await db.sets.bulkPut(placed);
     await touch(workoutId);
+    // For "Undo": the open sets as they were, and the ids that weren't there before.
+    const had = new Set(unfinished.map((s) => s.id));
+    return { workouts: [], sets: unfinished, added: placed.map((s) => s.id).filter((id) => !had.has(id)) };
   });
 }
 
@@ -744,9 +747,10 @@ export function undoMachineMove(move: MachineMove): Promise<void> {
  * Puts `exerciseId` in the place of the exercise at `entry`, with `planned` sets when given (what the
  * coach plans for it there: replaceAsPlanned() in src/lib/coach/data.ts), else the sets it would get
  * if added. Only for an exercise with nothing done yet, so no logged work is lost. Its comments go
- * with it, unless the workout has it a second time.
+ * with it, unless the workout has it a second time. `keepCount` keeps the card's number of warm-ups
+ * and work sets (a grip swap is the same movement), with the new exercise's numbers.
  */
-export function replaceExercise(workoutId: string, entry: number, exerciseId: string, planned?: PlannedSet[]): Promise<Snapshot> {
+export function replaceExercise(workoutId: string, entry: number, exerciseId: string, planned?: PlannedSet[], keepCount = false): Promise<Snapshot> {
   return db.transaction('rw', [db.workouts, db.sets, db.exerciseNotes, db.customExercises, db.gyms, db.machines], async () => {
     const workout = await db.workouts.get(workoutId);
     if (!workout || workout.status === 'done') throw new Error('Workout is finished');
@@ -758,15 +762,36 @@ export function replaceExercise(workoutId: string, entry: number, exerciseId: st
     const notes = await db.exerciseNotes.where('workoutId').equals(workoutId).toArray();
     const removed = notes.filter((n) => n.exerciseId === old && !others.has(n.exerciseId));
     const base = { workoutId, exerciseId, date: workout.date, entry };
-    const added = planned?.length
+    const rows = planned?.length
       ? planRows({ ...base, machineId: (await startingPoint(workout, base)).machineId }, planned)
       : await startingSets(workout, { ...base, done: false });
+    const added = keepCount ? asMany(rows, sets) : rows;
     await db.sets.bulkDelete(sets.map((s) => s.id));
     await db.exerciseNotes.bulkDelete(removed.map((n) => n.id));
     await db.sets.bulkAdd(added);
     await touch(workoutId);
     return { workouts: [], sets, notes: removed, added: added.map((s) => s.id) };
   });
+}
+
+/**
+ * `rows` with as many warm-ups and work sets as `old` has: extra ones go from the end, missing ones
+ * repeat the last of their kind (the old card's, when `rows` has none). The old sets more (`extra`)
+ * stay marked, so the usual set count still leaves them out.
+ */
+function asMany(rows: WorkoutSet[], old: WorkoutSet[]): WorkoutSet[] {
+  return (['warmup', 'work'] as const)
+    .flatMap((kind) => {
+      const was = old.filter((s) => s.kind === kind).sort((a, b) => a.order - b.order);
+      const now = rows.filter((s) => s.kind === kind);
+      const source = now.length ? now : was.map((s) => ({ ...s, exerciseId: rows[0]!.exerciseId, machineId: rows[0]!.machineId }));
+      const extras = was.filter((s) => s.extra).length;
+      return was.map((_, i) => {
+        const { extra: _x, ...row } = source[Math.min(i, source.length - 1)]!;
+        return { ...row, id: newId(), ...(i >= was.length - extras && { extra: true }) };
+      });
+    })
+    .map((row, order) => ({ ...row, order }));
 }
 
 export function removeExercise(workoutId: string, entry: number): Promise<Snapshot> {

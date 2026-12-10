@@ -39,7 +39,7 @@ export function isTabRoot(path: string): boolean {
 
 /** Whether a path leads to a page; anything else is a bad link, which gets the not-found page. */
 export function isKnownRoute(path: string): boolean {
-  return isTabRoot(path) || path === '/import' || path === '/body/weight' || path === '/exercises' || path === '/gym' || path === '/week' || path === '/plan-setup' || path === '/frequency' || path === '/week-plan' || path === '/nutrition' || path === '/nutrition-settings' || /^\/(workout|summary|group|exercise)\/[^/]+$/.test(path);
+  return isTabRoot(path) || path === '/import' || path === '/body/weight' || path === '/exercises' || path === '/review' || path === '/gym' || path === '/week' || path === '/plan-setup' || path === '/frequency' || path === '/week-plan' || path === '/nutrition' || path === '/nutrition-settings' || /^\/(workout|summary|group|exercise)\/[^/]+$/.test(path);
 }
 
 let idx = 0;

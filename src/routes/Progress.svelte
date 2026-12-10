@@ -95,6 +95,15 @@
           {/each}
         </div>
         <p class="muted small note">{t('progress.overviewNote')}</p>
+        <div class="list reviews">
+          <a class="list-item" href="#/review">
+            <span class="body">
+              <span class="title">{t('review.title')}</span>
+              <span class="sub">{t('review.sub')}</span>
+            </span>
+            <span class="go"><Icon name="chevron" size={16} /></span>
+          </a>
+        </div>
       </div>
 
       <!-- The careful note about lifts and protein; the weekly protein and creatine charts are on Weight (`/body`). -->
@@ -201,6 +210,9 @@
   }
   .note {
     margin: 8px 4px 0;
+  }
+  .reviews {
+    margin-top: 12px;
   }
   /* The period drops under the title when the language runs long on a narrow phone. */
   .body-title {

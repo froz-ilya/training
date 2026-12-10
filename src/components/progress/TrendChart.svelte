@@ -15,8 +15,9 @@
   import { fmtNumber, t } from '../../lib/i18n.svelte';
 
   /**
-   * One axis in kg (or seconds): the line is the estimate, the dots the heaviest set. Hover or
-   * touch shows a session; the sessions list on the page is the table view of the same data.
+   * One axis in kg (or seconds): the line is the estimate, the dots the heaviest set. The value above
+   * the plot is the latest, with its change over the range; a finger or the mouse along the plot reads
+   * any session there, so nothing covers the line. The sessions list on the page is the table view.
    */
   let {
     points,
@@ -140,11 +141,58 @@
     active = best;
   }
 
+  /** A touch has no "leave", so a second tap on the same session closes it, as a tap elsewhere does. */
+  let plot = $state<HTMLElement>();
+  let reopened = false;
+  let pressed: number | null = null;
+  function press(e: PointerEvent) {
+    const before = active;
+    pick(e);
+    reopened = e.pointerType !== 'mouse' && before === active;
+    pressed = active;
+  }
+  function move(e: PointerEvent) {
+    pick(e);
+    // A drag that went elsewhere is reading, not a second tap.
+    if (active !== pressed) reopened = false;
+  }
+  function release() {
+    if (reopened) active = null;
+    reopened = false;
+  }
+  function pressOutside(e: PointerEvent) {
+    if (!plot?.contains(e.target as Node)) active = null;
+  }
+
   const current = $derived(active !== null ? shown[active] : null);
-  const tipLeft = $derived(active !== null ? Math.max(4, Math.min(x(active) - 80, width - 164)) : 0);
+  const read = $derived(current ?? shown[shown.length - 1]);
+  /** Over the range shown, from the latest machine or gym change on: numbers don't compare across one. */
+  const change = $derived.by(() => {
+    const from = changes.reduce((latest, d) => (d > latest ? d : latest), '');
+    const list = shown.filter((p) => p.date >= from);
+    if (list.length < 2) return null;
+    const delta = Math.round((list[list.length - 1].value - list[0].value) * 10) / 10;
+    const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
+    return { delta: `${sign}${format(Math.abs(delta))}`, date: list[0].date, up: delta > 0 };
+  });
 </script>
 
+<svelte:window onpointerdown={pressOutside} />
+
 <div class="trend">
+  {#if read}
+    <div class="readout">
+      <b>{format(read.value)}</b>
+      <span class="muted small">{fmtDate(read.date)}</span>
+      <span class="small second" class:up={!current && change?.up}>
+        {#if current}
+          {current.label}
+        {:else if change}
+          {t('exercise.chart.since', { delta: change.delta, date: fmtDate(change.date, { day: 'numeric', month: 'short', year: 'numeric' }) })}
+        {/if}
+      </span>
+    </div>
+  {/if}
   <div class="top">
     <div class="legend">
       <span><i class="key line"></i>{lineLabel}</span>
@@ -159,16 +207,18 @@
     {/each}
   </div>
 
-  <div class="plot" bind:clientWidth={width}>
+  <div class="plot" bind:this={plot} bind:clientWidth={width}>
     {#if width > 0}
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_click_events_have_key_events -->
       <svg
         {width}
         height={HEIGHT}
         role="img"
         aria-label={summary}
-        onpointermove={pick}
-        onpointerdown={pick}
+        onpointermove={move}
+        onpointerdown={press}
+        onclick={release}
+        onpointercancel={() => (active = null)}
         onpointerleave={(e) => e.pointerType === 'mouse' && (active = null)}
       >
         {#each scale.ticks as tick (tick)}
@@ -201,13 +251,6 @@
           <circle class="series-end" cx={x(active)} cy={y(current.value)} r="5" />
         {/if}
       </svg>
-      {#if current}
-        <div class="tip" style:left="{tipLeft}px">
-          <b>{fmtDate(current.date)}</b>
-          <span>{current.label}</span>
-          <span class="muted">{lineLabel}: {format(current.value)}</span>
-        </div>
-      {/if}
     {/if}
   </div>
 </div>
@@ -308,21 +351,25 @@
     stroke: var(--surface);
     stroke-width: 2;
   }
-  .tip {
-    position: absolute;
-    top: 0;
-    width: 160px;
-    padding: 6px 10px;
-    border-radius: var(--radius-xs);
-    background: var(--surface-raised);
-    box-shadow: var(--shadow-lg);
-    font-size: 13px;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    pointer-events: none;
+  /* Every line keeps its height, so reading along the plot never moves it. */
+  .readout {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
+    column-gap: 8px;
+    margin-bottom: 10px;
   }
-  .tip b {
-    font-weight: 700;
+  .readout b {
+    font-family: var(--font-display);
+    font-size: 28px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+  }
+  .second {
+    grid-column: 1 / -1;
+    min-height: 20px;
+  }
+  .second.up {
+    color: var(--good-strong);
   }
 </style>

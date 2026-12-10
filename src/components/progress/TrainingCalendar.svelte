@@ -7,9 +7,12 @@
   let { weeks }: { weeks: CalendarDay[][] } = $props();
 
   let picked = $state<CalendarDay | null>(null);
+  let grid = $state<HTMLElement>();
 </script>
 
-<div class="calendar" style:--columns={weeks.length} role="group" aria-label={t('progress.calendar')}>
+<svelte:window onpointerdown={(e) => !grid?.contains(e.target as Node) && (picked = null)} />
+
+<div class="calendar" bind:this={grid} style:--columns={weeks.length} role="group" aria-label={t('progress.calendar')}>
   {#each weeks as week, w (w)}
     {#each week as day (day.date)}
       {#if day.future}

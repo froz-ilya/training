@@ -16,7 +16,7 @@
   const entries = $derived(log.value ?? []);
   const newestFirst = $derived([...entries].reverse());
   const latest = $derived(entries[entries.length - 1]);
-  const points = $derived(entries.map((e): TrendPoint => ({ date: e.date, value: e.kg, label: fmtKg(e.kg) })));
+  const points = $derived(entries.map((e): TrendPoint => ({ date: e.date, value: e.kg, label: '' })));
 
   const today = toISODate();
   /** About the first weeks of a creatine run, when the water it brings shows on the scales. */

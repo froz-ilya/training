@@ -26,7 +26,7 @@ import type { PairingReason } from './pairing';
 import { planNextType, skippedRotation, rotationTypeCount, typeGroups, type NextPick, type RotationWorkout, type TypeReason, type VariantReason } from './next';
 import { coachGoals } from './mode';
 import { alternateRange, capOptions, capRange, lighterWeekActive, MAX_WORK_SETS, needsOptions, resolveOutcomes } from './plateau';
-import { countRecent, groupSummaries, type GroupSummary, type Overview } from './overview';
+import { countRecent, groupSummaries, type Count, type GroupSummary, type Overview } from './overview';
 import { adjustPoints, entryRanks, learnPositionCost } from './position';
 import { getSameMachine } from './sameMachine';
 import { replacementOptions } from './standIn';
@@ -34,6 +34,7 @@ import { exerciseStatus, type ExerciseStatus } from './status';
 import { doneAt, gearFromHistory, gymGear, ruledOut, workoutsAt, type GymGear } from './gym';
 import { GEAR_IDS, gearOf, type GearId } from '../catalog/gear';
 import { gymOf } from '../gyms';
+import { periodKey, periodOf, periodProgress, weekdayCounts, weekStreak, within, type Period, type Progression, type ReviewKind } from './review';
 import { atLatestLevel, bodyKg, comparableBefore, doneWork, isMeasured, leadSet, markHeldBack, repRange, restartDate, sinceBaseline, strengthPoints, type PriorWork, type RepRange, type Session, type SessionSet, type StrengthPoint } from './strength';
 import { BREAK_MIN_DAYS, climbRange, suggestSets, usualWorkSets, type ReasonCode, type SetPlan, type Suggestion } from './suggest';
 import { calendarWeeks, exerciseRecords, newBests, weeklyVolume, weekStart, type CalendarDay, type NewBest, type WeekVolume } from './summary';
@@ -965,6 +966,126 @@ export async function loadProgress(): Promise<ProgressData> {
     calendar,
     workouts: workouts.size,
     workoutsInCalendar: calendar.flat().filter((d) => d.trained).length,
+  };
+}
+
+export interface ReviewData {
+  period: Period;
+  /** The key of the first workout's month or year; none without workouts. */
+  first: string | null;
+  workouts: Count;
+  sets: Count;
+  bests: Count;
+  /** Time in the workouts whose time is known; 0 = none. */
+  minutes: number;
+  grown: (Progression & { exercise: Exercise })[];
+  still: { exercise: Exercise; sessions: number }[];
+  /** Work sets per muscle group, most first. */
+  groups: ({ group: MuscleGroup } & Count)[];
+  /** The days with a workout. */
+  days: string[];
+  /** Weight times reps over the work sets; added weight only for bodyweight exercises. */
+  volumeKg: number;
+  reps: number;
+  /** The typical length of a timed workout, in minutes; 0 = none timed. */
+  average: number;
+  weekStreak: number;
+  /** Workouts on each weekday, Monday first. */
+  weekdays: number[];
+  /** The exercises with the most work sets. */
+  top: { exercise: Exercise; sets: number }[];
+  /** What got the most work (`main`) and what got some (`helpers`), for the body map. */
+  regions: { main: BodyRegion[]; helpers: BodyRegion[] };
+  /** The first and last weigh-in of the period, when there are two. */
+  weight: { from: number; to: number } | null;
+}
+
+/** What a month or a year came to. */
+export async function loadReview(kind: ReviewKind, key: string): Promise<ReviewData> {
+  const [{ sets, workouts }, stored, exercises, weighIns] = await Promise.all([
+    finishedSets(),
+    readStored(),
+    exerciseMap(),
+    db.bodyWeights.orderBy('date').toArray(),
+  ]);
+  const period = periodOf(kind, key, toISODate());
+  const body = bodyKg(settings.bodyWeightKg);
+  const ranks = entryRanks(sets);
+  const count = (dates: string[]): Count => ({
+    current: dates.filter((d) => within(d, period)).length,
+    previous: dates.filter((d) => within(d, period.previous)).length,
+  });
+  const done = [...workouts.values()];
+  const bestDates: string[] = [];
+  const grown: ReviewData['grown'] = [];
+  const still: ReviewData['still'] = [];
+  for (const [id, rows] of group(sets, (s) => s.exerciseId)) {
+    const exercise = exercises.get(id);
+    if (!exercise) continue;
+    const baselines = stored.baselines.get(id) ?? [];
+    // Each machine has its own numbers; the one used most in a period speaks for the exercise.
+    const machines = [...perMachine(rows, exercise, workouts, stored.index).values()].map((own) => toSessions(own, ranks));
+    /** Comparable sessions as they stood at the end of a range, so a later machine change hides nothing. */
+    const asOf = (sessions: Session[], to: string) =>
+      atLatestLevel(sinceBaseline(sessions.filter((s) => s.date <= to), baselines.filter((b) => b.date <= to)));
+    for (const sessions of machines) {
+      for (const range of [period, period.previous]) {
+        bestDates.push(...newBests(asOf(sessions, range.to), exercise.load, body).filter((b) => within(b.date, range)).map((b) => b.date));
+      }
+    }
+    if (exercise.muscle === 'cardio') continue;
+    const [main] = machines
+      .map((sessions) => periodProgress(asOf(sessions, period.to), exercise.load, body, period))
+      .sort((a, b) => b.sessions - a.sessions);
+    if (main?.grown) grown.push({ ...main.grown, exercise });
+    else if (main?.still) still.push({ exercise, sessions: main.sessions });
+  }
+  const work = sets.filter((s) => s.kind === 'work');
+  const grouped = group(
+    work.filter((s) => exercises.has(s.exerciseId)),
+    (s) => groupOf(exercises.get(s.exerciseId)!.muscle),
+  );
+  const inside = done.filter((w) => within(w.date, period));
+  const weights = weighIns.filter((w) => w.kg > 0 && within(w.date, period));
+  const firstDate = done.map((w) => w.date).sort()[0];
+  const dates = inside.map((w) => w.date);
+  const timed = inside.filter((w) => w.minutes !== undefined);
+  const minutes = timed.reduce((sum, w) => sum + w.minutes!, 0);
+  const own = work.filter((s) => within(s.date, period) && exercises.has(s.exerciseId));
+  const perRegion = new Map<BodyRegion, number>();
+  for (const set of own) {
+    const worked = regionsOf(exercises.get(set.exerciseId)!);
+    for (const region of [...worked.main, ...worked.helpers]) perRegion.set(region, (perRegion.get(region) ?? 0) + weightOf(worked, region));
+  }
+  const half = Math.max(0, ...perRegion.values()) / 2;
+  return {
+    period,
+    first: firstDate ? periodKey(kind, firstDate) : null,
+    workouts: count(done.map((w) => w.date)),
+    sets: count(work.map((s) => s.date)),
+    bests: count(bestDates),
+    minutes,
+    grown: grown.sort((a, b) => b.gain - a.gain),
+    still: still.sort((a, b) => b.sessions - a.sessions),
+    groups: [...grouped]
+      .map(([name, list]) => ({ group: name as MuscleGroup, ...count(list.map((s) => s.date)) }))
+      .filter((g) => g.group !== 'cardio' && g.current > 0)
+      .sort((a, b) => b.current - a.current),
+    days: dates,
+    volumeKg: own.reduce((sum, s) => sum + s.weightKg * s.reps, 0),
+    reps: own.reduce((sum, s) => sum + s.reps, 0),
+    average: timed.length ? Math.round(minutes / timed.length) : 0,
+    weekStreak: weekStreak(dates),
+    weekdays: weekdayCounts(dates),
+    top: [...group(own, (s) => s.exerciseId)]
+      .map(([id, list]) => ({ exercise: exercises.get(id)!, sets: list.length }))
+      .sort((a, b) => b.sets - a.sets)
+      .slice(0, 5),
+    regions: {
+      main: [...perRegion].filter(([, n]) => n >= half).map(([region]) => region),
+      helpers: [...perRegion].filter(([, n]) => n < half).map(([region]) => region),
+    },
+    weight: weights.length > 1 ? { from: weights[0].kg, to: weights[weights.length - 1].kg } : null,
   };
 }
 

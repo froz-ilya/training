@@ -192,6 +192,9 @@ migration that is tested.
   `compareExercise()` and new bests from `newBests()`, the same rules as the logger's marks and
   Progress. No change is shown across a machine or gym change. A time over 5 hours means the workout
   was left open, so it isn't shown.
+- Month and year summaries (`/review`, src/lib/coach/review.ts, `loadReview()`): nothing stored. A
+  running period is held against the same days of the one before. The current year opens on
+  `YEAR_OPENS` (15 December); past years are always there.
 - Comments: `exerciseNotes` holds them, per exercise in a workout or per set through `setId`. Built-in
   tag ids are in src/lib/notes/tags.ts and never change; a user's own tags are in
   `settings.customTags`. A session with an off-day tag doesn't count against an exercise, but a new

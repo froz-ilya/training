@@ -12,6 +12,7 @@
   const MAX_BAR = 24;
 
   let width = $state(0);
+  let plot = $state<HTMLElement>();
   let active = $state<number | null>(null);
 
   const max = $derived(Math.max(1, ...weeks.map((w) => w.sets)));
@@ -34,6 +35,8 @@
   }
 </script>
 
+<svelte:window onpointerdown={(e) => !plot?.contains(e.target as Node) && (active = null)} />
+
 <div class="weekly">
   <div class="muted small line">
     {#if shown}
@@ -42,7 +45,7 @@
       {t('progress.volumeSummary', { sets: tn('common.sets', latest.sets) })}
     {/if}
   </div>
-  <div class="plot" bind:clientWidth={width}>
+  <div class="plot" bind:this={plot} bind:clientWidth={width}>
     {#if width > 0}
       <svg {width} height={HEIGHT} role="img" aria-label={t('progress.volume')}>
         <line class="base" x1="0" x2={width} y1={baseline} y2={baseline} />

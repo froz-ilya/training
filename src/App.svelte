@@ -23,6 +23,7 @@
   import Body from './routes/Body.svelte';
   import BodyWeight from './routes/BodyWeight.svelte';
   import Summary from './routes/Summary.svelte';
+  import Review from './routes/Review.svelte';
   import Gym from './routes/Gym.svelte';
   import Week from './routes/Week.svelte';
   import PlanSetup from './routes/PlanSetup.svelte';
@@ -42,6 +43,7 @@
    *   /exercises        Catalogue and own exercises (from Progress)
    *   /workout/:id      Logger for an active workout, editor for a past one
    *   /summary/:id      What a finished workout came to: time, sets, new bests, change per exercise
+   *   /review           Итоги: a month or a year (?kind=&at=), from Progress
    *   /group/:id        One muscle group: trend, weekly sets, its exercises by status
    *   /exercise/:id     One exercise: chart, records, sessions, settings
    *   /import           Import history from a JSON file
@@ -63,6 +65,7 @@
     settings: Settings,
     workout: Workout,
     summary: Summary,
+    review: Review,
     group: ProgressGroup,
     exercise: ExercisePage,
     import: Import,

@@ -2,6 +2,7 @@ import { CATALOG, catalogExercise } from '../catalog/exercises';
 import { groupOf, mainGroups, namingSets, type MuscleGroup } from '../catalog/groups';
 import { combinedWork, regionsOf, weightOf, type RegionWork } from '../catalog/regions';
 import { daysBetween, fromISODate, toISODate } from '../dates';
+import { allSets, doneWorkouts } from '../db/historyCache';
 import { applyPlan, effectiveHistory, lastPerformance, loadMachineIndex, loadPlanWeek, replaceExercise, startingMachine, type PlannedSet, type Snapshot, type WorkoutPlan } from '../db/repo';
 import { difficultyPoints } from '../catalog/difficulty';
 import { db, newId } from '../db/schema';
@@ -450,9 +451,9 @@ async function readStored(): Promise<Stored> {
 
 /** Only sets from finished workouts count, and only the ones actually done. */
 async function finishedSets(): Promise<{ sets: WorkoutSet[]; workouts: Map<string, WorkoutInfo> }> {
-  const finished = await db.workouts.where('status').equals('done').toArray();
+  const finished = await doneWorkouts();
   const workouts = new Map(finished.map((w) => [w.id, { date: w.date, minutes: workoutMinutes(w) ?? undefined, ...(w.gymId !== undefined && { gymId: w.gymId }) }]));
-  const all = await db.sets.toArray();
+  const all = await allSets();
   return { sets: await effectiveHistory(all.filter((s) => s.done && workouts.has(s.workoutId))), workouts };
 }
 
@@ -704,7 +705,7 @@ export async function loadPriorWork(exerciseId: string, workoutId: string, entry
  */
 export async function suggestionInputs(id: string): Promise<string> {
   const [done, open, notes, ...tables] = await Promise.all([
-    db.workouts.where('status').equals('done').toArray(),
+    doneWorkouts(),
     db.workouts.where('status').anyOf('active', 'planned').toArray(),
     db.exerciseNotes.where('exerciseId').equals(id).toArray(),
     db.exerciseSettings.toArray(),
@@ -740,7 +741,7 @@ export async function loadExerciseView(id: string, position?: number, machine?: 
   if (!exercise) return null;
   const [rows, finished, stored, training, notes, exercises] = await Promise.all([
     db.sets.where('exerciseId').equals(id).toArray(),
-    db.workouts.where('status').equals('done').toArray(),
+    doneWorkouts(),
     readStored(),
     loadTraining(),
     db.exerciseNotes.where('exerciseId').equals(id).toArray(),
@@ -843,7 +844,7 @@ export async function loadMachineHistories(id: string): Promise<MachineHistory[]
   if (!exercise) return [];
   const [rows, finished, stored] = await Promise.all([
     db.sets.where('exerciseId').equals(id).toArray(),
-    db.workouts.where('status').equals('done').toArray(),
+    doneWorkouts(),
     readStored(),
   ]);
   const workouts = new Map(finished.map((w) => [w.id, w]));

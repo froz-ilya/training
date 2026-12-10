@@ -181,6 +181,8 @@ describe('loadWorkoutSummary', () => {
     const names = [BENCH, SQUAT, 'leg-press', 'pull-up'];
     await workout('w', '2026-03-01', names.map((exerciseId) => ({ exerciseId, sets: [[10, 10]] })));
     await loadWorkoutSummary('w'); // What's learned from the whole history is kept for next time.
+    const [first] = await db.sets.toArray();
+    await db.sets.put(first); // A write, so the history is read afresh.
     const toArray = vi.spyOn(db.sets, 'toArray');
     await loadWorkoutSummary('w');
     expect(toArray).toHaveBeenCalledTimes(1);

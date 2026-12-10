@@ -192,6 +192,8 @@ migration that is tested.
   `compareExercise()` and new bests from `newBests()`, the same rules as the logger's marks and
   Progress. No change is shown across a machine or gym change. A time over 5 hours means the workout
   was left open, so it isn't shown.
+- Week pages back (`/week?from=<Monday>`, `loadPastWeek()`): days, workouts and sets per region only,
+  against today's goals; the plan and the next workout belong to the current week.
 - Month and year summaries (`/review`, src/lib/coach/review.ts, `loadReview()`): nothing stored. A
   running period is held against the same days of the one before. The current year opens on
   `YEAR_OPENS` (15 December); past years are always there.
@@ -199,9 +201,9 @@ migration that is tested.
   tag ids are in src/lib/notes/tags.ts and never change; a user's own tags are in
   `settings.customTags`. A session with an off-day tag doesn't count against an exercise, but a new
   best in it still counts, and `pain` blocks an increase at the next session.
-- Modes (`settings.planMode`, src/lib/coach/mode.ts): derived silently from Focus goals, shown only as
-  the chip on the Week screen (`/week`, reached from Today's week strip), which opens
-  Plan setup (`/plan-setup`). Today's week strip (`loadWeekStrip()`, `weekGlance()` in
+- Modes (`settings.planMode`, src/lib/coach/mode.ts): derived silently from Focus goals, shown only in
+  Plan setup (`/plan-setup`), which the gear on the Week screen (`/week`, reached from Today's week
+  strip) opens. Today's week strip (`loadWeekStrip()`, `weekGlance()` in
   src/lib/coach/week.ts) shows the days, the count the card goes by (Plan mode: core slots), the slots
   in Plan mode and one line of what's short; in Plan mode it takes the card's `PlanNext.glance`, never
   building the plan twice. Week shares the days row (WeekStrip.svelte) and names the next workout in one

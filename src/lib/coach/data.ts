@@ -1542,6 +1542,38 @@ export async function loadWeek(): Promise<WeekView> {
   };
 }
 
+export interface PastWeek {
+  strip: StripDay[];
+  /** Days trained that week. */
+  workouts: number;
+  regions: RegionWeekRow[];
+}
+
+/**
+ * A week gone by, by its Monday. Read against today's goals, which are the only ones stored; a
+ * limitation never pauses a region here, as the week is over.
+ */
+export async function loadPastWeek(monday: string): Promise<PastWeek> {
+  const [{ sets, workouts }, exercises] = await Promise.all([finishedSets(), exerciseMap()]);
+  const end = fromISODate(monday);
+  end.setDate(end.getDate() + 6);
+  const sunday = toISODate(end);
+  const today = toISODate();
+  const dates = [...workouts.values()].map((w) => w.date);
+  const strip = weekStrip(sunday, dates).map((day) => ({ ...day, today: day.date === today }));
+  return {
+    strip,
+    workouts: strip.filter((day) => day.trained).length,
+    regions: regionWeek(weekSets(toRotation(sets, workouts), exercises, sunday), settings.regionGoals, new Set()),
+  };
+}
+
+/** The Monday of the first finished workout; none without workouts. */
+export async function loadFirstWeek(): Promise<string | null> {
+  const first = (await doneWorkouts()).map((w) => w.date).sort()[0];
+  return first ? weekStart(first) : null;
+}
+
 /**
  * Today's week strip, without running the rotation. Plan mode reads the week's plan; `plan` is the
  * one the next-workout card already loaded (`PlanNext.glance`), so the plan isn't built twice.

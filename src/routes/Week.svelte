@@ -4,14 +4,15 @@
   import WeekNutritionRows from '../components/nutrition/WeekNutritionRows.svelte';
   import WeekStrip from '../components/coach/WeekStrip.svelte';
   import { nextWorkoutDraft } from '../components/coach/NextWorkoutCard.svelte';
-  import { loadNextWorkout, loadSlotDraft, loadWeek, loadWeekPlan } from '../lib/coach/data';
+  import { loadFirstWeek, loadNextWorkout, loadPastWeek, loadSlotDraft, loadWeek, loadWeekPlan } from '../lib/coach/data';
   import { isEmptyWeek } from '../lib/coach/planView';
   import { regionList } from '../lib/coach/planText';
-  import { fmtDate } from '../lib/dates';
+  import { weekStart } from '../lib/coach/summary';
+  import { fmtDate, fromISODate, isDay, toISODate } from '../lib/dates';
   import { activeWorkout, createFromPlan } from '../lib/db/repo';
   import { fmtNumber, t, tn } from '../lib/i18n.svelte';
   import { live } from '../lib/live.svelte';
-  import { go } from '../lib/router.svelte';
+  import { go, replace, route } from '../lib/router.svelte';
   import { settings } from '../lib/settings.svelte';
   import { today } from '../lib/today.svelte';
   import { typeTitle } from '../lib/workout/title';
@@ -19,17 +20,31 @@
 
   /*
    * Неделя: this calendar week, Monday to Sunday (src/lib/coach/week.ts). Nothing on it is stored.
-   * The mode chip is the only place the coach's mode shows; it opens Настройка плана. Plan mode adds
-   * the week's slots (План недели). The full next-workout card is Today's; here one row names the
+   * The header's gear opens Настройка плана, the only place the coach's mode shows. Plan mode adds the
+   * week's slots (План недели). The full next-workout card is Today's; here one row names the
    * next workout and starts it as the card would, so «Затем на этой неделе» still has its anchor.
    */
-  const data = live(() => loadWeek());
+  // The page is re-mounted when the query changes, so these are constants. A past week shows only what
+  // was done: the plan, the next workout and what's still short belong to this one.
+  const current = weekStart(toISODate());
+  const asked = route.query.get('from');
+  const monday = isDay(asked) && weekStart(asked) < current ? weekStart(asked) : current;
+  const past = monday !== current;
+  const data = live(async () => (past ? { past: await loadPastWeek(monday) } : { now: await loadWeek() }));
+  const first = live(loadFirstWeek);
+  function shift(weeks: number) {
+    const date = fromISODate(monday);
+    date.setDate(date.getDate() + weeks * 7);
+    const next = toISODate(date);
+    replace(next >= current ? '/week' : `/week?from=${next}`);
+  }
   // Null in History mode. Settings aren't in the tables the query follows, so they're its input.
   const weekPlan = live(() => loadWeekPlan(), () => [settings.plan, settings.regionGoals, settings.planMode]);
   const plan = $derived(weekPlan.value);
   /** Null with no workout open; undefined while loading, so the next-workout card doesn't flash first. */
   const active = live(async () => (await activeWorkout()) ?? null);
-  const view = $derived(data.value);
+  const view = $derived(data.value?.now);
+  const shownWeek = $derived(data.value?.past ?? view);
 
   const mode = $derived(settings.planMode);
   /** The count Today's week strip and the next-workout card go by: Plan mode against the plan's core slots. */
@@ -37,7 +52,7 @@
   /** The next workout's name, as the row shows it; none with nothing to start. */
   const nextTitle = $derived(mode === 'plan' ? (plan?.upNext && typeTitle(plan.upNext.groups, [])) : view?.next && typeTitle(view.next.groups, view.next.partners));
   const range = $derived(
-    view ? t('week.range', { from: fmtDate(view.strip[0].date, { day: 'numeric', month: 'short' }), to: fmtDate(view.strip[6].date, { day: 'numeric', month: 'short' }) }) : '',
+    shownWeek ? t('week.range', { from: fmtDate(shownWeek.strip[0].date, { day: 'numeric', month: 'short' }), to: fmtDate(shownWeek.strip[6].date, { day: 'numeric', month: 'short' }) }) : '',
   );
   /**
    * Regions short this week. History mode: Focus regions, which Focus no longer fills. Plan mode: what
@@ -57,6 +72,12 @@
     if (!row.short) return tn('week.short.lastWeek', row.carry, { region });
     return tn('week.short.withCarry', row.short, { region, carry: fmtNumber(row.carry) });
   }
+
+  /** Regions with a range to reach this week, and how many are there already. */
+  const ranged = $derived((shownWeek?.regions ?? []).filter((row) => row.state !== 'paused' && row.state !== 'rare'));
+  const reached = $derived(ranged.filter((row) => row.state !== 'short').length);
+  /** Along a bar that ends at the top of the range; past it the bar is simply full. */
+  const along = (sets: number, high: number) => `${Math.min(100, (sets / high) * 100)}%`;
 
   let starting = $state(false);
 
@@ -79,20 +100,32 @@
 </script>
 
 <div class="page">
-  <Header title={t('week.title')} subtitle={range} backTo="/" />
+  <Header title={t('week.title')} backTo="/">
+    {#snippet actions()}
+      <button class="icon-btn" aria-label={t('week.setup')} onclick={() => go('/plan-setup')}><Icon name="gear" /></button>
+    {/snippet}
+  </Header>
 
-  {#if view}
+  <div class="pager">
+    <button class="icon-btn" aria-label={t('week.prev')} disabled={!first.value || monday <= first.value} onclick={() => shift(-1)}><Icon name="back" /></button>
+    <h2>{range}</h2>
+    <button class="icon-btn" aria-label={t('week.next')} disabled={!past} onclick={() => shift(1)}><Icon name="chevron" /></button>
+  </div>
+
+  {#if shownWeek}
     <div class="content-in stack">
-      <div class="top">
-        {#if progress}
-          <span class="progress">
-            {progress.done < progress.total ? t('coach.week.progress', { done: progress.done, total: progress.total }) : tn('coach.week.count', progress.done)}
-          </span>
-        {/if}
-        <button class="chip mode" aria-label={t('week.mode.chip', { mode: t(`week.mode.${mode}`) })} onclick={() => go('/plan-setup')}>
-          {t(`week.mode.${mode}`)}<Icon name="chevron" size={14} />
-        </button>
-      </div>
+      {#if data.value?.past}
+        <span class="progress">{tn('common.workouts', data.value.past.workouts)}</span>
+        <div class="card strip-card">
+          <WeekStrip days={shownWeek.strip} />
+          <WeekNutritionRows dates={shownWeek.strip.map((day) => day.date)} today={today.date} />
+        </div>
+      {:else if view}
+      {#if progress}
+        <span class="progress">
+          {progress.done < progress.total ? t('coach.week.progress', { done: progress.done, total: progress.total }) : tn('coach.week.count', progress.done)}
+        </span>
+      {/if}
 
       <div class="card strip-card">
         <WeekStrip days={view.strip} />
@@ -146,31 +179,51 @@
       {#if mode === 'history' && view.ahead.length}
         <p class="muted small note">{t('week.then', { types: view.ahead.map((type) => typeTitle(type.groups, type.partners)).join(' → ') })}</p>
       {/if}
+      {/if}
     </div>
 
     <section class="section">
       <h2 class="section-title">{t('week.regions.title')}<span class="caption">{t('week.regions.caption')}</span></h2>
       <div class="card regions">
-        {#each view.regions as row (row.region)}
+        {#if ranged.length}
+          <p class="reached">{t('week.regions.reached', { done: reached, total: ranged.length })}</p>
+        {/if}
+        {#each shownWeek.regions as row (row.region)}
+          {@const done = row.state === 'within' || row.state === 'over'}
           <div class="region" class:paused={row.state === 'paused'}>
-            <span class="name">
-              {#if row.goal === 'focus'}<span class="focus" aria-hidden="true"><Icon name="target" size={13} /></span>{/if}
-              {t(`exercises.region.${row.region}`)}
+            <span class="line">
+              <span class="name">
+                {#if row.goal === 'focus'}<span class="focus" aria-hidden="true"><Icon name="target" size={13} /></span>{/if}
+                {t(`exercises.region.${row.region}`)}
+              </span>
+              {#if row.state === 'paused'}
+                <span class="value">{t('week.regions.paused')}</span>
+              {:else if row.state === 'rare'}
+                <span class="value">{fmtNumber(Math.round(row.sets))}<span class="muted"> · {t('week.regions.rare')}</span></span>
+              {:else}
+                <span class="value">
+                  {#if done}<span class="tick" aria-hidden="true"><Icon name="check" size={13} /></span>{/if}
+                  {fmtNumber(Math.round(row.sets))}<span class="muted">{' / '}{fmtNumber(row.range.low)}–{fmtNumber(row.range.high)}</span>
+                </span>
+              {/if}
             </span>
-            {#if row.state === 'paused'}
-              <span class="value">{t('week.regions.paused')}</span>
-            {:else if row.state === 'rare'}
-              <span class="value">{fmtNumber(Math.round(row.sets))}<span class="muted"> · {t('week.regions.rare')}</span></span>
-            {:else}
-              <span class="value">{fmtNumber(Math.round(row.sets))}<span class="muted"> / {fmtNumber(row.range.low)}–{fmtNumber(row.range.high)}</span></span>
+            {#if row.state !== 'paused' && row.state !== 'rare'}
+              <!-- The numbers above say the same, so the bar is decoration to a screen reader. -->
+              <span class="bar" class:done aria-hidden="true">
+                <i style:width={along(row.sets, row.range.high)}></i>
+                <b style:left={along(row.range.low, row.range.high)}></b>
+              </span>
             {/if}
           </div>
         {/each}
+        {#if ranged.length}
+          <p class="muted small key">{t('week.regions.key')}</p>
+        {/if}
       </div>
-      {#if view.regions.some((row) => row.state === 'paused')}
+      {#if shownWeek.regions.some((row) => row.state === 'paused')}
         <p class="muted small note">{t('week.regions.pausedHint')}</p>
       {/if}
-      {#if short.length}
+      {#if !past && short.length}
         <ul class="short">
           {#each short as row (row.region)}
             <li class="small">{shortLine(row)}</li>
@@ -183,48 +236,39 @@
       {/if}
     </section>
 
-    <section class="section">
-      <div class="list">
-        {#if mode === 'plan'}
-          <a class="list-item" href="#/week-plan">
-            <span class="grow title">{t('week.plan.link')}</span>
-            <Icon name="chevron" size={18} />
-          </a>
+    {#if !past && mode === 'plan'}
+      <section class="section">
+        <div class="list">
           <a class="list-item" href="#/frequency">
             <span class="grow title">{t('week.freq.link')}</span>
             <Icon name="chevron" size={18} />
           </a>
-        {/if}
-        <a class="list-item" href="#/plan-setup">
-          <span class="grow title">{t('week.setup')}</span>
-          <Icon name="chevron" size={18} />
-        </a>
-        <a class="list-item" href="#/gym">
-          <span class="grow title">{t('week.gym')}</span>
-          <Icon name="chevron" size={18} />
-        </a>
-      </div>
-    </section>
+        </div>
+      </section>
+    {/if}
   {/if}
 </div>
 
 <style>
-  .top {
+  .pager {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0 8px;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .pager h2 {
+    flex: 1;
+    margin: 0;
+    text-align: center;
+    font-size: 17px;
+  }
+  .pager button:disabled {
+    opacity: 0.3;
   }
   .progress {
     font-family: var(--font-display);
     font-size: 17px;
     font-weight: 800;
-  }
-  .mode {
-    border: 0;
-    color: var(--text);
-    cursor: pointer;
   }
   .strip-card {
     padding: 10px 8px;
@@ -337,19 +381,59 @@
     letter-spacing: 0;
   }
   .regions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 2px 16px;
-    padding: 8px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .reached {
+    margin: 0;
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 17px;
   }
   .region {
     display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 14px;
+  }
+  .line {
+    display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 6px;
-    min-height: 32px;
-    padding: 6px 0;
-    font-size: 14px;
+    gap: 8px;
+  }
+  .bar {
+    position: relative;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--surface-2);
+  }
+  .bar i {
+    display: block;
+    height: 100%;
+    border-radius: 4px;
+    background: var(--accent-bar);
+  }
+  .bar.done i {
+    background: var(--good);
+  }
+  /* Where the range starts: the bar has to get here. */
+  .bar b {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--text-2);
+  }
+  .tick {
+    color: var(--good);
+    vertical-align: -1px;
+  }
+  .key {
+    margin: 0;
   }
   .name {
     min-width: 0;
@@ -377,10 +461,5 @@
   .short {
     margin: 12px 4px 4px;
     padding-left: 18px;
-  }
-  @media (max-width: 360px) {
-    .regions {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
 </style>

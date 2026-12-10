@@ -21,6 +21,7 @@ export const en = {
   'common.undo': 'Undo',
 
   'common.kg': '{n} kg',
+  'common.unit.kg': 'kg',
   'common.workouts.one': '{n} workout',
   'common.workouts.other': '{n} workouts',
   'common.exercises.one': '{n} exercise',
@@ -53,6 +54,7 @@ export const de: Translation<typeof en> = {
   'common.undo': 'Rückgängig',
 
   'common.kg': '{n} kg',
+  'common.unit.kg': 'kg',
   'common.workouts.one': '{n} Training',
   'common.workouts.other': '{n} Trainings',
   'common.exercises.one': '{n} Übung',
@@ -85,6 +87,7 @@ export const ru: RuTranslation<typeof en> = {
   'common.undo': 'Отменить',
 
   'common.kg': '{n} кг',
+  'common.unit.kg': 'кг',
   'common.workouts.one': '{n} тренировка',
   'common.workouts.few': '{n} тренировки',
   'common.workouts.many': '{n} тренировок',

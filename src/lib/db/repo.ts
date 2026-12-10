@@ -894,6 +894,24 @@ export function removeSet(id: string): Promise<Snapshot> {
   });
 }
 
+/** Takes several sets out of one workout at once; comments on them, and on exercises left with none, go too. */
+export function removeSets(workoutId: string, ids: string[]): Promise<Snapshot> {
+  return db.transaction('rw', db.workouts, db.sets, db.exerciseNotes, async () => {
+    const all = await db.sets.where('workoutId').equals(workoutId).toArray();
+    const gone = new Set(ids);
+    const sets = all.filter((s) => gone.has(s.id));
+    const left = new Set(all.filter((s) => !gone.has(s.id)).map((s) => s.exerciseId));
+    const emptied = new Set(sets.map((s) => s.exerciseId).filter((id) => !left.has(id)));
+    const notes = (await db.exerciseNotes.where('workoutId').equals(workoutId).toArray()).filter(
+      (n) => emptied.has(n.exerciseId) || (n.setId !== undefined && gone.has(n.setId)),
+    );
+    await db.sets.bulkDelete(sets.map((s) => s.id));
+    await db.exerciseNotes.bulkDelete(notes.map((n) => n.id));
+    await touch(workoutId);
+    return { workouts: [], sets, notes };
+  });
+}
+
 /** Whether a write failed because the device is out of room. Dexie can wrap the original error. */
 export function isStorageFull(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;

@@ -27,6 +27,8 @@
     marks = [],
     shownMarks = $bindable([]),
     format = fmtNumber,
+    unit = '',
+    neutral = false,
     summary,
   }: {
     points: TrendPoint[];
@@ -38,6 +40,10 @@
     /** The dates of `marks` drawn in the range shown now, for a note that belongs with the mark. */
     shownMarks?: string[];
     format?: (value: number) => string;
+    /** Follows the value above the plot. */
+    unit?: string;
+    /** A rise isn't good news by itself, as with body weight, so it isn't coloured. */
+    neutral?: boolean;
     summary: string;
   } = $props();
 
@@ -173,7 +179,7 @@
     if (list.length < 2) return null;
     const delta = Math.round((list[list.length - 1].value - list[0].value) * 10) / 10;
     const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
-    return { delta: `${sign}${format(Math.abs(delta))}`, date: list[0].date, up: delta > 0 };
+    return { delta: `${sign}${format(Math.abs(delta))}${unit && ` ${unit}`}`, date: list[0].date, up: delta > 0 };
   });
 </script>
 
@@ -182,9 +188,9 @@
 <div class="trend">
   {#if read}
     <div class="readout">
-      <b>{format(read.value)}</b>
+      <b>{format(read.value)}{unit && ` ${unit}`}</b>
       <span class="muted small">{fmtDate(read.date)}</span>
-      <span class="small second" class:up={!current && change?.up}>
+      <span class="small second" class:up={!neutral && !current && change?.up}>
         {#if current}
           {current.label}
         {:else if change}

@@ -298,6 +298,7 @@
               changes={view.baselines.map((b) => b.date)}
               marks={since.value ? [{ date: since.value, label: t('nutritionContext.since', { date: fmtDate(since.value, { day: 'numeric', month: 'short' }) }) }] : []}
               format={formatValue}
+              unit={isTime ? '' : t('common.unit.kg')}
               summary={t('exercise.chart.summary', { sessions: tn('common.workouts', chartPoints.length), value: formatValue(lastChart.value) })}
             />
           {:else}

@@ -75,6 +75,8 @@
               bind:shownMarks
               lineLabel={t('progress.weight')}
               format={(value) => fmtNumber(value)}
+              unit={t('common.unit.kg')}
+              neutral
               summary={t('progress.weight.chartSummary', { value: fmtKg(latest.kg) })}
             />
             {#if marked}<p class="muted small water">{t('nutritionContext.water')}</p>{/if}

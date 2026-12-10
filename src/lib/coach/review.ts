@@ -56,9 +56,10 @@ export function periodOf(kind: ReviewKind, key: string, today: string): Period {
   const before = bounds(shiftKey(kind, key, -1));
   const running = today >= own.from && today < own.to;
   if (!running) return { kind, key, ...own, previous: before, running };
-  const past = fromISODate(before.from);
-  past.setDate(past.getDate() + daysBetween(own.from, today));
-  const same = toISODate(past);
+  const date = Number(today.slice(8));
+  const [y, m] = before.from.split('-').map(Number);
+  // The same day of the same month before; a day it doesn't have rolls over and is capped below.
+  const same = kind === 'month' ? day(y, m - 1, date) : day(y, Number(today.slice(5, 7)) - 1, date);
   return { kind, key, from: own.from, to: today, previous: { from: before.from, to: same < before.to ? same : before.to }, running };
 }
 

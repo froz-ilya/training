@@ -51,9 +51,9 @@
   const progress = $derived(mode === 'plan' && weekPlan.value === undefined ? undefined : view && (plan ? { done: view.progress.done, total: plan.state.slots.filter((slot) => slot.core).length } : view.progress));
   /** The next workout's name, as the row shows it; none with nothing to start. */
   const nextTitle = $derived(mode === 'plan' ? (plan?.upNext && typeTitle(plan.upNext.groups, [])) : view?.next && typeTitle(view.next.groups, view.next.partners));
-  const range = $derived(
-    shownWeek ? t('week.range', { from: fmtDate(shownWeek.strip[0].date, { day: 'numeric', month: 'short' }), to: fmtDate(shownWeek.strip[6].date, { day: 'numeric', month: 'short' }) }) : '',
-  );
+  /** A week of another year names it. */
+  const day = (date: string) => fmtDate(date, { day: 'numeric', month: 'short', ...(date.slice(0, 4) !== current.slice(0, 4) && { year: 'numeric' }) });
+  const range = $derived(shownWeek ? t('week.range', { from: day(shownWeek.strip[0].date), to: day(shownWeek.strip[6].date) }) : '');
   /**
    * Regions short this week. History mode: Focus regions, which Focus no longer fills. Plan mode: what
    * the week stays short of after what's done and the workouts still planned (weekState()), so a

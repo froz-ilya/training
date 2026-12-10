@@ -13,8 +13,9 @@
   import { stepFor } from '../components/workout/display';
   import type { MachineInfo } from '../components/workout/MachinePicker.svelte';
   import { pairSets } from '../lib/coach/compare';
-  import { applySuggestion, loadPositionCost, replaceAsPlanned, unsuggestedAt, type ExerciseView } from '../lib/coach/data';
+  import { applySuggestion, loadMinutesPerSet, loadPositionCost, replaceAsPlanned, unsuggestedAt, type ExerciseView } from '../lib/coach/data';
   import type { Suggestion } from '../lib/coach/suggest';
+  import { shorten } from '../lib/coach/shorten';
   import { bodyKg } from '../lib/coach/strength';
   import { fmtDate } from '../lib/dates';
   import { today as clock } from '../lib/today.svelte';
@@ -32,6 +33,7 @@
     moveExercise,
     removeExercise,
     removeSet,
+    removeSets,
     renameMachine,
     repeatWorkout,
     restoreSnapshot,
@@ -487,6 +489,33 @@
     return save(removeSet(set.id), (snapshot) => undoToast(message, snapshot));
   }
 
+  const TIME_CHOICES = [20, 30, 45, 60];
+
+  /** «Мало времени»: trims what's still to do to fit (src/lib/coach/shorten.ts), with undo. */
+  function shortOfTime() {
+    void chooseAction(
+      t('workout.short.title'),
+      TIME_CHOICES.map((minutes) => ({ label: t('workout.summary.minutes', { minutes }), run: () => fit(minutes) })),
+    );
+  }
+
+  async function fit(minutes: number) {
+    const perSet = await loadMinutesPerSet();
+    const { remove, dropped, fits, minutes: takes } = shorten(
+      details.map(({ entry, exercise }) => ({ compound: !!exercise?.compound, sets: entry.sets })),
+      minutes,
+      perSet,
+    );
+    const over = t('workout.short.over', { minutes: takes });
+    if (!remove.length) return showToast(fits ? t('workout.short.fits') : over);
+    await save(removeSets(id, remove), async (snapshot) => {
+      undoToast(!fits ? over : dropped ? tn('workout.short.dropped', dropped) : t('workout.short.trimmed'), snapshot);
+      if (logging && openSetId && remove.includes(openSetId)) {
+        openSetId = nextOpenSet(groupEntries(await db.sets.where('workoutId').equals(id).toArray()))?.id ?? null;
+      }
+    });
+  }
+
   /** The setting of the machine an exercise is on. */
   function editMachine(detail: (typeof details)[number]) {
     const { entry, settings, current } = detail;
@@ -693,6 +722,11 @@
       </button>
     {/if}
 
+    <!-- Always there until the workout is finished, so nothing moves as sets are checked off. -->
+    {#if workout.status !== 'done' && entries.length}
+      <button type="button" class="chip short-time" onclick={shortOfTime}>{t('workout.short.button')}</button>
+    {/if}
+
     <div class="exercises" class:unseen={!settled}>
       {#each details as detail, index (cardKeys[index])}
         <div
@@ -861,6 +895,12 @@
 </div>
 
 <style>
+  .short-time {
+    border: 0;
+    color: var(--text);
+    cursor: pointer;
+    margin-bottom: 8px;
+  }
   .creatine {
     margin: 0 4px 12px;
     border: 0;

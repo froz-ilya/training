@@ -651,6 +651,12 @@ async function loadTraining(): Promise<Training> {
   return { positionCost, perWeek, expectedGapDays: expectedGapDays(perWeek, rotationTypes), failureUser, load };
 }
 
+/** The user's minutes a work set, from their timed workouts. */
+export async function loadMinutesPerSet(): Promise<number> {
+  const { sets, workouts } = await finishedSets();
+  return planMinutesPerSet(toRotation(sets, workouts));
+}
+
 /** The user's own cost of a later position. */
 export async function loadPositionCost(): Promise<number> {
   return (await loadTraining()).positionCost;
@@ -973,6 +979,8 @@ export interface ReviewData {
   period: Period;
   /** The key of the first workout's month or year; none without workouts. */
   first: string | null;
+  /** The day of the first workout. */
+  since: string | null;
   workouts: Count;
   sets: Count;
   bests: Count;
@@ -1061,6 +1069,7 @@ export async function loadReview(kind: ReviewKind, key: string): Promise<ReviewD
   return {
     period,
     first: firstDate ? periodKey(kind, firstDate) : null,
+    since: firstDate ?? null,
     workouts: count(done.map((w) => w.date)),
     sets: count(work.map((s) => s.date)),
     bests: count(bestDates),

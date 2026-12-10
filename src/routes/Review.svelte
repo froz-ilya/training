@@ -40,10 +40,14 @@
       const year = key.slice(0, 4);
       const open = latestKey('year', today);
       show(next, year < open ? year : open);
-    } else show(next, key === latest ? latestKey('month', today) : `${key}-12`);
+    } else show(next, key === today.slice(0, 4) ? latestKey('month', today) : `${key}-12`);
   }
 
+  /** Nothing to compare with when the period before reaches back past the first workout. */
+  const compared = $derived(!!data.value?.since && data.value.since <= data.value.period.previous.from);
+
   function change({ current, previous }: Count): string {
+    if (!compared) return '';
     const delta = current - previous;
     if (!delta) return '±0';
     return delta > 0 ? `+${fmtNumber(delta)}` : `−${fmtNumber(-delta)}`;
@@ -76,7 +80,7 @@
       ...(review.minutes ? [{ label: t('review.time'), value: fmtMinutes(review.minutes) }] : []),
       ...(review.average ? [{ label: t('review.average'), value: fmtMinutes(review.average) }] : []),
       { label: t('review.streak'), value: tn('review.weeks', review.weekStreak) },
-      ...(review.weight ? [{ label: t('review.weight'), value: t('review.weightLine', { from: fmtNumber(review.weight.from), to: fmtNumber(review.weight.to) }) }] : []),
+      ...(review.weight ? [{ label: t('review.weight'), value: t('review.weightLine', { from: fmtNumber(review.weight.from), to: t('common.kg', { n: fmtNumber(review.weight.to) }) }) }] : []),
     ];
   });
   const mostSets = $derived(Math.max(1, ...(data.value?.groups ?? []).map((g) => g.current)));
@@ -110,8 +114,10 @@
       <div class="card hero">
         <b>{fmtNumber(review.workouts.current)}</b>
         <span class="label">{t('progress.tile.workouts')}</span>
-        <span class="pill">{change(review.workouts)}</span>
-        <p class="small">{review.period.running ? t('review.running') : t('review.full')}</p>
+        {#if compared}
+          <span class="pill">{change(review.workouts)}</span>
+          <p class="small">{review.period.running ? t('review.running') : t('review.full')}</p>
+        {/if}
       </div>
 
       <div class="stats">
@@ -245,7 +251,7 @@
                 <span class="body">
                   <span class="head">
                     <span class="title">{t(`exercises.group.${row.group}`)}</span>
-                    <span class="muted small">{fmtNumber(row.current)} ({change(row)})</span>
+                    <span class="muted small">{fmtNumber(row.current)}{compared ? ` (${change(row)})` : ''}</span>
                   </span>
                   <span class="bar" aria-hidden="true"><i style:width="{(row.current / mostSets) * 100}%"></i></span>
                 </span>

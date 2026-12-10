@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { recall, remember } from '../../lib/screenCache';
   import Icon from '../Icon.svelte';
   import AddProteinSheet from './AddProteinSheet.svelte';
   import CreatineChecks from './CreatineChecks.svelte';
@@ -13,6 +14,9 @@
   import { today } from '../../lib/today.svelte';
   import { writeFailed } from '../../lib/nutrition/failed';
   import { showToast } from '../../lib/ui/dialogs.svelte';
+
+  /** The card has what it will show (nothing, when both are off). */
+  let { onready }: { onready?: () => void } = $props();
 
   /**
    * Today's protein and creatine, under the next-workout card. Only shown once the user turns one of
@@ -36,11 +40,18 @@
     () => ({ on, date: today.date }),
   );
 
+  const kept = recall<NonNullable<typeof data.value>>('nutrition');
+  const shown = $derived(data.value ?? kept);
+  $effect(() => {
+    if (data.value) remember('nutrition', data.value);
+    if (!on || data.value !== undefined || kept) onready?.();
+  });
+
   const target = $derived(targetGrams(nutrition.target, settings.bodyWeightKg));
-  const date = $derived(data.value?.date ?? today.date);
-  const day = $derived(dayProtein(data.value?.entries ?? [], date, target));
+  const date = $derived(shown?.date ?? today.date);
+  const day = $derived(dayProtein(shown?.entries ?? [], date, target));
   const share = $derived(target ? Math.min(1, day.grams / target) : 0);
-  const run = $derived(data.value ? creatineRun(data.value.doses, nutrition.creatineRoutine, date, data.value.workoutToday) : null);
+  const run = $derived(shown ? creatineRun(shown.doses, nutrition.creatineRoutine, date, shown.workoutToday) : null);
 
   let adding = $state(false);
 
@@ -54,7 +65,7 @@
   }
 </script>
 
-{#if on && data.value}
+{#if on && shown}
   <section class="card nutrition">
     {#if nutrition.protein}
       <a class="top" href="#/nutrition">

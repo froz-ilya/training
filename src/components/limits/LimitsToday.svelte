@@ -5,6 +5,7 @@
   import { t } from '../../lib/i18n.svelte';
   import { dismissPainHint } from '../../lib/limitations';
   import { live } from '../../lib/live.svelte';
+  import { recall, remember } from '../../lib/screenCache';
   import { openLimitation } from '../../lib/ui/limitSheet.svelte';
   import type { Joint } from '../../lib/types';
 
@@ -12,10 +13,19 @@
    * The start screen's part of limitations: a card for each active one, which opens it, and the hint
    * after pain on one joint's exercises, which offers to add one.
    */
+  /** The card has what it will show (nothing, with no limitation or hint). */
+  let { onready }: { onready?: () => void } = $props();
+
   const data = live(() => loadLimitations());
+  const kept = recall<NonNullable<typeof data.value>>('limits');
+  const shown = $derived(data.value ?? kept);
+  $effect(() => {
+    if (data.value) remember('limits', data.value);
+    if (shown) onready?.();
+  });
   /** Hidden here at once; the dismissal itself is kept in localStorage. */
   let dismissed = $state<Joint | null>(null);
-  const hint = $derived(data.value?.hint && data.value.hint !== dismissed ? data.value.hint : null);
+  const hint = $derived(shown?.hint && shown.hint !== dismissed ? shown.hint : null);
 
   function dismiss(joint: Joint) {
     dismissPainHint(joint);
@@ -23,13 +33,13 @@
   }
 </script>
 
-{#if data.value}
-  {#each data.value.active as limitation (limitation.id)}
+{#if shown}
+  {#each shown.active as limitation (limitation.id)}
     <button type="button" class="card pressable banner" onclick={() => openLimitation({ id: limitation.id })}>
       <span class="badge {limitation.level}" aria-hidden="true"><Icon name={limitation.level === 'pause' ? 'minus' : 'flame'} size={18} /></span>
       <span class="text">
         <span class="title">{limitationTitle(limitation)}</span>
-        <span class="muted small">{limitationCounts(limitation, data.value.done)}</span>
+        <span class="muted small">{limitationCounts(limitation, shown.done)}</span>
       </span>
       <span class="muted"><Icon name="chevron" size={18} /></span>
     </button>

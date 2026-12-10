@@ -13,11 +13,13 @@
   import type { WeekGlance } from '../lib/coach/week';
   import { live } from '../lib/live.svelte';
   import { go } from '../lib/router.svelte';
+  import { recall, remember } from '../lib/screenCache';
+  import Skeleton from '../components/Skeleton.svelte';
   import { settings } from '../lib/settings.svelte';
   import { workoutTitle } from '../lib/workout/title';
   import type { Workout } from '../lib/types';
 
-  const data = live(async () => {
+  const loaded = live(async () => {
     const active = await activeWorkout();
     const activeSets = active ? await db.sets.where('workoutId').equals(active.id).toArray() : [];
     const [planned, latest] = await Promise.all([db.workouts.where('status').equals('planned').toArray(), finishedWorkouts(1)]);
@@ -25,13 +27,22 @@
     return { active, activeSets, planned, hasHistory: latest.length > 0, summaries: await summarize(shown.map((w) => w.id)) };
   });
 
+  /** Coming back to an unchanged screen shows it as it was at once (src/lib/screenCache.ts). */
+  const keptData = recall<NonNullable<typeof loaded.value>>('today');
+  const keptGlance = recall<WeekGlance>('week-strip');
+  const data = {
+    get value() {
+      return loaded.value ?? keptData;
+    },
+  };
+
   /**
    * This week's strip. In Plan mode the next-workout card already builds the week's plan, so the strip
    * waits for the card's (`onglance`) rather than building it again; with a workout open there's no
    * card, and it loads its own. Undefined until the card has answered; null in History mode.
    */
   let cardGlance = $state.raw<WeekGlance | null | undefined>(undefined);
-  const glance = live(
+  const loadedGlance = live(
     ({ wait, plan }) => (wait ? null : loadWeekStrip(plan)),
     () => {
       const fromCard = settings.planMode === 'plan' && !data.value?.active;
@@ -39,19 +50,31 @@
     },
   );
 
+  const glance = {
+    get value() {
+      return loadedGlance.value ?? keptGlance;
+    },
+  };
+  $effect(() => {
+    if (loaded.value) remember('today', loaded.value);
+    if (loadedGlance.value) remember('week-strip', loadedGlance.value);
+  });
   const active = $derived(data.value?.active);
   /*
-   * The next-workout card is worked out after the rest is read, and would push everything under it
-   * down as it came. So the screen shows once it's there, with the week strip; after SETTLE_MS, as is.
+   * The cards are read one by one and each would push the others as it came, so the screen shows once
+   * all are in. The first time that can take a moment on a phone with years of history; after
+   * SETTLE_MS something is wrong, and what there is shows.
    */
-  const SETTLE_MS = 1500;
+  const SETTLE_MS = 8000;
   let cardReady = $state(false);
+  let nutritionReady = $state(false);
+  let limitsReady = $state(false);
   let late = $state(false);
   $effect(() => {
     const timer = setTimeout(() => (late = true), SETTLE_MS);
     return () => clearTimeout(timer);
   });
-  const settled = $derived(late || (!!data.value && (!!active || cardReady) && glance.value !== undefined));
+  const settled = $derived(late || (!!data.value && nutritionReady && limitsReady && (!!active || cardReady) && glance.value !== undefined));
   const doneSets = $derived(data.value?.activeSets.filter((s) => s.done).length ?? 0);
   const allSets = $derived(data.value?.activeSets.length ?? 0);
 
@@ -79,10 +102,11 @@
   <Header title={t('shell.tab.today')} subtitle={fmtDate(toISODate(), { weekday: 'long', day: 'numeric', month: 'long' })} />
 
   {#if data.value}
+    {#if !settled}<Skeleton lines={5} />{/if}
     <div class="screen" class:unseen={!settled}>
       <!-- Where the week stands comes first, above whatever today holds. -->
       <div class="week">{@render weekGlance()}</div>
-      <div class="stack limits"><LimitsToday /></div>
+      <div class="stack limits"><LimitsToday onready={() => (limitsReady = true)} /></div>
       {#if active}
         <a class="hero pressable" href="#/workout/{active.id}">
           <span class="kicker">{t('workout.inProgress')}</span>
@@ -100,7 +124,7 @@
         </div>
       {/if}
 
-      <div class="nutrition"><NutritionCard /></div>
+      <div class="nutrition"><NutritionCard onready={() => (nutritionReady = true)} /></div>
 
       {#if data.value.planned.length}
         <section class="section">

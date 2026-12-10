@@ -38,6 +38,8 @@
   import type { NextPick } from '../../lib/coach/next';
   import { daysBetween, fmtDate, toISODate } from '../../lib/dates';
   import { db } from '../../lib/db/schema';
+  import { recall, remember } from '../../lib/screenCache';
+  import { untrack } from 'svelte';
   import { nameOf } from '../../lib/exercises.svelte';
   import { allowOnLimitation, restoreLimitation } from '../../lib/limitations';
   import { showToast } from '../../lib/ui/dialogs.svelte';
@@ -79,6 +81,19 @@
   /** Plan mode: the open slot tapped on the card. Only for now: the plan decides next time. */
   let pickedSlot = $state<string | undefined>(undefined);
   let shownSlot = $state<string | undefined | null>(null);
+  // Coming back to an unchanged screen: the card is there as it was, while it's worked out again.
+  type Shown = { next: NextWorkout | null; planNext: PlanNext | null; allPaused: typeof allPaused; offers: AllowOffer[] };
+  const before = recall<Shown>('next-workout');
+  if (before) {
+    untrack(() => {
+      ({ next, planNext, allPaused, offers } = before);
+      // Nothing is picked yet, so Start is ready too.
+      shown = picked;
+      shownSlot = pickedSlot;
+      onglance?.(before.planNext?.glance ?? null);
+      onready?.();
+    });
+  }
   /** Start and Edit wait for the switched plan, so a quick tap never takes the old one. */
   const switching = $derived(shown !== picked || (planNext !== null && shownSlot !== pickedSlot));
 
@@ -107,6 +122,7 @@
       offers = allow;
       shown = pick;
       shownSlot = slot;
+      if (!pick.type && !pick.lead && slot === undefined) remember<Shown>('next-workout', { next: plan, planNext: ahead, allPaused: paused, offers: allow });
       onready?.();
     })();
     return () => {

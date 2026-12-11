@@ -564,11 +564,13 @@
   }
 
   /*
-   * Once the cards are in their new places they slide there from where they were, while the page
-   * follows the moved one frame by frame, so its neighbour is what's seen going past. At the top or
-   * bottom of the page, where it can't follow, the card slides instead. The extra frames take in
-   * lines that reload for the new places. animate: stays out of a move: it loses the old places when
-   * the list updates more than once in one go, as a move does, and would then work against this.
+   * Once the cards are in their new places the page jumps once to keep the moved one where it was,
+   * before anything is painted, and then they all slide from where they were: its neighbour is what's
+   * seen going past. At the top or bottom of the page, where it can't follow, the card slides too.
+   * Only transforms move after that: scrolling frame by frame to chase a slide stutters in Safari,
+   * which paints the two apart. The extra frames take in lines that reload for the new places.
+   * animate: stays out of a move: it loses the old places when the list updates more than once in one
+   * go, as a move does, and would then work against this.
    */
   $effect(() => {
     const now = order;
@@ -576,14 +578,21 @@
       const held = moving;
       if (!held || now === movedFrom) return void (movedFrom = now);
       movedFrom = now;
+      window.scrollBy(0, held.node.getBoundingClientRect().top - held.top);
       for (const [card, was] of held.tops) {
         const by = was - card.getBoundingClientRect().top;
         if (by && dur(MOTION.slow)) card.animate([{ transform: `translateY(${by}px)` }, { transform: 'none' }], { duration: MOTION.slow, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
       }
       const until = performance.now() + dur(MOTION.slow) + 150;
+      // The layout place, which the slide doesn't touch.
+      let place = held.node.offsetTop;
       const step = () => {
         if (!held.node.isConnected) return;
-        window.scrollBy(0, held.node.getBoundingClientRect().top - held.top);
+        const by = held.node.offsetTop - place;
+        if (by) {
+          place += by;
+          window.scrollBy(0, by);
+        }
         if (performance.now() < until) requestAnimationFrame(step);
         else if (moving === held) moving = null;
       };

@@ -76,7 +76,7 @@ const EXERCISES: [JointStress, string[]][] = [
   [{ knee: 'high', lowerBack: 'medium', wrist: 'medium' }, ['front-squat']],
   // The Smith bar still sits on the spine; a hack squat's pad takes it on the back instead.
   [{ knee: 'high', lowerBack: 'medium' }, ['smith-squat']],
-  [{ knee: 'high', lowerBack: 'low' }, ['hack-squat']],
+  [{ knee: 'high', lowerBack: 'low' }, ['hack-squat', 'v-squat']],
   [{ knee: 'medium' }, ['bodyweight-squat', 'goblet-squat', 'wall-sit']],
   [{ knee: 'medium', hip: 'medium' }, ['plie-squat']],
   // Deep in the press the pelvis tucks under and the lower back rounds.

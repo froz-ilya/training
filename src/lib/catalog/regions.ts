@@ -149,6 +149,7 @@ const EXERCISES: [RegionWork, string[]][] = [
       'bodyweight-squat',
       'goblet-squat',
       'hack-squat',
+      'v-squat',
       'leg-press',
       'leg-press-narrow',
       'plate-loaded-leg-press',

@@ -301,6 +301,11 @@ export const CATALOG: Exercise[] = [
     helpers: ['glutes'],
     aliases: ['гакк', 'гак присед'],
   }),
+  ex('v-squat', 'legs', 'machine', ['V-squat', 'V-Kniebeuge', 'V-присед'], {
+    ...COMPOUND,
+    helpers: ['glutes'],
+    aliases: ['v присед', 'ви присед', 'присед в тренажёре'],
+  }),
   ex('leg-press', 'legs', 'machine', ['Leg press', 'Beinpresse', 'Жим ногами'], {
     ...COMPOUND,
     helpers: ['glutes'],

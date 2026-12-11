@@ -96,7 +96,7 @@ const NEEDS: [GearId[], string[]][] = [
   [['smith'], ['smith-squat', 'smith-lunge', 'smith-calf-raise', 'smith-shoulder-press', 'smith-upright-row']],
 
   [['leg-press'], ['leg-press', 'leg-press-narrow', 'plate-loaded-leg-press', 'single-leg-press']],
-  [['hack-squat'], ['hack-squat']],
+  [['hack-squat'], ['hack-squat', 'v-squat']],
   [['leg-extension'], ['leg-extension', 'single-leg-extension']],
   [['leg-curl'], ['lying-leg-curl', 'seated-leg-curl', 'single-leg-lying-curl', 'single-leg-seated-curl']],
   [['hip-machine'], ['hip-adductor', 'hip-abductor']],

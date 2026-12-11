@@ -62,7 +62,7 @@ const EXERCISES: [Difficulty, string[]][] = [
   // A hand on the bench keeps the lower back out of it.
   ['medium', ['dumbbell-row']],
   // The machine or the rails steer the weight, so balance plays no part.
-  ['medium', ['smith-squat', 'smith-lunge', 'smith-upright-row', 'hack-squat', 'leg-press', 'leg-press-narrow', 'plate-loaded-leg-press', 'single-leg-press']],
+  ['medium', ['smith-squat', 'smith-lunge', 'smith-upright-row', 'hack-squat', 'v-squat', 'leg-press', 'leg-press-narrow', 'plate-loaded-leg-press', 'single-leg-press']],
   // Only body weight to move, and nothing to balance.
   [
     'medium',

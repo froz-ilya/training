@@ -12,24 +12,28 @@ function random(seed: number) {
   };
 }
 
+const ADDED_SINCE = ['v-squat'];
+
 /**
  * Invented: a varied history of catalogue exercises, full-body days, splits, arm days and days with a
  * short main lift among more sets of something else, so titles read differently from the rotation.
  */
 function inventedHistory(): RotationWorkout[] {
+  // The history is drawn from the catalogue as it was when the fingerprints below were taken.
+  const catalog = CATALOG.filter((e) => !ADDED_SINCE.includes(e.id));
   const rand = random(7);
   const pick = <T>(list: T[]) => list[Math.floor(rand() * list.length)];
-  const byMuscle = (muscles: string[]) => CATALOG.filter((e) => muscles.includes(e.muscle));
+  const byMuscle = (muscles: string[]) => catalog.filter((e) => muscles.includes(e.muscle));
   const pools = [
     byMuscle(['chest', 'triceps', 'shoulders']),
     byMuscle(['back', 'biceps']),
     byMuscle(['legs', 'glutes', 'calves', 'abs']),
     byMuscle(['biceps', 'triceps', 'forearms', 'shoulders', 'abs']),
-    CATALOG,
+    catalog,
   ];
   const workouts: RotationWorkout[] = [];
   for (let i = 0; i < 160; i++) {
-    const pool = i % 7 === 6 ? CATALOG : pools[i % 3 === 0 && rand() < 0.3 ? 3 : rand() < 0.2 ? 4 : i % 3];
+    const pool = i % 7 === 6 ? catalog : pools[i % 3 === 0 && rand() < 0.3 ? 3 : rand() < 0.2 ? 4 : i % 3];
     const ids = new Set<string>();
     const count = 3 + Math.floor(rand() * 5);
     while (ids.size < count) ids.add(pick(pool).id);
